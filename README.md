@@ -26,11 +26,12 @@ unkernel's kernel has no VTs, so init starts one vtium without a VT, and vtium r
 ```sh
 make image VTIUM=../vtium   # from a vtium checkout
 make image TAG=TAG          # from a vtium tag, which the builder clones once
+make image COMMIT=SHA       # from a vtium commit, named by its full SHA
 make test                   # test the builder's own code, with no network
 make check VTIUM=../vtium   # build the image twice and check it
 ```
 
-Before each build from a tag, the builder checks its clone: the clone must be at the tag's commit and hold no changes. The tag must also carry a good signature by the key that `build/pins.tsv` pins as `vtium-key`, so gpg must hold that key.
+Before each build from a tag, the builder checks its clone: the clone must be at the tag's commit and hold no changes. The tag must also carry a good signature by the key that `build/pins.tsv` pins as `vtium-key`, so gpg must hold that key. A build from a commit clones vtium whole once and checks, before each build, that the clone is at that commit and holds no changes. `COMMIT` takes only a full 40-character SHA, and never beside `TAG`.
 
 The build needs what vtium's `make install-tree` needs for an aarch64 build: Rust with the `aarch64-unknown-linux-gnu` target, clang, `tic`, FontForge for vtium's Cullet Mono font, and the tools vtium's `tools/arm/README.md` lists. vtium's own Makefile fetches the aarch64 sysroot it links against. The builder itself needs Python 3, git, make, `curl` and `gzip`, and no root. `make check` also needs `readelf`.
 
@@ -52,7 +53,7 @@ The build needs what vtium's `make install-tree` needs for an aarch64 build: Rus
 
 ## The checks
 
-`make test` tests the builder's own code in about a second, with no network and no vtium build. It covers the cpio writer, the unpacking of packages, the licence rules, the pins, the check of a tag's clone, and two of the image checks below.
+`make test` tests the builder's own code in about a second, with no network and no vtium build. It covers the cpio writer, the unpacking of packages, the licence rules, the pins, the checks of a tag's clone and of a commit's clone, and two of the image checks below.
 
 `make check` builds the image twice, each time in a folder of its own, and fails unless the two images are the same bytes. Both builds run on one machine and share one Rust build folder. So they show that staging and packing repeat for one vtium tree, and they do not build vtium twice from scratch. `make check` then reads the image and checks that:
 
@@ -66,7 +67,7 @@ The build needs what vtium's `make install-tree` needs for an aarch64 build: Rus
 
 GitHub Actions builds and publishes the image with two workflows in `.github/workflows/`.
 
-`ci.yml` runs on every pull request and on every push to `main`. It lints the shell and Python files, runs `make test`, and runs `make check` against one vtium release, which `VTIUM_TAG` in the workflow names. Its job `ci` is the check that `main`'s branch rule can require. A vtium release can build the image only once its `make install-tree` builds for aarch64. Until `VTIUM_TAG` names such a release, the job warns and skips `make check`.
+`ci.yml` runs on every pull request and on every push to `main`. It lints the shell and Python files, runs `make test`, and runs `make check` against one vtium commit, which `VTIUM_COMMIT` in the workflow names by its full SHA. Its job `ci` is the check that `main`'s branch rule can require. A vtium release can build the image only once its `make install-tree` builds for aarch64, which no release does before alpha.14, so `VTIUM_COMMIT` pins a commit of vtium's `integration` branch until alpha.14 ships, and then gives way to a `VTIUM_TAG` that names that release.
 
 `release.yml` watches vtium's releases, prereleases included. It runs once a day, when started by hand with an optional tag, and when vtium's release workflow sends it the `vtium-release` event. So a vtium release reaches the demo within a day, or at once when the event arrives. When vtium-demo has no release for vtium's newest tag yet, the workflow runs `ci.yml`'s job on that tag. That run also builds the image with `make image`, and fails unless it is the same bytes as the image `make check` built and checked. Then `release.yml` publishes a vtium-demo release named for vtium's tag, which is a prerelease when vtium's release is one. The release carries `vtium-demo-aarch64.cpio.gz`, its licence list `licences.tsv`, and `SHA256SUMS` for both.
 
