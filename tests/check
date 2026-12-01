@@ -28,7 +28,15 @@ else
 fi
 # The image's features, as build/demo.py names them.
 features=$(cd "$here/../build" && $py -c 'import demo; print(" ".join("vtium/" + f for f in demo.FEATURES.split()))')
+# vtium-font-helper is a program of its own from vtium 0.1.0-alpha.14 on;
+# before that the helper is a library inside vtium. Build it only where the
+# tree has it as a program, and remove a binary an earlier build left, so the
+# check never runs a helper from another vtium tree.
+rm -f "$out/target-host/debug/vtium-font-helper"
+helper=
+[ -f "$src/crates/vtium-font-helper/src/main.rs" ] && helper="-p vtium-font-helper"
+# shellcheck disable=SC2086 # helper is empty or one -p argument
 CARGO_TARGET_DIR="$out/target-host" cargo build --quiet --manifest-path "$src/Cargo.toml" \
-    -p vtium -p vtium-font-helper --features "$features"
+    -p vtium $helper --features "$features"
 $py "$here/check_image.py" --vtium-src "$src" --vtium-bin "$out/target-host/debug" \
     "$out/check/a/vtium-demo-aarch64.cpio.gz"

@@ -312,9 +312,12 @@ def check_config(entries, _src, vtium_bin=None):
         root = os.path.join(tmp, "root")
         os.makedirs(root)
         unpack(entries, root)
+        # A vtium before 0.1.0-alpha.14 has its font helper inside it, so
+        # there is no helper program to put over the image's.
+        helper = os.path.join(vtium_bin, "vtium-font-helper")
         run = subprocess.run(
             [os.path.join(HERE, "inroot"), root, os.path.join(vtium_bin, "vtium"),
-             os.path.join(vtium_bin, "vtium-font-helper"),
+             helper if os.path.exists(helper) else "-",
              "check-config", "--no-devices", "/" + VTIUM_CONF],
             capture_output=True, text=True)
         # The folders the image keeps from others, such as /root, are its
