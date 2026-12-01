@@ -20,6 +20,9 @@
               programs/boing, and the guest stages the wrapper as vtium-demo
     credit    the program's licence keeps its copyright line, and its README,
               doc comment and --help credit Dale Luck and R. J. Mical
+    modes     the program's README and --help say that the picture is drawn
+              one pixel per screen pixel by default and that --scale lets
+              the terminal scale it, and the wrapper passes no --scale
 """
 
 import io
@@ -329,6 +332,37 @@ class CreditTest(unittest.TestCase):
                       "Corporation, first shown at CES in January 1984). Not affiliated with or "
                       "endorsed by the owners of the Amiga trademark.", doc)
         self.assertIn("Tribute to the Amiga Boing Ball demo by Dale Luck and R. J. Mical (1984).", source)
+
+
+class ModesTest(unittest.TestCase):
+    """The staged program draws its picture 1:1 by default, and the demo's
+    wrapper keeps that default."""
+
+    def read(self, rel):
+        with open(os.path.join(boing.PROGRAM, rel), encoding="utf-8") as f:
+            return " ".join(f.read().split())
+
+    def usage(self):
+        source = self.read("src/main.rs")
+        start = source.index('const USAGE: &str = "')
+        return source[start:source.index('";', start)]
+
+    def test_help_says_1_1_by_default_and_scale_on_request(self):
+        usage = self.usage()
+        self.assertIn("By default the picture is drawn one pixel per screen pixel", usage)
+        self.assertIn("--scale let the terminal scale the picture to --fill of the window", usage)
+
+    def test_readme_says_1_1_by_default_and_scale_on_request(self):
+        readme = self.read("README.md")
+        self.assertIn("drawn one pixel per screen pixel", readme)
+        self.assertIn("`--scale`", readme)
+
+    def test_the_wrapper_passes_no_scale(self):
+        with open(WRAPPER, encoding="utf-8") as f:
+            command = [line for line in f if line.startswith("exec ")]
+        self.assertEqual(len(command), 1)
+        self.assertNotIn("--scale", command[0])
+        self.assertNotIn("--width", command[0])
 
 
 if __name__ == "__main__":

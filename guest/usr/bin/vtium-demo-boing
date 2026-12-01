@@ -5,10 +5,12 @@
 #   vtium-demo-boing [OPTIONS]    vtium-demo-boing --help lists the options
 #
 # The program is /usr/lib/vtium-demo/boing, which the image's builder built
-# from vtium-demo's programs/boing. Its own default, --fill 0.9, fits the
-# 320x240 picture to 0.9 of the window. In the browser's 1024x912 window,
-# vtium then scales each frame about 2.9 times, a cost the slow guest pays
-# every frame. So the demo starts it with --fill 0.5, which scales a frame
-# 1.6 times, and then the visitor's arguments. The program takes the last
-# --fill it is given, so a visitor's own --fill wins.
+# from vtium-demo's programs/boing. It draws its picture one pixel per screen
+# pixel, and --fill sets how much of the window the picture takes, so the
+# fill sets the ball's size and how many pixels the guest renders, compresses
+# and draws each frame. Its own default, --fill 0.9, is a picture of about
+# 920x688 in the browser's 1024x912 window. The demo starts it with
+# --fill 0.5, a picture of 512x384 that keeps the slow guest's work small,
+# and then the visitor's arguments. The program takes the last --fill it is
+# given, so a visitor's own --fill wins.
 exec /usr/lib/vtium-demo/boing --fill 0.5 "$@"

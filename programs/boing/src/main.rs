@@ -38,9 +38,17 @@ Amiga-style Boing Ball through the kitty graphics protocol.
 Keys: q, Esc or Ctrl-C quits.
 Tribute to the Amiga Boing Ball demo by Dale Luck and R. J. Mical (1984).
 
+By default the picture is drawn one pixel per screen pixel: --fill sets how
+much of the window the 4:3 view takes, and boing renders exactly that many
+pixels. With --scale it renders --width pixels and the terminal scales the
+picture to --fill of the window instead.
+
   --fps N       frames per second (default 25)
-  --width N     render width in pixels; height is 3/4 of it (default 320)
-  --fill F      fraction of the window the 4:3 view may fill (default 0.9)
+  --fill F      fraction of the window the 4:3 view takes (default 0.9)
+  --width N     render N pixels wide, 3/4 of that high; without --scale the
+                picture is drawn 1:1 at that size, a smaller ball
+  --scale       let the terminal scale the picture to --fill of the window;
+                renders --width pixels (default 320)
   --raw         send raw RGB instead of zlib-compressed RGB
   --bell        ring the terminal bell each time the ball touches the floor
   --speed F     time multiplier (default 1)
@@ -48,7 +56,8 @@ Tribute to the Amiga Boing Ball demo by Dale Luck and R. J. Mical (1984).
   --cross S     seconds to cross the room (default 4)
   --spin R      radians of spin per room crossing (default 12)
   --tilt D      spin-axis tilt in degrees (default -17)
-  --bench N     render and encode N frames without a terminal, print timings
+  --bench N     render, encode and write N frames to /dev/null at the size
+                boing would draw in this terminal, and print timings
   -h, --help    show this help
 ";
 
@@ -56,8 +65,9 @@ Tribute to the Amiga Boing Ball demo by Dale Luck and R. J. Mical (1984).
 
 struct Options {
     fps: f64,
-    width: usize,
+    width: Option<usize>,
     fill: f64,
+    scale: bool,
     raw: bool,
     bell: bool,
     speed: f64,
@@ -72,8 +82,9 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             fps: 25.0,
-            width: 320,
+            width: None,
             fill: 0.9,
+            scale: false,
             raw: false,
             bell: false,
             speed: 1.0,
@@ -94,14 +105,14 @@ fn number(args: &mut impl Iterator<Item = String>, name: &str) -> Result<f64, St
     }
 }
 
-fn parse_args() -> Result<Options, String> {
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut o = Options::default();
-    let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--fps" => o.fps = number(&mut args, &a)?,
-            "--width" => o.width = number(&mut args, &a)? as usize,
+            "--width" => o.width = Some(number(&mut args, &a)? as usize),
             "--fill" => o.fill = number(&mut args, &a)?,
+            "--scale" => o.scale = true,
             "--raw" => o.raw = true,
             "--bell" => o.bell = true,
             "--speed" => o.speed = number(&mut args, &a)?,
@@ -120,7 +131,7 @@ fn parse_args() -> Result<Options, String> {
     if o.fps <= 0.0 {
         return Err("--fps must be positive".into());
     }
-    if !(64..=4096).contains(&o.width) {
+    if o.width.is_some_and(|w| !(64..=4096).contains(&w)) {
         return Err("--width must be between 64 and 4096".into());
     }
     if !(o.fill > 0.0 && o.fill <= 1.0) {
@@ -554,7 +565,7 @@ fn base64(data: &[u8], out: &mut Vec<u8>) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct Placement {
     top: u32,
     left: u32,
@@ -565,6 +576,12 @@ struct Placement {
 /// Cell box holding a centred 4:3 view of the window.
 fn placement(rows: u32, cols: u32, xpix: u32, ypix: u32, fill: f64) -> Placement {
     let (cw, ch) = (xpix as f64 / cols as f64, ypix as f64 / rows as f64);
+    fit(rows, cols, xpix, ypix, cw, ch, fill)
+}
+
+/// Cell box holding a centred 4:3 view that takes `fill` of the window, for
+/// cells of cw x ch pixels.
+fn fit(rows: u32, cols: u32, xpix: u32, ypix: u32, cw: f64, ch: f64, fill: f64) -> Placement {
     let w = (xpix as f64 * fill).min(ypix as f64 * fill * 4.0 / 3.0);
     let c = ((w / cw).round() as u32).clamp(4.min(cols), cols);
     let r = ((c as f64 * cw * 0.75 / ch).round() as u32).clamp(3.min(rows), rows);
@@ -573,6 +590,73 @@ fn placement(rows: u32, cols: u32, xpix: u32, ypix: u32, fill: f64) -> Placement
         left: (cols - c) / 2,
         rows: r,
         cols: c,
+    }
+}
+
+/// The width boing renders with --scale when no --width is given.
+const SCALED_WIDTH: usize = 320;
+
+/// What boing draws in a window: the picture's size in pixels, the cell box
+/// it goes in, and whether the terminal scales the picture to that box.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct View {
+    w: usize,
+    h: usize,
+    place: Placement,
+    scaled: bool,
+}
+
+/// The view for a window of rows x cols cells and xpix x ypix pixels.
+///
+/// With --scale, the picture is --width pixels wide (SCALED_WIDTH by default)
+/// and the terminal scales it to `placement`'s box. Otherwise it is drawn one
+/// pixel per screen pixel: with no --width, it is the pixel size of the
+/// cell box that `fit` gives for whole-pixel cells, so it covers exactly
+/// those cells and is 4:3 to within half a cell; with --width N it is
+/// N x 3N/4, in the cells it covers, centred in the window.
+fn view(rows: u32, cols: u32, xpix: u32, ypix: u32, o: &Options) -> View {
+    if o.scale {
+        let w = o.width.unwrap_or(SCALED_WIDTH);
+        let place = placement(rows, cols, xpix, ypix, o.fill);
+        return View {
+            w,
+            h: w * 3 / 4,
+            place,
+            scaled: true,
+        };
+    }
+    // Whole pixels per cell. A window whose pixel size is not a whole number
+    // of cells, such as 1080 pixels in 67 rows, has a few pixels to spare at
+    // its edge, which the picture leaves.
+    let cw = (xpix / cols).max(1) as usize;
+    let ch = (ypix / rows).max(1) as usize;
+    match o.width {
+        None => {
+            let place = fit(rows, cols, xpix, ypix, cw as f64, ch as f64, o.fill);
+            View {
+                w: place.cols as usize * cw,
+                h: place.rows as usize * ch,
+                place,
+                scaled: false,
+            }
+        }
+        Some(w) => {
+            let h = w * 3 / 4;
+            let c = (w.div_ceil(cw) as u32).min(cols);
+            let r = (h.div_ceil(ch) as u32).min(rows);
+            let place = Placement {
+                top: (rows - r) / 2,
+                left: (cols - c) / 2,
+                rows: r,
+                cols: c,
+            };
+            View {
+                w,
+                h,
+                place,
+                scaled: false,
+            }
+        }
     }
 }
 
@@ -592,8 +676,9 @@ impl Encoder {
         }
     }
 
-    /// Escapes that replace image IMAGE_ID with `img`, scaled into `p`.
-    fn frame(&mut self, img: &Image, p: Placement, raw: bool) -> &[u8] {
+    /// Escapes that replace image IMAGE_ID with `img` at `p`'s corner: scaled
+    /// into `p`'s cells when `scaled`, and drawn at its own size otherwise.
+    fn frame(&mut self, img: &Image, p: Placement, scaled: bool, raw: bool) -> &[u8] {
         if raw {
             base64(&img.px, &mut self.b64);
         } else {
@@ -611,13 +696,15 @@ impl Encoder {
             if first {
                 let _ = write!(
                     out,
-                    "\x1b_Ga=T,i={IMAGE_ID},p=1,f=24,{}s={},v={},c={},r={},C=1,q=2,m={more};",
+                    "\x1b_Ga=T,i={IMAGE_ID},p=1,f=24,{}s={},v={},",
                     if raw { "" } else { "o=z," },
                     img.w,
-                    img.h,
-                    p.cols,
-                    p.rows
+                    img.h
                 );
+                if scaled {
+                    let _ = write!(out, "c={},r={},", p.cols, p.rows);
+                }
+                let _ = write!(out, "C=1,q=2,m={more};");
                 first = false;
             } else {
                 let _ = write!(out, "\x1b_Gm={more},q=2;");
@@ -769,9 +856,6 @@ impl Drop for Restore {
 }
 
 fn animate(o: &Options) -> io::Result<()> {
-    let h = o.width * 3 / 4;
-    let scene = Scene::new(o.width, h, o.tilt.to_radians());
-    let mut frame = Image::new(o.width, h, BACKGROUND);
     let mut enc = Encoder::new();
     let mut keybuf = [0u8; 64];
 
@@ -782,22 +866,34 @@ fn animate(o: &Options) -> io::Result<()> {
     let frame_time = Duration::from_secs_f64(1.0 / o.fps);
     let start = Instant::now();
     let mut next = start;
-    let mut place: Option<Placement> = None;
+    let mut shown: Option<(View, Scene, Image)> = None;
     let mut last_bounce = 0i64;
     let mut n = 0u64;
     loop {
         if n.is_multiple_of(8) {
             let (rows, cols, xpix, ypix) = term::size();
-            let p = placement(rows, cols, xpix, ypix, o.fill);
-            if place != Some(p) {
+            let v = view(rows, cols, xpix, ypix, o);
+            if shown.as_ref().map(|s| s.0) != Some(v) {
                 out.write_all(b"\x1b[2J")?;
-                place = Some(p);
+                // The scene is built for its pixel size, so a new size needs
+                // a new one; a scaled picture keeps its size and its scene.
+                shown = match shown.take() {
+                    Some((old, scene, frame)) if (old.w, old.h) == (v.w, v.h) => {
+                        Some((v, scene, frame))
+                    }
+                    _ => Some((
+                        v,
+                        Scene::new(v.w, v.h, o.tilt.to_radians()),
+                        Image::new(v.w, v.h, BACKGROUND),
+                    )),
+                };
             }
         }
+        let (v, scene, frame) = shown.as_mut().unwrap();
         let t = start.elapsed().as_secs_f64() * o.speed;
         let (cx, cy, phase) = scene.state(t, o);
-        scene.render(&mut frame, cx, cy, phase);
-        out.write_all(enc.frame(&frame, place.unwrap(), o.raw))?;
+        scene.render(frame, cx, cy, phase);
+        out.write_all(enc.frame(frame, v.place, v.scaled, o.raw))?;
 
         let bounce = (t / o.bounce).floor() as i64; // floor contact at each multiple
         if o.bell && bounce != last_bounce {
@@ -820,44 +916,52 @@ fn animate(o: &Options) -> io::Result<()> {
     }
 }
 
-fn bench(o: &Options, count: usize) {
-    let h = o.width * 3 / 4;
+/// Times `count` frames at the view boing would show in this terminal (or in
+/// an 80x24 window of 10x20 cells when stdout is not one), each rendered,
+/// encoded and written to /dev/null, and prints the cost of each step.
+fn bench(o: &Options, count: usize) -> io::Result<()> {
+    let (rows, cols, xpix, ypix) = term::size();
+    let v = view(rows, cols, xpix, ypix, o);
     let t0 = Instant::now();
-    let scene = Scene::new(o.width, h, o.tilt.to_radians());
+    let scene = Scene::new(v.w, v.h, o.tilt.to_radians());
     let setup = t0.elapsed();
-    let mut frame = Image::new(o.width, h, BACKGROUND);
+    let mut frame = Image::new(v.w, v.h, BACKGROUND);
     let mut enc = Encoder::new();
-    let place = Placement {
-        top: 0,
-        left: 0,
-        rows: 30,
-        cols: 80,
-    };
-    let (mut render, mut encode, mut bytes) = (Duration::ZERO, Duration::ZERO, 0usize);
+    let mut null = std::fs::OpenOptions::new().write(true).open("/dev/null")?;
+    let (mut render, mut encode, mut write) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+    let mut bytes = 0usize;
     for i in 0..count {
         let (cx, cy, phase) = scene.state(i as f64 / o.fps * o.speed, o);
         let t = Instant::now();
         scene.render(&mut frame, cx, cy, phase);
         let t2 = Instant::now();
-        bytes += enc.frame(&frame, place, o.raw).len();
-        encode += t2.elapsed();
+        let escapes = enc.frame(&frame, v.place, v.scaled, o.raw);
+        let t3 = Instant::now();
+        null.write_all(escapes)?;
+        write += t3.elapsed();
+        encode += t3 - t2;
         render += t2 - t;
+        bytes += escapes.len();
     }
     let ms = |d: Duration| d.as_secs_f64() * 1000.0 / count as f64;
     println!(
-        "{}x{} {}: setup {:.1} ms; per frame: render {:.2} ms, encode {:.2} ms, {:.1} KiB sent",
-        o.width,
-        h,
+        "window {xpix}x{ypix} ({cols}x{rows} cells), {}x{} {} {}: setup {:.1} ms; \
+         per frame: render {:.2} ms, encode {:.2} ms, write {:.2} ms, {:.1} KiB sent",
+        v.w,
+        v.h,
+        if v.scaled { "scaled" } else { "1:1" },
         if o.raw { "raw" } else { "zlib" },
         setup.as_secs_f64() * 1000.0,
         ms(render),
         ms(encode),
+        ms(write),
         bytes as f64 / 1024.0 / count as f64
     );
+    Ok(())
 }
 
 fn main() {
-    let o = match parse_args() {
+    let o = match parse_args(std::env::args().skip(1)) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("boing: {e}");
@@ -865,7 +969,10 @@ fn main() {
         }
     };
     if let Some(count) = o.bench {
-        bench(&o, count);
+        if let Err(e) = bench(&o, count) {
+            eprintln!("boing: {e}");
+            std::process::exit(1);
+        }
         return;
     }
     if !term::is_tty(0) || !term::is_tty(1) {
@@ -875,5 +982,237 @@ fn main() {
     if let Err(e) = animate(&o) {
         eprintln!("boing: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(args: &[&str]) -> Options {
+        parse_args(args.iter().map(|a| a.to_string())).unwrap()
+    }
+
+    /// (cols, rows, xpix, ypix): the browser demo's window, a 1080p laptop,
+    /// the size guessed when the terminal reports none, and a 1440p screen
+    /// with 10x20 cells.
+    const WINDOWS: [(u32, u32, u32, u32); 4] = [
+        (128, 57, 1024, 912),
+        (240, 67, 1920, 1080),
+        (80, 24, 800, 480),
+        (256, 72, 2560, 1440),
+    ];
+    const FILLS: [f64; 4] = [0.25, 0.5, 0.9, 1.0];
+
+    /// The first escape's control data, between ESC _ G and the semicolon.
+    fn control(escapes: &[u8]) -> String {
+        let s = String::from_utf8_lossy(escapes);
+        let start = s.find("\x1b_G").unwrap() + 3;
+        let end = start + s[start..].find(';').unwrap();
+        s[start..end].to_string()
+    }
+
+    #[test]
+    fn by_default_the_picture_is_the_pixel_size_of_the_cells_it_covers() {
+        for (cols, rows, xpix, ypix) in WINDOWS {
+            for fill in FILLS {
+                let o = Options {
+                    fill,
+                    ..Options::default()
+                };
+                let v = view(rows, cols, xpix, ypix, &o);
+                let (cw, ch) = ((xpix / cols) as usize, (ypix / rows) as usize);
+                let at = format!("{xpix}x{ypix} at {fill}: {v:?}");
+                assert!(!v.scaled, "{at}");
+                assert_eq!(v.w, v.place.cols as usize * cw, "{at}");
+                assert_eq!(v.h, v.place.rows as usize * ch, "{at}");
+                assert!(
+                    v.place.left + v.place.cols <= cols && v.place.top + v.place.rows <= rows,
+                    "{at}"
+                );
+                assert_eq!(
+                    (v.place.left, v.place.top),
+                    ((cols - v.place.cols) / 2, (rows - v.place.rows) / 2),
+                    "{at}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_view_is_4_3_and_takes_fill_of_the_window_to_within_a_cell() {
+        for (cols, rows, xpix, ypix) in WINDOWS {
+            for fill in FILLS {
+                let v = view(
+                    rows,
+                    cols,
+                    xpix,
+                    ypix,
+                    &Options {
+                        fill,
+                        ..Options::default()
+                    },
+                );
+                let (cw, ch) = ((xpix / cols) as f64, (ypix / rows) as f64);
+                let (w, h) = (v.w as f64, v.h as f64);
+                let at = format!("{xpix}x{ypix} at {fill}: {v:?}");
+                // The 4:3 view that fill gives, before it is snapped to cells.
+                let want = (xpix as f64 * fill).min(ypix as f64 * fill * 4.0 / 3.0);
+                assert!((w - want).abs() <= cw / 2.0, "{at}: width {w}, want {want}");
+                assert!(
+                    (h - w * 0.75).abs() <= ch / 2.0,
+                    "{at}: height {h}, want {}",
+                    w * 0.75
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn known_windows_give_known_pictures() {
+        let at = |cols, rows, xpix, ypix, fill| {
+            let v = view(
+                rows,
+                cols,
+                xpix,
+                ypix,
+                &Options {
+                    fill,
+                    ..Options::default()
+                },
+            );
+            (v.w, v.h, v.place)
+        };
+        // The browser demo at the wrapper's --fill 0.5: 64x24 cells of 8x16.
+        assert_eq!(
+            at(128, 57, 1024, 912, 0.5),
+            (
+                512,
+                384,
+                Placement {
+                    top: 16,
+                    left: 32,
+                    rows: 24,
+                    cols: 64
+                }
+            )
+        );
+        // A 1080p laptop with 8x16 cells at the default 0.9: 67 rows of 16
+        // pixels leave 8 of the 1080 spare.
+        assert_eq!(
+            at(240, 67, 1920, 1080, 0.9),
+            (
+                1296,
+                976,
+                Placement {
+                    top: 3,
+                    left: 39,
+                    rows: 61,
+                    cols: 162
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn an_explicit_width_is_drawn_1_1_in_the_cells_it_covers() {
+        let o = options(&["--width", "640"]);
+        let v = view(67, 240, 1920, 1080, &o);
+        assert!(!v.scaled);
+        assert_eq!((v.w, v.h), (640, 480));
+        assert_eq!(
+            v.place,
+            Placement {
+                top: 18,
+                left: 80,
+                rows: 30,
+                cols: 80
+            }
+        );
+        // 100 pixels over cells of 8x16 cover 13 columns, the last one in part.
+        let v = view(67, 240, 1920, 1080, &options(&["--width", "100"]));
+        assert_eq!((v.w, v.h, v.place.cols, v.place.rows), (100, 75, 13, 5));
+        // A picture larger than the window starts at its top left corner.
+        let v = view(24, 80, 800, 480, &options(&["--width", "4096"]));
+        assert_eq!(
+            v.place,
+            Placement {
+                top: 0,
+                left: 0,
+                rows: 24,
+                cols: 80
+            }
+        );
+    }
+
+    #[test]
+    fn scale_renders_the_width_and_lets_the_terminal_scale_it_to_fill() {
+        for (cols, rows, xpix, ypix) in WINDOWS {
+            let v = view(
+                rows,
+                cols,
+                xpix,
+                ypix,
+                &options(&["--scale", "--fill", "0.5"]),
+            );
+            assert!(v.scaled);
+            assert_eq!((v.w, v.h), (320, 240));
+            assert_eq!(v.place, placement(rows, cols, xpix, ypix, 0.5));
+            let v = view(
+                rows,
+                cols,
+                xpix,
+                ypix,
+                &options(&["--width", "200", "--scale"]),
+            );
+            assert_eq!((v.w, v.h), (200, 150));
+        }
+    }
+
+    #[test]
+    fn options_default_to_1_1_with_no_width() {
+        let o = options(&[]);
+        assert!(!o.scale);
+        assert_eq!(o.width, None);
+        assert_eq!(o.fill, 0.9);
+        assert!(parse_args(["--width", "32"].iter().map(|a| a.to_string())).is_err());
+    }
+
+    #[test]
+    fn a_1_1_picture_is_placed_with_no_cell_scaling() {
+        let v = view(57, 128, 1024, 912, &options(&["--fill", "0.5"]));
+        let img = Image::new(v.w, v.h, BACKGROUND);
+        for raw in [false, true] {
+            let c = control(Encoder::new().frame(&img, v.place, v.scaled, raw));
+            let keys: Vec<&str> = c
+                .split(',')
+                .map(|kv| kv.split('=').next().unwrap())
+                .collect();
+            assert!(c.contains("s=512,v=384,"), "{c}");
+            assert!(!keys.contains(&"c") && !keys.contains(&"r"), "{c}");
+        }
+        let v = view(57, 128, 1024, 912, &options(&["--scale"]));
+        let c = control(Encoder::new().frame(
+            &Image::new(v.w, v.h, BACKGROUND),
+            v.place,
+            v.scaled,
+            false,
+        ));
+        assert!(
+            c.contains(&format!(
+                "s=320,v=240,c={},r={},",
+                v.place.cols, v.place.rows
+            )),
+            "{c}"
+        );
+    }
+
+    #[test]
+    fn the_escape_moves_to_the_view_corner() {
+        let v = view(57, 128, 1024, 912, &options(&["--fill", "0.5"]));
+        let mut enc = Encoder::new();
+        let out = enc.frame(&Image::new(v.w, v.h, BACKGROUND), v.place, v.scaled, false);
+        assert!(out.starts_with(b"\x1b[?2026h\x1b[17;33H\x1b_G"));
+        assert!(out.ends_with(b"\x1b[?2026l"));
     }
 }
