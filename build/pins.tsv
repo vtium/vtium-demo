@@ -32,6 +32,7 @@ deb	bash	5.2.15-2+b13	https://deb.debian.org/debian/pool/main/b/bash/bash_5.2.15
 deb	xkb-data	2.35.1-1	https://deb.debian.org/debian/pool/main/x/xkeyboard-config/xkb-data_2.35.1-1_all.deb	28a79c61b785f403da93af58c39aed13c022032935e3e54362c6707169cfe982	MIT AND HPND	https://snapshot.debian.org/package/xkeyboard-config/2.35.1-1/
 deb	locales-all	2.36-9+deb12u14	https://deb.debian.org/debian/pool/main/g/glibc/locales-all_2.36-9+deb12u14_arm64.deb	da3c995c891ac5cceb84049774ddfb6041c25b82effd23e772a48f9d9b381c53	LGPL-2.1-or-later	https://snapshot.debian.org/package/glibc/2.36-9+deb12u14/
 deb	libc-bin	2.36-9+deb12u14	https://deb.debian.org/debian/pool/main/g/glibc/libc-bin_2.36-9+deb12u14_arm64.deb	65166ea54c05213c4f48d889138179f1b7345edd05031a9af276aa5fb4a45c05	LGPL-2.1-or-later	https://snapshot.debian.org/package/glibc/2.36-9+deb12u14/
+deb	base-files	12.4+deb12u15	https://deb.debian.org/debian/pool/main/b/base-files/base-files_12.4+deb12u15_arm64.deb	b1272fbdc197f7d5bd22c05b741a03840f8bec66ca68c8d797f567ff2c99d42d	GPL-2.0-or-later	https://snapshot.debian.org/package/base-files/12.4+deb12u15/
 vtium	libc6	-	-	-	LGPL-2.1-or-later	https://snapshot.debian.org/package/glibc/
 vtium	libgcc-s1	-	-	-	GPL-3.0-or-later WITH GCC-exception-3.1	https://snapshot.debian.org/package/gcc-12/
 vtium	gcc-12-base	-	-	-	GPL-3.0-or-later WITH GCC-exception-3.1	https://snapshot.debian.org/package/gcc-12/

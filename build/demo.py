@@ -79,6 +79,8 @@ DEB_FILES = {
     "libc-bin": [("usr/lib/locale/C.utf8", "usr/lib/locale/C.utf8")],
     "locales-all": [(f"usr/lib/locale/{loc}", f"usr/lib/locale/{loc}") for loc in LOCALES],
     "xkb-data": [("usr/share/X11/xkb", "usr/share/X11/xkb")],
+    # The licence texts the other packages' copyright files point to.
+    "base-files": [("usr/share/common-licenses", "usr/share/common-licenses")],
 }
 
 # The fonts the image takes from each font release: the member of the
@@ -184,18 +186,23 @@ class Stage:
         self.component[rel] = component
         os.makedirs(os.path.dirname(self.path(rel)) or self.root, exist_ok=True)
 
-    def file(self, src, rel, component, follow=True, within=None):
+    def file(self, src, rel, component, follow=True, within=None, _folder=None):
         """Copies the file src to rel, or the folder src and all it holds. A
         link is copied as a link unless follow is set, in which case the
-        file or folder it names is copied. With within, the folder a
-        package was unpacked into, every path followed must stay inside
-        it, so that a link in the package never takes a file of this
-        machine's."""
+        file or folder it names is copied; in a folder that follow copies,
+        a relative link to a file of the same folder stays a link, as the
+        package has it. With within, the folder a package was unpacked
+        into, every path followed must stay inside it, so that a link in
+        the package never takes a file of this machine's."""
         if follow and within and not fetch.inside(src, within):
             die(f"{src} leads to {os.path.realpath(src)}, outside {within}")
+        if (follow and _folder and os.path.islink(src) and not os.readlink(src).startswith("/")
+                and fetch.inside(src, _folder)):
+            follow = False
         if os.path.isdir(src) and (follow or not os.path.islink(src)):
+            folder = _folder or (os.path.realpath(src) if follow else None)
             for name in sorted(os.listdir(src)):
-                self.file(os.path.join(src, name), f"{rel}/{name}", component, follow, within)
+                self.file(os.path.join(src, name), f"{rel}/{name}", component, follow, within, folder)
             os.makedirs(self.path(rel), exist_ok=True)
             return
         self._claim(rel, component)
@@ -401,7 +408,8 @@ def licence_list(stage, pins, components, vtium_rev, demo_rev):
         "# The licence of every file in this image, and where its source is. vtium-demo's\n"
         "# builder wrote this list. The columns: the file, the component it comes from,\n"
         "# the component's version, its licence, and where the source of that version is.\n"
-        "# The licence texts are in /usr/share/licenses and /usr/share/doc.\n"
+        "# The licence texts are in /usr/share/licenses, /usr/share/doc and\n"
+        "# /usr/share/common-licenses.\n"
     )
     return (head + "".join(sorted(rows))).encode()
 

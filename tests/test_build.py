@@ -9,7 +9,10 @@ vtium build.
     classify   build/licences.tsv gives each licence text and font to its
                own component, and the build stops on one it does not name
     stage      a link the builder follows must lead to a file inside the
-               unpacked package
+               unpacked package, and a link inside a folder it copies stays
+               a link
+    checks     check_image.py's check of the licence texts fails on an
+               image that lacks one
 """
 
 import io
@@ -22,6 +25,8 @@ from contextlib import redirect_stderr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "build"))
+sys.path.insert(0, HERE)
+import check_image  # noqa: E402
 import demo  # noqa: E402
 import fetch  # noqa: E402
 import newc  # noqa: E402
@@ -281,3 +286,45 @@ class StageTest(unittest.TestCase):
             quiet(self.stage.file, os.path.join(self.unpacked, "lib"), "usr/lib", "x",
                   within=self.unpacked)
         self.assertFalse(os.path.lexists(self.stage.path("usr/lib/out/host-file")))
+
+    def test_keeps_a_link_inside_a_folder_it_copies(self):
+        self.stage.file(os.path.join(self.unpacked, "lib"), "usr/lib", "x", within=self.unpacked)
+        self.assertEqual(os.readlink(self.stage.path("usr/lib/libx.so.1")), "libx.so.1.0")
+        self.assertEqual(self.stage.files(), ["usr/lib/libx.so.1", "usr/lib/libx.so.1.0"])
+
+
+def good_image():
+    """The entries of a small image that passes the texts check."""
+    E = newc.Entry
+    copyright_text = (b"See /usr/share/common-licenses/GPL-2 and /usr/share/common-licenses/GPL.\n")
+    return [
+        E("dev", "dir", 0o755), E("dev/console", "char", 0o600, rdev=(5, 1)),
+        E("etc", "dir", 0o755), E("etc/shadow", "file", 0o600, data=b""),
+        E("home", "dir", 0o755), E("home/demo", "dir", 0o755, 1000, 1000),
+        E("root", "dir", 0o700), E("tmp", "dir", 0o1777),
+        E("usr/bin/busybox", "file", 0o755, data=b""),
+        E("usr/share/common-licenses/GPL", "link", 0o777, target="GPL-3"),
+        E("usr/share/common-licenses/GPL-2", "file", 0o644, data=b"GPL 2"),
+        E("usr/share/common-licenses/GPL-3", "file", 0o644, data=b"GPL 3"),
+        E("usr/share/doc/bash/copyright", "file", 0o644, data=copyright_text),
+    ]
+
+
+class CheckImageTest(unittest.TestCase):
+    def failures(self, check, entries):
+        return check(entries, None)
+
+    def test_a_good_image_passes(self):
+        self.assertEqual(self.failures(check_image.check_texts, good_image()), [])
+
+    def test_texts_fails_on_a_missing_text(self):
+        entries = [e for e in good_image() if e.path != "usr/share/common-licenses/GPL-2"]
+        failures = self.failures(check_image.check_texts, entries)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("common-licenses/GPL-2,", failures[0])
+
+    def test_texts_fails_on_a_link_to_no_text(self):
+        entries = [e for e in good_image() if e.path != "usr/share/common-licenses/GPL-3"]
+        failures = self.failures(check_image.check_texts, entries)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("common-licenses/GPL,", failures[0])

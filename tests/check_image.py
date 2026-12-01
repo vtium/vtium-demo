@@ -11,6 +11,8 @@ The checks, all of them unless CHECK names some:
               byte for byte, and no others
     machine   every ELF file in the image is a program or library for
               AArch64, as readelf -h reads its header
+    texts     every /usr/share/common-licenses path a package's copyright
+              file names is a licence text in the image
 
 Each failure is a line that starts with FAIL, and the status is 1 when any
 check fails.
@@ -19,6 +21,8 @@ check fails.
 import argparse
 import gzip
 import os
+import posixpath
+import re
 import subprocess
 import sys
 import tempfile
@@ -96,7 +100,40 @@ def check_machine(entries, _src):
     return failures
 
 
-CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_machine}
+# A path under /usr/share/common-licenses as a copyright file writes it,
+# without a full stop that ends its sentence.
+COMMON_LICENCE = re.compile(r"/usr/share/common-licenses/([A-Za-z0-9+_.-]*[A-Za-z0-9+_-])")
+
+
+def resolve(by_path, path):
+    """The entry path names in the image, its links followed, or None."""
+    for _ in range(40):
+        e = by_path.get(path)
+        if e is None or e.kind != "link":
+            return e
+        base = "" if e.target.startswith("/") else posixpath.dirname(path)
+        path = posixpath.normpath(posixpath.join(base, e.target.lstrip("/")))
+    return None
+
+
+def check_texts(entries, _src):
+    by_path = {e.path: e for e in entries}
+    failures = []
+    copyrights = [e for e in entries if e.kind == "file" and e.path.startswith("usr/share/doc/")
+                  and e.path.endswith("/copyright")]
+    if not copyrights:
+        return ["the image holds no copyright file under /usr/share/doc"]
+    for e in copyrights:
+        for name in sorted(set(COMMON_LICENCE.findall(e.data.decode("utf-8", "replace")))):
+            text = resolve(by_path, f"usr/share/common-licenses/{name}")
+            if text is None or text.kind != "file":
+                failures.append(f"/{e.path} names /usr/share/common-licenses/{name}, "
+                                "which is not a file in the image")
+    return failures
+
+
+CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_machine,
+          "texts": check_texts}
 
 
 def main():
