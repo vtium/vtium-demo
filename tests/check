@@ -11,10 +11,12 @@
 #   tests/check OUT VTIUM_SRC FLAVOURS DEMO_ARGS...
 #
 # OUT is the build folder, VTIUM_SRC the vtium checkout the image is built
-# from, FLAVOURS the flavours to build, such as "cpu gpu", and DEMO_ARGS what
-# build/demo.py image is given to name the vtium. The CPU flavour's builds go
-# in OUT/check/a and OUT/check/b, and the GPU flavour's in OUT/check/gpu/a and
-# OUT/check/gpu/b, each under the file names make image gives them.
+# from, FLAVOURS the flavours to build, such as "cpu gpu debian", and
+# DEMO_ARGS what build/demo.py image is given to name the vtium. The CPU
+# flavour's builds go in OUT/check/a and OUT/check/b, the GPU flavour's in
+# OUT/check/gpu/a and OUT/check/gpu/b, and the Debian root's in
+# OUT/check/debian/a and OUT/check/debian/b, each under the file names make
+# image gives them.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=$1 src=$2 flavours=$3
@@ -24,7 +26,8 @@ for flavour in $flavours; do
     case $flavour in
     cpu) dir=$out/check image=vtium-demo-aarch64.cpio.gz disk= ;;
     gpu) dir=$out/check/gpu image=vtium-demo-gpu-aarch64.cpio.gz disk=vtium-demo-gpu-mesa.erofs ;;
-    *) echo "tests/check: no flavour $flavour; the flavours are cpu and gpu" >&2; exit 1 ;;
+    debian) dir=$out/check/debian image=vtium-demo-debian-aarch64.erofs disk= ;;
+    *) echo "tests/check: no flavour $flavour; the flavours are cpu, gpu and debian" >&2; exit 1 ;;
     esac
     for run in a b; do
         rm -rf "${dir:?}/$run"

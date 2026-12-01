@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Builds vtium-demo-aarch64.cpio.gz, the demo image: vtium's install tree
 for aarch64 with what it needs to boot into vtium, packed as one gzip
-compressed newc cpio initramfs.
+compressed newc cpio initramfs. The other flavours of build/flavours.py
+build the GPU image, and the Debian root, an EROFS disk that build/root.py
+describes.
 
     demo.py image --vtium DIR    build from the vtium checkout DIR
     demo.py image --tag TAG      build from vtium's tag TAG, cloned once and
@@ -57,6 +59,7 @@ import flavours  # noqa: E402
 import frames  # noqa: E402
 import gpu  # noqa: E402
 import newc  # noqa: E402
+import root as rootfs  # noqa: E402
 import versions  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -401,6 +404,10 @@ class Stage:
             die(f"{rel} is staged twice, from {self.component[rel]} and from {component}")
         if os.path.lexists(self.path(rel)):
             die(f"{rel} is already in the image's root")
+        # The Debian root has links of its own, some of them absolute, and
+        # nothing is written through one to a file of this machine's.
+        if not fetch.inside(os.path.dirname(self.path(rel)), self.root):
+            die(f"{rel} would be written through a link that leads out of the image's root")
         self.component[rel] = component
         os.makedirs(os.path.dirname(self.path(rel)) or self.root, exist_ok=True)
 
@@ -474,8 +481,12 @@ def read_licences(path):
                 components[cols[1]] = (cols[2], cols[3])
             elif cols[0] == "path" and len(cols) == 3:
                 rules.append((cols[1], cols[2]))
+            elif cols[0] in ("package", "root") and len(cols) == 3:
+                # The Debian root's rows, which build/root.py reads.
+                continue
             else:
-                die(f"{path}:{n}: a row is a component row of 4 columns or a path row of 3")
+                die(f"{path}:{n}: a row is a component row of 4 columns, or a path, "
+                    "package or root row of 3")
     for pattern, component in rules:
         if component not in components:
             die(f"{path}: the path row {pattern} names {component}, which has no component row")
@@ -641,16 +652,39 @@ def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules, dis
                     edits={gpu.VTIUM_CONF: lambda data: gpu.vtium_conf(data, die)})
 
 
-def licence_list(stage, pins, components, vtium_rev, demo_rev, disk_rows=()):
+def stage_debian_root(stage, src, tree, pins, root_pins, inputs_dir, downloads, licence_rules, owners):
+    """Stages the Debian flavour's root (build/root.py): trixie-slim's root,
+    the packages vtium needs, vtium's tree and the files from vtium's
+    source, the locale folders, the fonts, the video, the Boing Ball and
+    the guest's files. owners gathers the owners and modes the packer
+    gives."""
+    rootfs.unpack_tarball(fetch.fetch(root_pins[rootfs.TARBALL], downloads), stage.root, owners)
+    for name in rootfs.PACKAGES:
+        rootfs.install_package(stage.root, owners, name, fetch.fetch(root_pins[name], downloads))
+    stage_tree(stage, tree, licence_rules)
+    rootfs.stage_locales(stage, root_pins, inputs_dir, downloads, LOCALES)
+    stage_fonts(stage, pins, downloads)
+    stage_from_vtium_source(stage, src, licence_rules)
+    frames.stage_video(stage, lambda rel: classify(licence_rules, rel))
+    stage_boing(stage, src, inputs_dir, licence_rules)
+    owners.update(rootfs.stage_guest(stage, os.path.join(REPO, "guest")))
+
+
+def licence_list(stage, pins, components, vtium_rev, demo_rev, disk_rows=(), packages=None):
     """The image's licence list: a row for each file and link of stage, and
-    for each of disk_rows, (path, component), the files of the GPU
-    flavour's disk at the paths they have once it is mounted."""
+    for each of disk_rows, (path, component): the files of the GPU
+    flavour's disk at the paths they have once it is mounted, or the files
+    of the Debian root that the builder did not stage. packages gives the
+    version, licence and source of each Debian package of the root."""
     rows = []
+    packages = packages or {}
     named = dict(stage.component)
     named.update(disk_rows)
     for rel in sorted(named) + [LICENCE_LIST]:
         name = named.get(rel, "vtium-demo")
-        if name in pins:
+        if name in packages:
+            version, licence, source = packages[name]
+        elif name in pins:
             pin = pins[name]
             version, licence, source = pin.version, pin.licence, pin.source
         else:
@@ -665,7 +699,10 @@ def licence_list(stage, pins, components, vtium_rev, demo_rev, disk_rows=()):
         "# The licence texts are in /usr/share/licenses, /usr/share/doc and\n"
         "# /usr/share/common-licenses.\n"
     )
-    if disk_rows:
+    if packages:
+        head += ("# A Debian package's version is the one in /var/lib/dpkg/status, and its\n"
+                 "# licence is the one its copyright file in /usr/share/doc states.\n")
+    elif disk_rows:
         head += (f"# The files under /{gpu.MESA_MOUNT} are on the disk {flavours.GPU.disk},\n"
                  "# which /init mounts there.\n")
     return (head + "".join(sorted(rows))).encode()
@@ -688,6 +725,32 @@ def pack(root, image, mtime):
     os.rename(image + ".part", image)
     os.remove(raw)
     return size
+
+
+def build_debian_root(stage, src, tree, pins, components, rules, work, downloads, image, mtime,
+                      vtium_rev, demo_rev):
+    """Stages the Debian root in stage, writes its licence list and packs it
+    as the EROFS disk image."""
+    owners = {}
+    try:
+        root_pins = rootfs.read_pins()
+        stage_debian_root(stage, src, tree, pins, root_pins, os.path.join(work, "inputs"), downloads,
+                          rules, owners)
+        packages, root_rules = rootfs.read_licences(os.path.join(HERE, "licences.tsv"))
+        rows = rootfs.licence_rows(stage, root_rules)
+        known = set(components) | set(root_pins) | set(pins)
+        packages = rootfs.package_rows(stage.root, packages, components)
+        unknown = sorted({c for _, c in rows if c not in known and c not in packages})
+        if unknown:
+            die(f"build/licences.tsv's root rows name {', '.join(unknown)}, which is no package "
+                "of the root and has no component row")
+        stage.data(LICENCE_LIST, licence_list(stage, dict(pins, **root_pins), components, vtium_rev,
+                                              demo_rev, rows, packages), "vtium-demo")
+        size = rootfs.pack(stage.root, owners, image, mtime)
+    except (fetch.PinError, rootfs.RootError) as e:
+        die(str(e))
+    print(f"demo: {image}: {os.path.getsize(image)} bytes, {size} unpacked, "
+          f"vtium {vtium_rev[:12]}, SOURCE_DATE_EPOCH {mtime}")
 
 
 def parse_args(argv=None):
@@ -744,6 +807,10 @@ def main():
     shutil.rmtree(root, ignore_errors=True)
     os.makedirs(root)
     stage = Stage(root)
+    if flavour.root:
+        build_debian_root(stage, src, tree, pins, components, rules, work, downloads, image, mtime,
+                          vtium_rev, demo_rev)
+        return
     disk = None
     if disk_image:
         disk_root = os.path.join(work, "disk")

@@ -1,0 +1,35 @@
+# The inputs of the Debian flavour's root (build/root.py), each pinned by the
+# SHA-256 of its download, in pins.tsv's format. The root is Debian 13
+# (trixie), where the CPU and GPU flavours take their packages from Debian 12
+# (bookworm), so its rows live in a file of their own and leave those
+# flavours' pins as they are.
+#
+# The settings rows name the archive the deb rows come from, as in
+# pins.tsv: `archive` is Debian's main archive, `snapshot` the dated copy a
+# deb is fetched from once the main archive drops it, and `key` the Debian
+# archive key that signs trixie's InRelease, which `build/resolve
+# build/root.tsv` checks before it reads the deb rows again from the
+# snapshot's index. The snapshot is the date of the root's tarball.
+#
+# The root's tarball is Debian's own trixie-slim root for arm64, as
+# debuerreotype publishes it for the official debian:trixie-slim image: a
+# minbase debootstrap without documentation, manual pages and locales. It is
+# pinned at a commit of the dist-arm64v8 branch of docker-debian-artifacts,
+# whose files do not change; the SHA-256 is the layer digest that the commit's
+# oci/index.json names. Its files take their licences from the packages that
+# own them (build/licences.tsv's package rows), so its licence column names
+# none.
+#
+# The deb rows are the packages the root adds to trixie-slim: the runtime
+# libraries vtium needs that trixie-slim lacks, busybox, which serves as init,
+# and locales-all, from which the root takes the folders of the locale mode
+# scripts' locales.
+archive	https://deb.debian.org/debian
+snapshot	https://snapshot.debian.org/archive/debian/20261116T000000Z
+suite	trixie
+key	04B54C3CDCA79751B16BC6B5225629DF75B188BD
+file	debian-trixie-slim	13.7-20261116	https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/5994ab615f09f401eef80676e152b497e2a7b3ba/trixie/slim/oci/blobs/rootfs.tar.gz	247b26a4519187bec80e4b91bfca39d2882f58e608b9ac5a8d753f860823fad8	-	https://github.com/debuerreotype/docker-debian-artifacts/tree/5994ab615f09f401eef80676e152b497e2a7b3ba/trixie/slim
+deb	busybox-static	1:1.37.0-6+b9	https://deb.debian.org/debian/pool/main/b/busybox/busybox-static_1.37.0-6+b9_arm64.deb	c833be48abfa16bc19c4966ec93e289ff1ce5d2f1476cad3a57bd105378cd15c	GPL-2.0-only	https://snapshot.debian.org/package/busybox/1:1.37.0-6/
+deb	libxkbcommon0	1.7.0-2	https://deb.debian.org/debian/pool/main/libx/libxkbcommon/libxkbcommon0_1.7.0-2_arm64.deb	866888d3cfeb32388dd88a2615c4f78ebf8dd7b272821a83494cba260d8fa7d1	MIT	https://snapshot.debian.org/package/libxkbcommon/1.7.0-2/
+deb	xkb-data	2.42-1	https://deb.debian.org/debian/pool/main/x/xkeyboard-config/xkb-data_2.42-1_all.deb	196ff18533382f64e057ea49df2bb486bd4275a4cc0917361edb560b8756dada	MIT AND HPND	https://snapshot.debian.org/package/xkeyboard-config/2.42-1/
+deb	locales-all	2.41-12+deb13u4	https://deb.debian.org/debian/pool/main/g/glibc/locales-all_2.41-12+deb13u4_arm64.deb	25578c11f51455767ae629791e2c7be8e9581e5c9e004b99a18f3a3efd0fefb3	LGPL-2.1-or-later	https://snapshot.debian.org/package/glibc/2.41-12+deb13u4/

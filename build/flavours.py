@@ -17,6 +17,11 @@ starts busybox's init, and the image holds a link from each library's name
 in the library folder to its file on the disk. Without the disk the links
 lead nowhere, and vtium draws with its CPU path, as it does whenever the GPU
 path's set-up fails.
+
+The Debian flavour, vtium-demo-debian-aarch64.erofs, is no initramfs. It is
+Debian 13's root on an EROFS disk labelled kwroot, which unkernel's base
+initramfs mounts as the lower layer of its overlay root (build/root.py). Its
+vtium draws with the CPU path, as the CPU flavour's does.
 """
 
 from dataclasses import dataclass
@@ -36,6 +41,9 @@ class Flavour:
     disk: str = ""
     # The folder under OUT the image is staged in.
     work: str = "work"
+    # Whether the image is the Debian root (build/root.py) rather than an
+    # initramfs.
+    root: bool = False
 
 
 CPU = Flavour(
@@ -53,7 +61,15 @@ GPU = Flavour(
     work="work-gpu",
 )
 
-FLAVOURS = {f.name: f for f in (CPU, GPU)}
+DEBIAN = Flavour(
+    name="debian",
+    image="vtium-demo-debian-aarch64.erofs",
+    features="images bidi filters",
+    work="work-debian",
+    root=True,
+)
+
+FLAVOURS = {f.name: f for f in (CPU, GPU, DEBIAN)}
 
 
 def named(name):

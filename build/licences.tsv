@@ -64,3 +64,152 @@ path	usr/share/vtium/looks/*	vtium
 path	usr/share/vtium/shaders/*	vtium
 path	usr/share/vtium/palettes/*	vtium
 path	usr/share/vtium/pointers.svg	vtium
+#
+# The Debian flavour's root (build/root.py) adds three kinds of row.
+#
+# A package row gives a Debian package of the root its licence, as an SPDX
+# expression made from the License fields of the package's copyright file in
+# /usr/share/doc: each licence the file names, joined by AND, and an "or" of
+# the file kept as OR. A short name of Debian's own that SPDX lacks becomes
+# LicenseRef- and that name. A copyright file in free text was read by hand.
+# Each file the package's dpkg list names takes that licence, the package's
+# version from dpkg's status file, and its source at that version on
+# snapshot.debian.org. A package of the root with no row stops the build,
+# and so does a row for a package the root lacks.
+#   package  name  licence
+#
+# A root row gives a file of the root that no package's list names to a
+# package or a component: files that a package's script or debootstrap made
+# while debuerreotype built the root, and the root's own settings. The first
+# row whose pattern matches wins, and a file no row matches stops the build.
+#   root  pattern  component
+component	debuerreotype	Apache-2.0	https://github.com/debuerreotype/debuerreotype/tree/0.17
+component	debootstrap	MIT	https://salsa.debian.org/installer-team/debootstrap
+package	apt	GPL-2.0-or-later AND curl AND BSD-3-Clause AND MIT AND GPL-2.0-only
+package	base-files	GPL-2.0-or-later AND LicenseRef-verbatim
+package	base-passwd	GPL-2.0-only AND LicenseRef-public-domain
+package	bash	GPL-3.0-or-later AND GPL-3.0-or-later WITH Bison-exception-2.2 AND GPL-2.0-or-later AND GFDL-1.3-no-invariants-only AND Latex2e AND BSD-4-Clause-UC AND LicenseRef-MIT-like AND LicenseRef-permissive
+package	bsdutils	GPL-2.0-or-later AND GPL-2.0-only AND GPL-3.0-or-later AND LGPL-2.1-or-later AND LicenseRef-public-domain AND BSD-4-Clause AND MIT AND ISC AND BSD-3-Clause AND LicenseRef-BSLA AND LGPL-2.0-or-later AND BSD-2-Clause AND LGPL-3.0-or-later
+package	busybox-static	GPL-2.0-only
+package	coreutils	GPL-3.0-or-later AND BSD-4-Clause-UC AND ISC AND FSFULLR AND GFDL-1.3-no-invariants-only
+package	dash	BSD-3-Clause AND LicenseRef-public-domain AND GPL-2.0-or-later
+package	debconf	BSD-2-Clause
+package	debian-archive-keyring	GPL-2.0-or-later
+package	debianutils	GPL-2.0-or-later AND LicenseRef-public-domain AND LicenseRef-SMAIL-GPL
+package	diffutils	GPL-3.0-or-later AND FSFULLR AND LGPL-2.1-or-later AND GPL-3.0-or-later WITH Autoconf-exception-3.0 AND GPL-3.0-or-later WITH Texinfo-exception AND LGPL-2.0-or-later AND GPL-2.0-or-later AND X11 AND FSFAP AND GFDL-1.3-no-invariants-only AND LGPL-3.0-or-later AND (LGPL-3.0-or-later OR GPL-2.0-or-later) AND LicenseRef-public-domain
+package	dpkg	GPL-2.0-or-later AND LicenseRef-public-domain
+package	findutils	GFDL-1.3-no-invariants-or-later AND GPL-3.0-or-later AND FSFAP AND GPL-2.0-or-later WITH Autoconf-exception-generic AND GPL-3.0-or-later WITH Autoconf-exception-generic AND FSFULLR AND GPL-2.0-or-later AND X11 AND LicenseRef-public-domain AND LGPL-2.1-or-later AND LicenseRef-GPL-with-automake-exception AND LGPL-2.0-or-later AND LGPL-3.0-or-later AND (BSD-3-Clause OR GPL-3.0-or-later) AND GPL-3.0-or-later WITH Bison-exception-2.2 AND LGPL-3.0-only AND (FSFULLR OR GPL-1.0-or-later OR LGPL-2.0-or-later) AND (ISC OR LGPL-2.1-or-later) AND (BSD-3-Clause OR LGPL-3.0-or-later) AND (BSD-3-Clause OR LGPL-2.1-or-later) AND BSD-3-Clause AND GPL-1.0-or-later AND ISC
+package	gcc-14-base	GPL-3.0-or-later WITH GCC-exception-3.1
+package	grep	GPL-3.0-or-later
+package	gzip	GPL-3.0-or-later AND GFDL-1.3-no-invariants-or-later AND LicenseRef-FSF-manpages
+package	hostname	GPL-2.0-only
+package	init-system-helpers	BSD-3-Clause AND GPL-2.0-or-later
+package	libacl1	GPL-2.0-or-later AND LGPL-2.0-or-later
+package	libapt-pkg7.0	GPL-2.0-or-later AND curl AND BSD-3-Clause AND MIT AND GPL-2.0-only
+package	libattr1	GPL-2.0-or-later AND LGPL-2.0-or-later
+package	libaudit-common	GPL-2.0-only AND LGPL-2.1-only
+package	libaudit1	GPL-2.0-only AND LGPL-2.1-only
+package	libblkid1	GPL-2.0-or-later AND GPL-2.0-only AND GPL-3.0-or-later AND LGPL-2.1-or-later AND LicenseRef-public-domain AND BSD-4-Clause AND MIT AND ISC AND BSD-3-Clause AND LicenseRef-BSLA AND LGPL-2.0-or-later AND BSD-2-Clause AND LGPL-3.0-or-later
+package	libbsd0	BSD-3-Clause AND LicenseRef-BSD-3-clause-Regents AND LicenseRef-BSD-2-clause-NetBSD AND LicenseRef-BSD-3-clause-author AND LicenseRef-BSD-3-clause-John-Birrell AND LicenseRef-BSD-5-clause-Peter-Wemm AND BSD-2-Clause AND LicenseRef-BSD-2-clause-verbatim AND LicenseRef-BSD-2-clause-author AND ISC AND LicenseRef-ISC-Original AND MIT AND LicenseRef-public-domain AND Beerware
+package	libbz2-1.0	bzip2-1.0.6 AND GPL-2.0-only
+package	libc-bin	LGPL-2.1-or-later AND LGPL-2.0-or-later AND LicenseRef-LGPL-2.1--with-link-exception AND LGPL-3.0-or-later AND GPL-2.0-or-later AND LicenseRef-GPL-2--with-link-exception AND GPL-2.0-only AND GPL-3.0-or-later AND FSFAP AND LicenseRef-Carnegie AND LicenseRef-Inner-Net AND LicenseRef-MIT-like-Lord AND LicenseRef-BSD-like-Spencer AND LicenseRef-PCRE AND LicenseRef-BSD-3-clause-Carnegie AND Unicode-DFS-2016 AND BSL-1.0 AND SunPro AND LicenseRef-CORE-MATH AND LicenseRef-BSD-3-clause-Berkeley AND LicenseRef-BSD-3-clause-WIDE AND (BSD-2-Clause OR GPL-2.0-only) AND LicenseRef-BSD-3-clause-Oracle AND LicenseRef-DEC AND LicenseRef-IBM AND ISC AND LicenseRef-Univ-Coimbra AND LicenseRef-public-domain AND BSD-2-Clause
+package	libc6	LGPL-2.1-or-later AND LGPL-2.0-or-later AND LicenseRef-LGPL-2.1--with-link-exception AND LGPL-3.0-or-later AND GPL-2.0-or-later AND LicenseRef-GPL-2--with-link-exception AND GPL-2.0-only AND GPL-3.0-or-later AND FSFAP AND LicenseRef-Carnegie AND LicenseRef-Inner-Net AND LicenseRef-MIT-like-Lord AND LicenseRef-BSD-like-Spencer AND LicenseRef-PCRE AND LicenseRef-BSD-3-clause-Carnegie AND Unicode-DFS-2016 AND BSL-1.0 AND SunPro AND LicenseRef-CORE-MATH AND LicenseRef-BSD-3-clause-Berkeley AND LicenseRef-BSD-3-clause-WIDE AND (BSD-2-Clause OR GPL-2.0-only) AND LicenseRef-BSD-3-clause-Oracle AND LicenseRef-DEC AND LicenseRef-IBM AND ISC AND LicenseRef-Univ-Coimbra AND LicenseRef-public-domain AND BSD-2-Clause
+package	libcap-ng0	LGPL-2.1-or-later AND GPL-2.0-or-later AND GPL-3.0-only
+package	libcap2	(BSD-3-Clause OR GPL-2.0-only) AND (BSD-3-Clause OR GPL-2.0-or-later) AND BSD-3-Clause AND GPL-2.0-only AND GPL-2.0-or-later
+package	libcrypt1	LGPL-2.1-or-later AND BSD-3-Clause AND BSD-2-Clause AND 0BSD AND LicenseRef-public-domain
+package	libdb5.3t64	Sleepycat AND BSD-3-Clause AND MS-PL AND (GPL-1.0-or-later OR Artistic-1.0-Perl) AND X11 AND LicenseRef-MIT-old AND LicenseRef-TCL-like AND LicenseRef-BSD-3-clause-fjord AND GPL-3.0-only AND Zlib AND (Artistic-1.0-Perl OR BSD-3-Clause) AND GPL-1.0-or-later
+package	libdebconfclient0	BSD-2-Clause AND GPL-2.0-or-later
+package	libgcc-s1	GPL-3.0-or-later WITH GCC-exception-3.1
+package	libgmp10	(GPL-2.0-or-later OR LGPL-3.0-or-later) AND GPL-3.0-or-later AND GPL-3.0-or-later WITH Bison-exception-2.2 AND GPL-2.0-or-later AND LGPL-3.0-or-later
+package	libhogweed6t64	(LGPL-3.0-or-later OR GPL-2.0-or-later) AND LGPL-2.0-or-later AND MIT AND GPL-2.0-or-later AND GPL-3.0-or-later WITH Autoconf-exception-3.0 AND LicenseRef-public-domain AND GPL-2.0-only AND LicenseRef-GAP AND LGPL-3.0-or-later
+package	liblastlog2-2	GPL-2.0-or-later AND GPL-2.0-only AND GPL-3.0-or-later AND LGPL-2.1-or-later AND LicenseRef-public-domain AND BSD-4-Clause AND MIT AND ISC AND BSD-3-Clause AND LicenseRef-BSLA AND LGPL-2.0-or-later AND BSD-2-Clause AND LGPL-3.0-or-later
+package	liblz4-1	GPL-2.0-or-later AND BSD-2-Clause AND (BSD-2-Clause OR GPL-2.0-or-later)
+package	liblzma5	0BSD AND GPL-2.0-or-later AND LGPL-2.1-or-later AND FSFULLR AND GPL-3.0-or-later WITH Autoconf-exception-macro AND LicenseRef-none AND LicenseRef-public-domain AND LicenseRef-permissive-nowarranty AND FSFUL AND LicenseRef-noderivs
+package	libmd0	BSD-3-Clause AND LicenseRef-BSD-3-clause-Aaron-D-Gifford AND BSD-2-Clause AND LicenseRef-BSD-2-clause-NetBSD AND ISC AND Beerware AND LicenseRef-public-domain
+package	libmount1	GPL-2.0-or-later AND GPL-2.0-only AND GPL-3.0-or-later AND LGPL-2.1-or-later AND LicenseRef-public-domain AND BSD-4-Clause AND MIT AND ISC AND BSD-3-Clause AND LicenseRef-BSLA AND LGPL-2.0-or-later AND BSD-2-Clause AND LGPL-3.0-or-later
+package	libnettle8t64	(LGPL-3.0-or-later OR GPL-2.0-or-later) AND LGPL-2.0-or-later AND MIT AND GPL-2.0-or-later AND GPL-3.0-or-later WITH Autoconf-exception-3.0 AND LicenseRef-public-domain AND GPL-2.0-only AND LicenseRef-GAP AND LGPL-3.0-or-later
+package	libpam-modules	(BSD-3-Clause OR GPL-1.0-or-later) AND GPL-2.0-only AND GPL-2.0-or-later AND GPL-3.0-only AND GPL-3.0-or-later WITH Bison-exception-2.2 AND LicenseRef-BSD-tcp-wrappers AND LGPL-2.0-or-later AND LicenseRef-public-domain AND Beerware
+package	libpam-modules-bin	(BSD-3-Clause OR GPL-1.0-or-later) AND GPL-2.0-only AND GPL-2.0-or-later AND GPL-3.0-only AND GPL-3.0-or-later WITH Bison-exception-2.2 AND LicenseRef-BSD-tcp-wrappers AND LGPL-2.0-or-later AND LicenseRef-public-domain AND Beerware
+package	libpam-runtime	(BSD-3-Clause OR GPL-1.0-or-later) AND GPL-2.0-only AND GPL-2.0-or-later AND GPL-3.0-only AND GPL-3.0-or-later WITH Bison-exception-2.2 AND LicenseRef-BSD-tcp-wrappers AND LGPL-2.0-or-later AND LicenseRef-public-domain AND Beerware
+package	libpam0g	(BSD-3-Clause OR GPL-1.0-or-later) AND GPL-2.0-only AND GPL-2.0-or-later AND GPL-3.0-only AND GPL-3.0-or-later WITH Bison-exception-2.2 AND LicenseRef-BSD-tcp-wrappers AND LGPL-2.0-or-later AND LicenseRef-public-domain AND Beerware
+package	libpcre2-8-0	BSD-3-Clause WITH PCRE2-exception AND BSD-3-Clause AND X11 AND BSD-2-Clause AND LicenseRef-public-domain
+package	libseccomp2	LGPL-2.1-only
+package	libselinux1	LicenseRef-public-domain AND GPL-2.0-only
+package	libsemanage-common	LGPL-2.1-or-later AND GPL-2.0-only
+package	libsemanage2	LGPL-2.1-or-later AND GPL-2.0-only
+package	libsepol2	LGPL-2.1-or-later AND Zlib AND GPL-2.0-only AND GPL-2.0-or-later
+package	libsmartcols1	GPL-2.0-or-later AND GPL-2.0-only AND GPL-3.0-or-later AND LGPL-2.1-or-later AND LicenseRef-public-domain AND BSD-4-Clause AND MIT AND ISC AND BSD-3-Clause AND LicenseRef-BSLA AND LGPL-2.0-or-later AND BSD-2-Clause AND LGPL-3.0-or-later
+package	libsqlite3-0	LicenseRef-public-domain AND GPL-2.0-or-later
+package	libssl3t64	Apache-2.0 AND (Artistic-1.0-Perl OR GPL-1.0-or-later) AND Artistic-1.0-Perl AND GPL-1.0-or-later
+package	libstdc++6	GPL-3.0-or-later WITH GCC-exception-3.1
+package	libsystemd0	LGPL-2.1-or-later AND CC0-1.0 AND GPL-2.0-only WITH Linux-syscall-note AND MIT AND LicenseRef-public-domain AND GPL-2.0-or-later
+package	libtinfo6	X11 AND BSD-3-Clause
+package	libudev1	LGPL-2.1-or-later AND CC0-1.0 AND GPL-2.0-only WITH Linux-syscall-note AND MIT AND LicenseRef-public-domain AND GPL-2.0-or-later
+package	libuuid1	GPL-2.0-or-later AND GPL-2.0-only AND GPL-3.0-or-later AND LGPL-2.1-or-later AND LicenseRef-public-domain AND BSD-4-Clause AND MIT AND ISC AND BSD-3-Clause AND LicenseRef-BSLA AND LGPL-2.0-or-later AND BSD-2-Clause AND LGPL-3.0-or-later
+package	libxkbcommon0	MIT AND HPND
+package	libxxhash0	BSD-2-Clause AND GPL-2.0-or-later AND (BSD-2-Clause OR GPL-2.0-or-later)
+package	libzstd1	(BSD-3-Clause OR GPL-2.0-only) AND Zlib AND MIT AND GPL-2.0-only AND BSD-3-Clause
+package	login	GPL-2.0-or-later AND GPL-2.0-only AND GPL-3.0-or-later AND LGPL-2.1-or-later AND LicenseRef-public-domain AND BSD-4-Clause AND MIT AND ISC AND BSD-3-Clause AND LicenseRef-BSLA AND LGPL-2.0-or-later AND BSD-2-Clause AND LGPL-3.0-or-later
+package	login.defs	BSD-3-Clause AND GPL-1.0-only AND GPL-2.0-or-later
+package	mawk	GPL-2.0-only AND X11 AND CC-BY-3.0
+package	mount	GPL-2.0-or-later AND GPL-2.0-only AND GPL-3.0-or-later AND LGPL-2.1-or-later AND LicenseRef-public-domain AND BSD-4-Clause AND MIT AND ISC AND BSD-3-Clause AND LicenseRef-BSLA AND LGPL-2.0-or-later AND BSD-2-Clause AND LGPL-3.0-or-later
+package	ncurses-base	X11 AND BSD-3-Clause
+package	ncurses-bin	X11 AND BSD-3-Clause
+package	openssl-provider-legacy	Apache-2.0 AND (Artistic-1.0-Perl OR GPL-1.0-or-later) AND Artistic-1.0-Perl AND GPL-1.0-or-later
+package	passwd	BSD-3-Clause AND GPL-1.0-only AND GPL-2.0-or-later
+package	perl-base	(GPL-1.0-or-later OR Artistic-1.0-Perl) AND MIT AND LicenseRef-REGCOMP AND GPL-3.0-or-later WITH Bison-exception-2.2 AND LicenseRef-Unicode AND bzip2-1.0.6 AND Zlib AND Artistic-1.0-Perl AND (GPL-2.0-or-later OR Artistic-1.0-Perl) AND (MIT OR GPL-1.0-or-later OR Artistic-1.0-Perl) AND FSFAP AND LicenseRef-BSD-3-clause-with-weird-numbering AND CC0-1.0 AND (Artistic-1.0-Perl OR GPL-1.0-or-later) AND LicenseRef-TEXT-TABS AND LicenseRef-BSD-4-clause-POWERDOG AND LicenseRef-BSD-3-clause-GENERIC AND BSD-3-Clause AND LicenseRef-public-domain AND LicenseRef-DONT-CHANGE-THE-GPL AND (GPL-1.0-or-later OR Artistic-1.0-Perl OR LicenseRef-Artistic-dist) AND LicenseRef-Artistic-dist AND (Artistic-1.0-Perl OR GPL-1.0-or-later OR LicenseRef-Artistic-dist) AND LGPL-2.1-only AND GPL-1.0-or-later AND GPL-2.0-or-later AND Artistic-2.0
+package	sed	GPL-3.0-or-later AND X11 AND GFDL-1.3-no-invariants-or-later AND ISC AND BSD-4-Clause-UC AND BSL-1.0 AND LicenseRef-pcre
+package	sqv	LGPL-2.0-or-later
+package	sysvinit-utils	GPL-2.0-or-later AND LGPL-2.1-or-later AND GPL-3.0-only AND GPL-2.0-only
+package	tar	GPL-3.0-or-later AND GPL-3.0-or-later WITH Bison-exception-2.2 AND LGPL-2.1-or-later AND LGPL-3.0-or-later AND GPL-2.0-or-later
+package	tzdata	LicenseRef-public-domain
+package	util-linux	GPL-2.0-or-later AND GPL-2.0-only AND GPL-3.0-or-later AND LGPL-2.1-or-later AND LicenseRef-public-domain AND BSD-4-Clause AND MIT AND ISC AND BSD-3-Clause AND LicenseRef-BSLA AND LGPL-2.0-or-later AND BSD-2-Clause AND LGPL-3.0-or-later
+package	xkb-data	MIT AND HPND
+package	zlib1g	Zlib
+root	etc/passwd	base-passwd
+root	etc/passwd-	base-passwd
+root	etc/group	base-passwd
+root	etc/group-	base-passwd
+root	etc/subuid	base-passwd
+root	etc/subgid	base-passwd
+root	etc/shadow	passwd
+root	etc/gshadow	passwd
+root	etc/.pwd.lock	passwd
+root	etc/alternatives/*	dpkg
+root	usr/bin/awk	dpkg
+root	usr/bin/nawk	dpkg
+root	usr/bin/pager	dpkg
+root	usr/bin/which	dpkg
+root	usr/sbin/rmt	dpkg
+root	var/lib/dpkg/*	dpkg
+root	etc/dpkg/origins/default	base-files
+root	etc/profile	base-files
+root	etc/motd	base-files
+root	root/.bashrc	base-files
+root	root/.profile	base-files
+root	usr/local/man	base-files
+root	var/spool/mail	base-files
+root	var/log/wtmp	base-files
+root	var/log/btmp	base-files
+root	var/log/lastlog	base-files
+root	etc/nsswitch.conf	libc-bin
+root	etc/ld.so.cache	libc-bin
+root	etc/localtime	tzdata
+root	etc/environment	libpam-modules
+root	etc/security/opasswd	libpam-modules
+root	etc/pam.d/common-*	libpam-runtime
+root	var/lib/pam/*	libpam-runtime
+root	etc/shells	debianutils
+root	var/lib/shells.state	debianutils
+root	etc/systemd/system/timers.target.wants/*	init-system-helpers
+root	var/lib/systemd/deb-systemd-helper-enabled/*	init-system-helpers
+root	var/cache/debconf/*	debconf
+root	var/lib/apt/extended_states	apt
+root	var/log/apt/eipp.log.xz	apt
+root	etc/fstab	debootstrap
+root	etc/hostname	debuerreotype
+root	etc/resolv.conf	debuerreotype
+root	etc/apt/apt.conf.d/docker-*	debuerreotype
+root	etc/dpkg/dpkg.cfg.d/docker*	debuerreotype
+root	etc/apt/sources.list.d/debian.sources	debuerreotype
+root	usr/sbin/policy-rc.d	debuerreotype
