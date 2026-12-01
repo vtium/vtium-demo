@@ -34,6 +34,7 @@ import argparse
 import fnmatch
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -139,8 +140,9 @@ def git(src, *args):
                           text=True).stdout.strip()
 
 
-def vtium_checkout(args, out):
-    """The vtium checkout to build from: --vtium, or a clone of --tag."""
+def vtium_checkout(args, out, key):
+    """The vtium checkout to build from: --vtium, or a clone of --tag,
+    which check_tag_checkout checks each time it is used."""
     if args.vtium:
         return os.path.abspath(args.vtium)
     src = os.path.join(out, "src", f"vtium-{args.tag}")
@@ -148,7 +150,30 @@ def vtium_checkout(args, out):
         os.makedirs(os.path.dirname(src), exist_ok=True)
         subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", args.tag,
                         f"{VTIUM_URL}.git", src], check=True)
+    check_tag_checkout(src, args.tag, key)
     return src
+
+
+def check_tag_checkout(src, tag, key):
+    """Stops the build unless src is checked out at the commit of vtium's
+    tag, holds no change and no new file, and the tag carries a good
+    signature by key, the fingerprint of the key vtium's release tags are
+    signed with. gpg must hold that key."""
+    def run(*args):
+        return subprocess.run(["git", "-C", src, *args], capture_output=True, text=True)
+
+    want = run("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}").stdout.strip()
+    if not want:
+        die(f"{src} has no tag {tag}")
+    head = run("rev-parse", "HEAD").stdout.strip()
+    if head != want:
+        die(f"{src} is at {head}, not at {tag}'s commit {want}; remove it to clone {tag} again")
+    if run("status", "--porcelain").stdout:
+        die(f"{src} has changes or new files, so it is not {tag} as published; remove it to clone {tag} again")
+    status = run("verify-tag", "--raw", tag).stderr
+    if not re.search(rf"^\[GNUPG:\] VALIDSIG .*\b{key}\b", status, re.M):
+        die(f"the tag {tag} has no good signature by vtium's key {key}; "
+            "import that key into gpg's keyring, or build from a checkout with VTIUM=DIR")
 
 
 def build_tree(src, out, tree):
@@ -446,7 +471,7 @@ def main():
     work = os.path.abspath(args.work or os.path.join(out, "work"))
     image = os.path.abspath(args.image or os.path.join(out, IMAGE_NAME))
     downloads = os.path.join(out, "downloads")
-    src = vtium_checkout(args, out)
+    src = vtium_checkout(args, out, fetch.read_settings(os.path.join(HERE, "pins.tsv"))["vtium-key"])
     vtium_rev = git(src, "rev-parse", "HEAD")
     if git(src, "status", "--porcelain", "--untracked-files=no"):
         print(f"demo: note: {src} has changes not committed, so the image is not {vtium_rev}'s",

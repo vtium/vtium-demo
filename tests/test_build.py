@@ -15,15 +15,20 @@ vtium build.
                a link
     checks     check_image.py's checks of the licence texts and of owners
                and modes fail on an image that lacks them
+    tag        a clone of vtium's tag is used only at the tag's commit,
+               with no change, and with a tag the pinned key signed
 """
 
 import io
 import os
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from contextlib import redirect_stderr
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "build"))
@@ -382,3 +387,91 @@ class CheckImageTest(unittest.TestCase):
         ]:
             entries = self.changed(path, **fields)
             self.assertTrue(self.failures(check_image.check_modes, entries), (path, fields))
+
+
+class TagTest(unittest.TestCase):
+    """A repository with a tag signed by a key made for the test, in a
+    keyring of the test's own, and git without the user's configuration."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.env = {
+            "GNUPGHOME": os.path.join(cls.tmp, "gnupg"),
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.com",
+        }
+        os.makedirs(cls.env["GNUPGHOME"], mode=0o700)
+        cls.key = cls.make_key("signer@example.com")
+        cls.other = cls.make_key("other@example.com")
+        cls.repo = os.path.join(cls.tmp, "repo")
+        cls.run_git("init", "-q", "-b", "main", cls.repo)
+        with open(os.path.join(cls.repo, "file"), "w") as f:
+            f.write("one\n")
+        cls.run_git("-C", cls.repo, "add", "file")
+        cls.run_git("-C", cls.repo, "commit", "-q", "-m", "one")
+        cls.run_git("-C", cls.repo, "-c", "gpg.format=openpgp", "-c", f"user.signingkey={cls.key}",
+                    "tag", "-s", "-m", "v1", "v1")
+        cls.run_git("-C", cls.repo, "-c", "gpg.format=openpgp", "-c", f"user.signingkey={cls.other}",
+                    "tag", "-s", "-m", "v1-other", "v1-other")
+        cls.run_git("-C", cls.repo, "tag", "-a", "-m", "v1-unsigned", "v1-unsigned")
+        cls.run_git("-C", cls.repo, "commit", "-q", "--allow-empty", "-m", "two")
+        cls.run_git("-C", cls.repo, "checkout", "-q", "v1")
+
+    @classmethod
+    def tearDownClass(cls):
+        subprocess.run(["gpgconf", "--kill", "all"], env=dict(os.environ, **cls.env))
+        shutil.rmtree(cls.tmp)
+
+    @classmethod
+    def run_git(cls, *args):
+        subprocess.run(["git", *args], env=dict(os.environ, **cls.env), check=True,
+                       capture_output=True)
+
+    @classmethod
+    def make_key(cls, uid):
+        env = dict(os.environ, **cls.env)
+        subprocess.run(["gpg", "--batch", "--passphrase", "", "--quick-gen-key", uid,
+                        "ed25519", "sign", "never"], env=env, check=True, capture_output=True)
+        out = subprocess.run(["gpg", "--batch", "--with-colons", "--list-keys", uid], env=env,
+                             check=True, capture_output=True, text=True).stdout
+        return next(line.split(":")[9] for line in out.splitlines() if line.startswith("fpr:"))
+
+    def check(self, tag="v1"):
+        with mock.patch.dict(os.environ, self.env):
+            quiet(demo.check_tag_checkout, self.repo, tag, self.key)
+
+    def stops(self, tag="v1"):
+        with self.assertRaises(SystemExit):
+            self.check(tag)
+
+    def test_a_clean_checkout_of_a_signed_tag_passes(self):
+        self.check()
+
+    def test_stops_on_another_commit(self):
+        self.run_git("-C", self.repo, "checkout", "-q", "main")
+        self.addCleanup(self.run_git, "-C", self.repo, "checkout", "-q", "v1")
+        self.stops()
+
+    def test_stops_on_a_changed_file(self):
+        path = os.path.join(self.repo, "file")
+        with open(path, "a") as f:
+            f.write("changed\n")
+        self.addCleanup(self.run_git, "-C", self.repo, "checkout", "-q", "--", "file")
+        self.stops()
+
+    def test_stops_on_a_new_file(self):
+        path = os.path.join(self.repo, "new")
+        open(path, "w").close()
+        self.addCleanup(os.remove, path)
+        self.stops()
+
+    def test_stops_on_a_tag_another_key_signed(self):
+        self.stops("v1-other")
+
+    def test_stops_on_an_unsigned_tag(self):
+        self.stops("v1-unsigned")
+
+    def test_stops_on_no_such_tag(self):
+        self.stops("v9")

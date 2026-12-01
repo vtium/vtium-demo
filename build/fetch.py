@@ -44,12 +44,24 @@ class PinError(Exception):
     pass
 
 
+def read_settings(path):
+    """The settings rows of pins.tsv, the rows of two columns: name ->
+    value."""
+    settings = {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            cols = line.rstrip("\n").split("\t")
+            if len(cols) == 2 and not cols[0].startswith("#"):
+                settings[cols[0]] = cols[1]
+    return settings
+
+
 def read_pins(path, vtium_pins=None):
     """Reads pins.tsv into a dict of Pin by name. A vtium row takes its
     version, URL and SHA-256 from the arm64 row of vtium's tools/arm/pin.tsv,
     vtium_pins, and its source column names the source package's folder on
     the snapshot, to which the version is added."""
-    settings = {}
+    settings = read_settings(path)
     pins = {}
     with open(path, encoding="utf-8") as f:
         for n, line in enumerate(f, 1):
@@ -58,7 +70,6 @@ def read_pins(path, vtium_pins=None):
                 continue
             cols = line.split("\t")
             if len(cols) == 2:
-                settings[cols[0]] = cols[1]
                 continue
             if len(cols) != 7:
                 raise PinError(f"{path}:{n}: a row has 2 or 7 columns, this one {len(cols)}")
