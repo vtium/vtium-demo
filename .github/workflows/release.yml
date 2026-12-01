@@ -102,7 +102,7 @@ jobs:
     with:
       tag: ${{ needs.find.outputs.tag }}
 
-  # The boot check joins here (ADR-1511 D3): a job that needs build, boots
+  # The boot check joins here (ADR-1511 D1, D4): a job that needs build, boots
   # the artifact's image on the pinned unkernel and fails unless vtium draws
   # its first frame. The release job below then needs it as well as build,
   # so no image that fails to boot is published.
@@ -150,10 +150,45 @@ jobs:
             --title "vtium-demo for vtium $TAG" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" \
             vtium-demo-aarch64.cpio.gz licences.tsv SHA256SUMS
 
-  # The Pages deploy joins here (ADR-1511 D4, D5), once the launch page
-  # exists: a job that needs release, stages the page with the image and
-  # unkernel's pinned kernel and page code, uploads them with
-  # actions/upload-pages-artifact and deploys them with actions/deploy-pages,
-  # with the permissions pages: write and id-token: write and the
-  # github-pages environment. It deploys in this run, because a release
-  # that a workflow's own token publishes starts no other workflow.
+  # The launch page on GitHub Pages (ADR-1511 D4, D5, D6): make site
+  # assembles page/ at this commit, unkernel's pinned kernel and page code,
+  # and the image, licence list and SHA256SUMS of the artifact the release
+  # published, and the job deploys the site. It deploys in this run, because
+  # a release that a workflow's own token publishes starts no other
+  # workflow. It needs release, so the boot check that release will need
+  # also comes before the deploy. It runs vtium-demo's site assembly and
+  # none of the image build's code.
+  pages:
+    needs: [find, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vtium-demo-${{ needs.find.outputs.tag }}
+          path: ${{ runner.temp }}/release
+
+      # make site checks the files against SHA256SUMS and unkernel's files
+      # against build/unkernel.tsv, and stops on any that differ.
+      - name: Assemble the site
+        env:
+          TAG: ${{ needs.find.outputs.tag }}
+        run: make site IMAGE="$RUNNER_TEMP/release" SITE="$RUNNER_TEMP/site" OUT="$RUNNER_TEMP/out" VTIUM_TAG="$TAG"
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/site
+
+      - name: Deploy the site
+        id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
