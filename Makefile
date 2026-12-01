@@ -58,8 +58,9 @@ check: ## Build each image of FLAVOURS (cpu gpu) twice from VTIUM=DIR, TAG=TAG o
 # vtium-demo release: the CPU image and licences.tsv, the GPU image, its disk
 # and licences-gpu.tsv when the release has them, and SHA256SUMS. SITE is the
 # folder the site is written to, which actions/upload-pages-artifact uploads.
-# VTIUM_TAG is the vtium release the image was built from, which the page
-# shows.
+# VTIUM_TAG names the vtium the images were built from, which the page
+# shows: a release tag, or a commit's git describe, such as
+# v0.1.0-alpha.13-322-g9318fef4b.
 IMAGE ?= $(OUT)/release
 SITE ?= $(OUT)/site
 VTIUM_TAG ?=

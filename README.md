@@ -58,9 +58,9 @@ The build needs what vtium's `make install-tree` needs for an aarch64 build: Rus
 
 ## The checks
 
-`make test` tests the builder's own code and the guest's files in about a second, with no network and no vtium build. It covers the cpio writer, the unpacking of packages, the licence rules, the pins, the checks of a tag's clone and of a commit's clone, the choice between the `INSTALL_TARGET` and `X86_TARGET` builds and what each passes to vtium's `make install-tree`, the check of the tree's machine, `set-lang` for each locale mode script's language, `vtium-review`'s choice of guides and font sets, the welcome's text and picture, and five of the image checks below.
+`make test` tests the builder's own code and the guest's files in about a second, with no network and no vtium build. It covers the cpio writer, the unpacking of packages, the licence rules, the pins, the checks of a tag's clone and of a commit's clone, the choice between the `INSTALL_TARGET` and `X86_TARGET` builds and what each passes to vtium's `make install-tree`, the check of the tree's machine, `set-lang` for each locale mode script's language, `vtium-review`'s choice of guides and font sets, the welcome's text and picture, five of the image checks below and the reading of the GPU image's disk for them, and the checks `release.yml` makes of a vtium commit and of the vtium the live page runs.
 
-`make check` builds the image twice, each time in a folder of its own, and fails unless the two images are the same bytes. Both builds run on one machine and share one Rust build folder. So they show that staging and packing repeat for one vtium tree, and they do not build vtium twice from scratch. `make check` then reads the image and checks that:
+`make check` builds each image of `FLAVOURS`, the CPU image and the GPU image with its Mesa disk unless it names one, twice, each time in a folder of its own, and fails unless the two builds are the same bytes, disk included. Both builds run on one machine and share one Rust build folder. So they show that staging and packing repeat for one vtium tree, and they do not build vtium twice from scratch. `make check` then reads each image, the GPU image's disk with it at the path the image mounts it at, and checks that:
 
 - every file in the image has a row in the licence list;
 - every licence text that a package's copyright file refers to in `/usr/share/common-licenses` is in the image;
@@ -78,13 +78,23 @@ For the last check, `make check` builds vtium and its font helper for the build 
 
 GitHub Actions builds and publishes the image with two workflows in `.github/workflows/`.
 
-`ci.yml` runs on every pull request and on every push to `main`. It lints the shell and Python files, runs `make test`, and runs `make check` against one vtium release, which `VTIUM_TAG` in the workflow names. Its job `ci` is the check that `main`'s branch rule can require. The pin is `v0.1.0-alpha.13`, whose Makefile has no `INSTALL_TARGET`, so it builds through the `X86_TARGET` build above. A run of `ci.yml` started by hand may name a vtium commit by its full SHA, which it then builds in place of the tag, to try an unreleased vtium.
+`ci.yml` runs on every pull request and on every push to `main`. It lints the shell and Python files, runs `make test`, and runs `make check` for both images against one vtium release, which `VTIUM_TAG` in the workflow names. Its job `ci` is the check that `main`'s branch rule can require. The pin is `v0.1.0-alpha.13`, whose Makefile has no `INSTALL_TARGET`, so it builds through the `X86_TARGET` build above. A run of `ci.yml` started by hand may name a vtium commit by its full SHA, which it then builds in place of the tag, to try an unreleased vtium.
 
-`release.yml` watches vtium's releases, prereleases included. It runs once a day, when started by hand with an optional tag, and when vtium's release workflow sends it the `vtium-release` event. So a vtium release reaches the demo within a day, or at once when the event arrives. When vtium-demo has no release for vtium's newest tag yet, the workflow runs `ci.yml`'s job on that tag. That run also builds the image with `make image`, and fails unless it is the same bytes as the image `make check` built and checked. Then `release.yml` publishes a vtium-demo release named for vtium's tag, which is a prerelease when vtium's release is one. The release carries `vtium-demo-aarch64.cpio.gz`, its licence list `licences.tsv`, and `SHA256SUMS` for both.
+`release.yml` watches vtium's releases, prereleases included. It runs once a day, when started by hand with an optional tag, and when vtium's release workflow sends it the `vtium-release` event. So a vtium release reaches the demo within a day, or at once when the event arrives. When vtium-demo has no release for vtium's newest tag yet, the workflow runs `ci.yml`'s job on that tag. That run also builds each image with `make image`, and fails unless each file is the same bytes as the one `make check` built and checked. Then `release.yml` publishes a vtium-demo release named for vtium's tag, which is a prerelease when vtium's release is one. The release carries the CPU image `vtium-demo-aarch64.cpio.gz` and its licence list `licences.tsv`, the GPU image `vtium-demo-gpu-aarch64.cpio.gz`, its disk `vtium-demo-gpu-mesa.erofs` and its licence list `licences-gpu.tsv`, and `SHA256SUMS` for all five.
 
 A build from a tag needs vtium's tag-signing key in gpg. Both workflows import the copy that vtium's Arch Linux recipes carry and check its fingerprint against `vtium-key` in `build/pins.tsv`.
 
-After the release, `release.yml`'s job `pages` runs `make site` with the release's files and deploys the launch page to GitHub Pages, at <https://vtium.github.io/vtium-demo/>, with `actions/upload-pages-artifact` and `actions/deploy-pages`. The deploy runs in the same workflow run as the release, because a release that the workflow's own token publishes starts no other workflow. `release.yml` does not boot the image before the release yet; the boot check joins before the release job, and so before the deploy.
+After the release, `release.yml`'s job `pages` runs `make site` with the release's files and deploys the launch page to GitHub Pages, at <https://vtium.github.io/vtium-demo/>, with `actions/upload-pages-artifact` and `actions/deploy-pages`. The deploy runs in the same workflow run as the release, because a release that the workflow's own token publishes starts no other workflow. `release.yml` does not boot the images before the release yet; the boot check joins before the release job and the deploy.
+
+A run of `release.yml` by hand may name a vtium commit in place of a tag, to put an unreleased vtium on the launch page:
+
+```sh
+gh workflow run release.yml -R vtium/vtium-demo -f commit=SHA
+```
+
+`commit` takes only a full 40-character SHA, and never beside `tag`. The run builds both images from that commit through `ci.yml`'s job, in the same steps as a release's run, and deploys the launch page with them. It publishes no vtium-demo release. The page names the vtium it runs by the commit's `git describe`, such as `v0.1.0-alpha.13-322-g9318fef4b`: 322 commits past alpha.13.
+
+The daily run and the `vtium-release` event deploy the page only when the release they build is newer than the vtium the live page runs, which they read from the live page's `site.json`. So they never replace a newer commit's page with an older release: alpha.13 is not newer than `v0.1.0-alpha.13-322-g9318fef4b`, and alpha.14 is. Such a run still publishes the release. A page that answers 404 or names no vtium takes any release, and a page that cannot be read stops the run. A run by hand with a tag always deploys that tag. `build/versions.py` holds both checks, the commit's and the comparison.
 
 ## The launch page
 
@@ -97,7 +107,7 @@ A page is cross-origin isolated when the server sends `Cross-Origin-Opener-Polic
 `build/unkernel.tsv` pins the unkernel release the page runs on: its kernels for one CPU and for several, its npm package, which holds the page code and unkernel's licence texts, and the release's `page.json`, each by its SHA-256. `make site` assembles the site in one folder:
 
 - it fetches unkernel's files through `build/fetch.py`, which refuses a file whose SHA-256 differs from its pin, and stops unless `page.json` names the pinned release, the pinned `abi` and the pinned kernels;
-- it checks the image and `licences.tsv` in `IMAGE` against `SHA256SUMS`, which must name both files and no other;
+- it checks the files in `IMAGE` against `SHA256SUMS`, which must name the CPU image and `licences.tsv`, or those and the GPU image, its disk and `licences-gpu.tsv`, and no other;
 - it writes the page with its service worker, unkernel's kernels, page code and licence texts, the image with its licence list and `SHA256SUMS`, `site.json`, which tells the page where the files are and how much a first visit downloads, and `sources.html`, which names the source of each GPL program in the image and of unkernel's kernel.
 
 A missing or mismatched file stops `make site`, and the site folder stays as it was. `make test` covers each of these checks.
@@ -106,7 +116,7 @@ To run the page on your own machine, build an image, collect its release files, 
 
 ```sh
 make image VTIUM=../vtium
-make release-files   # OUT/release: the image, licences.tsv and SHA256SUMS
+make release-files   # OUT/release: the images, their licence lists and SHA256SUMS
 make site            # OUT/site
 make serve           # http://localhost:8000/
 ```

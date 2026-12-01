@@ -8,8 +8,9 @@ licence lists. DIR of --image holds the files of a vtium-demo release:
 the CPU image vtium-demo-aarch64.cpio.gz, licences.tsv and SHA256SUMS, and
 with the GPU flavour also its image vtium-demo-gpu-aarch64.cpio.gz, its
 disk vtium-demo-gpu-mesa.erofs and its licence list licences-gpu.tsv.
---tag names the vtium release the images were built from, which the page
-shows.
+--tag names the vtium the images were built from, which the page shows: a
+release tag, or a commit's git describe, such as
+v0.1.0-alpha.13-322-g9318fef4b.
 
 Every file is checked before it is used. The images, the disk and the
 licence lists must match SHA256SUMS, which must name the CPU flavour's two
@@ -405,7 +406,7 @@ def main():
     p.add_argument("--image", required=True, help="the folder that holds the image, licences.tsv and SHA256SUMS")
     p.add_argument("--site", required=True, help="the folder to write the site into")
     p.add_argument("--out", default=os.path.join(REPO, "out"), help="the folder whose downloads/ holds unkernel's files")
-    p.add_argument("--tag", default="", help="the vtium release the image was built from")
+    p.add_argument("--tag", default="", help="the vtium the images were built from: a release tag, or a commit's git describe")
     args = p.parse_args()
     try:
         m = assemble(args.image, args.site, args.out, args.tag)
