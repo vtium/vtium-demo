@@ -1,0 +1,54 @@
+#!/bin/sh
+# Runs vtium built for this machine inside ROOT, an unpacked copy of the demo
+# image's root, as check_image.py's config check runs vtium check-config.
+#
+#   tests/inroot ROOT VTIUM HELPER ARG...
+#
+# VTIUM and HELPER are vtium and vtium-font-helper, built for this machine
+# from the image's vtium tree. inroot copies them into ROOT, VTIUM as
+# /.host/vtium and HELPER over the image's /usr/bin/vtium-font-helper, which
+# vtium starts, and copies the libraries they load into ROOT's /usr/lib. It
+# then runs /.host/vtium ARG... chrooted in ROOT, in new user, mount and PID
+# namespaces, so it needs no root:
+#
+# - The user namespace maps this user to root and the user's subordinate ids,
+#   from /etc/subuid and /etc/subgid, to the ids above. So ROOT's files are
+#   root's, as vtium requires of vtium.conf, its font sets and its fonts, and
+#   the font helper can drop to nobody as it does in the image.
+# - ROOT is bind-mounted on itself, so that it is a mount of its own in the
+#   chroot's mount table, where vtium looks for the file system of each font.
+# - /proc is mounted, since vtium starts its helper through /proc/self/fd,
+#   and /dev/null, /dev/zero and /dev/urandom are bound from this machine.
+#
+# ROOT is changed, so it must be a copy made for this run.
+set -eu
+[ $# -ge 3 ] || { sed -n '5,5s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+root=$1 vtium=$2 helper=$3
+shift 3
+mkdir -p "$root/.host" "$root/usr/lib" "$root/proc" "$root/dev"
+cp "$vtium" "$root/.host/vtium"
+# HELPER is - for a vtium whose font helper is a library inside it.
+bins=$vtium
+if [ "$helper" != - ]; then
+	cp "$helper" "$root/usr/bin/vtium-font-helper"
+	bins="$vtium $helper"
+fi
+# shellcheck disable=SC2086 # bins is one or two paths without spaces
+for lib in $(ldd $bins | awk '$3 ~ /^\// { print $3 } $1 ~ /^\/.*ld-linux/ { print $1 }' | sort -u); do
+	cp -L "$lib" "$root/usr/lib/${lib##*/}"
+done
+# This machine's loader is /lib64/ld-linux-x86-64.so.2.
+[ -e "$root/lib64" ] || ln -s usr/lib "$root/lib64"
+# shellcheck disable=SC2016 # the inner shell expands its own arguments
+exec unshare --map-root-user --map-auto --mount --pid --fork --kill-child sh -c '
+	set -e
+	root=$1
+	shift
+	mount --bind "$root" "$root"
+	mount -t proc proc "$root/proc"
+	for d in null zero urandom; do
+		: >"$root/dev/$d"
+		mount --bind "/dev/$d" "$root/dev/$d"
+	done
+	exec chroot "$root" /.host/vtium "$@"
+' sh "$root" "$@"

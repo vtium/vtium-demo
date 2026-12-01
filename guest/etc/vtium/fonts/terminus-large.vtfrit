@@ -1,0 +1,24 @@
+# terminus-large: Terminus at 32 pixels, a bitmap font set whose character
+# cell is twice the height of the demo's other sets, with GNU Unifont for
+# every other character.
+#
+# The demo's vtium-review walks the acceptance page that switches to vtium's
+# acceptance-large set in this set instead, since the image has no kbd
+# console fonts. Its cell differs from the console's, so the page sees the
+# grid change.
+#
+# Licenses: Terminus Font is under the SIL OFL 1.1. The layer names its own
+# license.
+
+name=terminus-large
+license=OFL-1.1 AND MIT
+
+source=bdf:/usr/share/vtium/fonts/ter-u32n.bdf.gz
+version=4.49.1
+url=https://sourceforge.net/projects/terminus-font/files/terminus-font-4.49/
+source=bdf:/usr/share/vtium/fonts/ter-u32b.bdf.gz
+style=bold
+version=4.49.1
+url=https://sourceforge.net/projects/terminus-font/files/terminus-font-4.49/
+
+layer=unifont

@@ -16,7 +16,12 @@ The builder makes one file, `vtium-demo-aarch64.cpio.gz`. It is an initramfs: a 
 - xkb's keyboard layouts, and the locale data of `C.UTF-8` and of the locales vtium's locale mode scripts switch to;
 - the Noto fonts those scripts' font sets name, for Arabic, Hebrew, Japanese and the scripts of India, with Noto Sans Mono and Noto Color Emoji, and a list that makes the fonts active for vtium;
 - two NASA photographs to show as images, and vtium's locale mode scripts, in `/usr/share/vtium-demo`;
-- `guest/`, the files of the guest system itself: busybox init's table, which starts one vtium, the start script `rcS`, and a user `demo` with no password;
+- the pages and guides of vtium's VT review, from vtium's `tools/vt`, in `/usr/share/vtium-demo/review`;
+- `guest/`, the files of the guest system itself: busybox init's table, which starts one vtium, the start script `rcS`, a user `demo` with no password, and what the demo shows:
+  - `/etc/vtium/vtium.conf`, whose looks use the demo's own font sets in `/etc/vtium/fonts` and vtium's Terminus. The demo's sets draw every script the image has a font for, and leave out the Nerd Fonts icons that vtium's own sets add, since the image carries no Nerd Fonts file. So `vtium check-config` finds no font missing.
+  - `/usr/lib/vtium-demo/welcome`, which `/etc/profile` runs at each login. It clears the screen and shows a title in letters of double size, a picture of the Earth beside a greeting in twelve languages, a few lines on what vtium is, drawn with the text effects they name, and the things to try from `/usr/share/vtium-demo/things-to-try`: the picture gallery, the looks in `vtium-config tui`, the font sets, the locale mode scripts and the review. The first font set, `cullet-scripts`, has a font for each greeting's script. The welcome sends the picture in the kitty graphics protocol, as `vtium-gallery` does. vtium removes a picture only when the whole screen is erased, and busybox's `clear` erases from the top left corner down, so `/etc/profile` makes `clear` erase the whole screen.
+  - `/usr/lib/vtium-demo/set-lang`, which `rcS` runs before vtium starts. The launch page puts the browser's language on the kernel command line as `vtium.demo.lang=`, such as `vtium.demo.lang=de-AT`. When one of vtium's locale mode scripts is for that language, `set-lang` writes the script's keyboard layout into vtium.conf and its locale into `/etc/locale.conf`, which `/etc/profile` reads. Any other language gets the layout `us` and `C.UTF-8`.
+  - `vtium-review`, which runs vtium's acceptance pass in the image, as `make vt-accept` runs it on a machine with VTs, and the guides that need no sudo, systemd, Python, VT or vtium checkout. `vtium-review guides` says what each other guide needs. The pages that switch to vtium's `acceptance-outline`, `acceptance-bitmap` and `acceptance-large` font sets, whose fonts the image lacks, switch to the demo's `noto-scripts`, `terminus` and `terminus-large` instead.
 - a licence list, `/usr/share/vtium-demo/licences.tsv`, which names every file's licence and where its source is, and Debian's licence texts in `/usr/share/common-licenses`, which the packages' copyright files refer to.
 
 unkernel's kernel has no VTs, so init starts one vtium without a VT, and vtium runs on a VT of its own making.
@@ -53,7 +58,7 @@ The build needs what vtium's `make install-tree` needs for an aarch64 build: Rus
 
 ## The checks
 
-`make test` tests the builder's own code in about a second, with no network and no vtium build. It covers the cpio writer, the unpacking of packages, the licence rules, the pins, the checks of a tag's clone and of a commit's clone, the choice between the `INSTALL_TARGET` and `X86_TARGET` builds and what each passes to vtium's `make install-tree`, the check of the tree's machine, and two of the image checks below.
+`make test` tests the builder's own code and the guest's files in about a second, with no network and no vtium build. It covers the cpio writer, the unpacking of packages, the licence rules, the pins, the checks of a tag's clone and of a commit's clone, the choice between the `INSTALL_TARGET` and `X86_TARGET` builds and what each passes to vtium's `make install-tree`, the check of the tree's machine, `set-lang` for each locale mode script's language, `vtium-review`'s choice of guides and font sets, the welcome's text and picture, and five of the image checks below.
 
 `make check` builds the image twice, each time in a folder of its own, and fails unless the two images are the same bytes. Both builds run on one machine and share one Rust build folder. So they show that staging and packing repeat for one vtium tree, and they do not build vtium twice from scratch. `make check` then reads the image and checks that:
 
@@ -61,7 +66,13 @@ The build needs what vtium's `make install-tree` needs for an aarch64 build: Rus
 - every licence text that a package's copyright file refers to in `/usr/share/common-licenses` is in the image;
 - the locale mode scripts in the image are vtium's `tools/vt/locale/*.sh`, byte for byte;
 - every program and library in the image is built for AArch64, as `readelf -h` reads its header;
-- no file is setuid or setgid, only `/tmp` is sticky, and `/etc/shadow`, `/root`, `/home/demo` and `/dev/console` have the owners and modes the builder gives them.
+- no file is setuid or setgid, only `/tmp` is sticky, and `/etc/shadow`, `/root`, `/home/demo` and `/dev/console` have the owners and modes the builder gives them;
+- the review files in the image are the files of vtium's `tools/vt` that `vtium-review` runs, byte for byte;
+- for each locale mode script in the image, `set-lang` writes the keyboard layout and the `LANG` that the script names, given the script's language;
+- the image has the welcome's picture, and the welcome's things to try name each locale mode script;
+- `vtium check-config` exits 0 on the image's vtium.conf, with the image's font sets and fonts and no others.
+
+For the last check, `make check` builds vtium and its font helper for the build machine from the same vtium tree, and `tests/inroot` runs them in a copy of the image's root. It runs them as root of a user namespace, which needs `unshare` from util-linux and subordinate ids for your user in `/etc/subuid` and `/etc/subgid`, and no root.
 
 ## How the image is published
 

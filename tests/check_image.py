@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks a built demo image, as make check runs it.
 
-    check_image.py --vtium-src DIR IMAGE [CHECK...]
+    check_image.py --vtium-src DIR [--vtium-bin DIR] IMAGE [CHECK...]
 
 The checks, all of them unless CHECK names some:
     licences  every file and link in the image has one row in its licence
@@ -16,12 +16,27 @@ The checks, all of them unless CHECK names some:
     modes     no entry is setuid or setgid, only /tmp is sticky, and
               /etc/shadow, /root, /home/demo and /dev/console keep their
               owners and modes
+    review    the image's VT review files are vtium's tools/vt files that
+              build/demo.py's REVIEW_FILES names, byte for byte, and no others
+    lang      for each locale mode script in the image, the image's start
+              script, given the script's language as vtium.demo.lang=, writes
+              the keyboard layout and the LANG the script names
+    welcome   the image has the login's welcome and the picture it shows,
+              and its list of things to try names each locale mode script
+              in the image
+    config    vtium check-config exits 0 on the image's vtium.conf, run as
+              root of a user namespace in a copy of the image's root, so that
+              it finds the image's font sets and fonts and no others; it needs
+              --vtium-bin DIR, a folder that holds vtium and vtium-font-helper
+              built for this machine from the image's vtium tree, unshare,
+              and subordinate ids for the user in /etc/subuid and /etc/subgid
 
 Each failure is a line that starts with FAIL, and the status is 1 when any
 check fails.
 """
 
 import argparse
+import functools
 import gzip
 import os
 import posixpath
@@ -30,11 +45,17 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build"))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "build"))
+import demo  # noqa: E402
 import newc  # noqa: E402
 
 LICENCE_LIST = "usr/share/vtium-demo/licences.tsv"
 LOCALE_SCRIPTS = "usr/share/vtium-demo/locale"
+SET_LANG = "usr/lib/vtium-demo/set-lang"
+VTIUM_CONF = "etc/vtium/vtium.conf"
+WELCOME = "usr/lib/vtium-demo/welcome"
+THINGS = "usr/share/vtium-demo/things-to-try"
 
 
 def check_licences(entries, _src):
@@ -169,13 +190,158 @@ def check_modes(entries, _src):
     return failures
 
 
+def check_review(entries, src):
+    theirs = {}
+    for rel in demo.review_files(src):
+        with open(os.path.join(src, "tools/vt", rel), "rb") as f:
+            theirs[rel] = f.read()
+    if not theirs:
+        return [f"{src}/tools/vt holds none of the VT review's files"]
+    prefix = demo.REVIEW + "/"
+    ours = {e.path[len(prefix):]: e.data for e in entries
+            if e.path.startswith(prefix) and e.kind == "file"}
+    failures = []
+    for rel in sorted(set(theirs) | set(ours)):
+        if rel not in ours:
+            failures.append(f"the image has no /{prefix}{rel}")
+        elif rel not in theirs:
+            failures.append(f"/{prefix}{rel} is not one of the VT review's files in vtium's tools/vt")
+        elif ours[rel] != theirs[rel]:
+            failures.append(f"/{prefix}{rel} differs from vtium's tools/vt/{rel}")
+    return failures
+
+
+def locale_scripts(entries):
+    """Each locale mode script in the image: its language, which is its
+    file's name without .sh, then the LANG it sets and the keyboard layout
+    it names, or None for one it does not name."""
+    out = []
+    for e in sorted(entries, key=lambda e: e.path):
+        if e.kind != "file" or not e.path.startswith(LOCALE_SCRIPTS + "/") or not e.path.endswith(".sh"):
+            continue
+        text = e.data.decode("utf-8", "replace")
+        lang = re.search(r"^\s*export LANG=(\S+)", text, re.M)
+        layout = re.search(r"xkb-layout = (\w+)", text)
+        out.append((posixpath.basename(e.path)[:-3], lang and lang.group(1), layout and layout.group(1)))
+    return out
+
+
+def run_set_lang(script, conf, tag):
+    """Runs the start script's set-lang, the bytes script, with the kernel
+    command line vtium.demo.lang=TAG and conf as vtium.conf, and returns the
+    xkb-layout= values of the vtium.conf it leaves and the locale file it
+    writes."""
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = {name: os.path.join(tmp, name) for name in ("set-lang", "cmdline", "vtium.conf", "locale.conf")}
+        for name, data in (("set-lang", script), ("vtium.conf", conf),
+                           ("cmdline", f"console=hvc0 vtium.demo.lang={tag} quiet\n".encode())):
+            with open(paths[name], "wb") as f:
+                f.write(data)
+        subprocess.run(["sh", paths["set-lang"], paths["cmdline"], paths["vtium.conf"], paths["locale.conf"]],
+                       check=True, capture_output=True)
+        with open(paths["vtium.conf"], encoding="utf-8") as f:
+            layouts = re.findall(r"^xkb-layout=(.*)$", f.read(), re.M)
+        with open(paths["locale.conf"], encoding="utf-8") as f:
+            return layouts, f.read()
+
+
+def check_lang(entries, _src):
+    by_path = {e.path: e for e in entries}
+    for path in (SET_LANG, VTIUM_CONF):
+        if path not in by_path:
+            return [f"the image has no /{path}"]
+    scripts = locale_scripts(entries)
+    if not scripts:
+        return [f"the image has no locale mode script in /{LOCALE_SCRIPTS}"]
+    failures = []
+    for lang, want_lang, want_layout in scripts:
+        if not want_lang or not want_layout:
+            failures.append(f"/{LOCALE_SCRIPTS}/{lang}.sh names no LANG or no xkb-layout that this check can read")
+            continue
+        layouts, locale = run_set_lang(by_path[SET_LANG].data, by_path[VTIUM_CONF].data, lang)
+        if layouts != [want_layout] or locale != f"LANG={want_lang}\n":
+            failures.append(f"vtium.demo.lang={lang} gives xkb-layout {layouts} and {locale.strip()!r}, "
+                            f"where {lang}.sh names {want_layout} and LANG={want_lang}")
+    return failures
+
+
+def welcome_picture(script):
+    """The picture the welcome script shows when it is given none."""
+    found = re.search(r"(?m)^picture=\$\{1:-/([^}]+)\}$", script)
+    return found and found.group(1)
+
+
+def check_welcome(entries, _src):
+    files = {e.path: e for e in entries if e.kind == "file"}
+    failures = [f"the image has no /{path}" for path in (WELCOME, THINGS) if path not in files]
+    if failures:
+        return failures
+    picture = welcome_picture(files[WELCOME].data.decode("utf-8", "replace"))
+    if not picture:
+        failures.append(f"/{WELCOME} names no picture as picture=${{1:-PATH}}")
+    elif picture not in files:
+        failures.append(f"the image has no /{picture}, the picture /{WELCOME} shows")
+    text = files[THINGS].data.decode("utf-8", "replace")
+    return failures + [f"/{THINGS} does not name the locale mode script {lang}.sh"
+                       for lang, _, _ in locale_scripts(entries)
+                       if not re.search(rf"\b{re.escape(lang)}\.sh\b", text)]
+
+
+def unpack(entries, root):
+    """Writes the image's folders, files and links under root. A device is
+    left out, since only root may make one."""
+    for e in sorted(entries, key=lambda e: newc.sort_key(e.path)):
+        path = os.path.join(root, e.path)
+        if e.kind == "dir":
+            os.makedirs(path, exist_ok=True)
+        elif e.kind == "file":
+            with open(path, "wb") as f:
+                f.write(e.data)
+            os.chmod(path, e.mode)
+        elif e.kind == "link":
+            os.symlink(e.target, path)
+    for e in entries:
+        if e.kind == "dir":
+            os.chmod(os.path.join(root, e.path), e.mode)
+
+
+def check_config(entries, _src, vtium_bin=None):
+    if not vtium_bin:
+        return ["this check needs --vtium-bin, the folder of vtium and vtium-font-helper built for this machine"]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = os.path.join(tmp, "root")
+        os.makedirs(root)
+        unpack(entries, root)
+        # A vtium before 0.1.0-alpha.14 has its font helper inside it, so
+        # there is no helper program to put over the image's.
+        helper = os.path.join(vtium_bin, "vtium-font-helper")
+        run = subprocess.run(
+            [os.path.join(HERE, "inroot"), root, os.path.join(vtium_bin, "vtium"),
+             helper if os.path.exists(helper) else "-",
+             "check-config", "--no-devices", "/" + VTIUM_CONF],
+            capture_output=True, text=True)
+        # The folders the image keeps from others, such as /root, are its
+        # owner's alone; give them back so the folder can be removed.
+        for dirpath, dirnames, _ in os.walk(tmp):
+            for d in dirnames:
+                full = os.path.join(dirpath, d)
+                if not os.path.islink(full):
+                    os.chmod(full, 0o755)
+    if run.returncode != 0:
+        return [f"vtium check-config exits {run.returncode} on /{VTIUM_CONF}:"] + \
+            [line for line in (run.stdout + run.stderr).splitlines() if line]
+    return []
+
+
 CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_machine,
-          "texts": check_texts, "modes": check_modes}
+          "texts": check_texts, "modes": check_modes, "review": check_review, "lang": check_lang,
+          "welcome": check_welcome, "config": check_config}
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--vtium-src", required=True)
+    parser.add_argument("--vtium-bin")
     parser.add_argument("image")
     parser.add_argument("checks", nargs="*")
     args = parser.parse_args()
@@ -184,9 +350,10 @@ def main():
             parser.error(f"no check {name}; the checks are {', '.join(CHECKS)}")
     with gzip.open(args.image) as f:
         entries = newc.read(f.read())
+    checks = dict(CHECKS, config=functools.partial(check_config, vtium_bin=args.vtium_bin))
     failed = False
     for name in args.checks or list(CHECKS):
-        failures = CHECKS[name](entries, args.vtium_src)
+        failures = checks[name](entries, args.vtium_src)
         for line in failures:
             print(f"FAIL {name}: {line}")
         print(f"{'FAIL' if failures else 'ok'}: {name}")

@@ -85,7 +85,7 @@ jobs:
       - name: Install the tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck clang pkg-config curl xz-utils binutils ncurses-bin gpg
+          sudo apt-get install -y shellcheck clang pkg-config curl xz-utils binutils ncurses-bin gpg libudev-dev libxkbcommon-dev libsystemd-dev libseat-dev
 
       # Every shell script, found by its #! line so that a new one is linted
       # without a change here, and guest/etc/profile, which the login shell
@@ -242,6 +242,13 @@ jobs:
 
       # One of VTIUM_TAG and VTIUM_COMMIT is set, and make takes an empty
       # one as unset.
+      # The config check runs vtium inside the unpacked image with unshare,
+      # in a user namespace of its own. Ubuntu 24.04 runners forbid
+      # unprivileged user namespaces through AppArmor by default; this lets
+      # the job's own unshare make one, for this runner only.
+      - name: allow user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: make check
         run: make check TAG="$VTIUM_TAG" COMMIT="$VTIUM_COMMIT"
 
