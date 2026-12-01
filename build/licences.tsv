@@ -47,7 +47,7 @@ path	usr/share/licenses/vtium/palettes/tokyo-night-*	tokyo-night
 path	usr/share/vtium-demo/pictures/earthrise.png	earthrise
 path	usr/share/vtium-demo/pictures/whole-earth.png	whole-earth
 path	usr/share/vtium-demo/video/*	vtium-demo-video
-path	usr/bin/vtium-demo-boing	vtium-demo-boing
+path	usr/lib/vtium-demo/boing	vtium-demo-boing
 path	usr/share/licenses/vtium-demo-boing/LICENSE	vtium-demo-boing
 path	usr/share/licenses/vtium/tiny-skia-LICENSE	tiny-skia
 path	usr/share/licenses/vtium/rgb-license.txt	xorg-rgb

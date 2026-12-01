@@ -1,5 +1,7 @@
 """vtium-demo-boing: the Boing Ball program in programs/boing, built from its
-source for aarch64 and installed as /usr/bin/vtium-demo-boing.
+source for aarch64 and installed as /usr/lib/vtium-demo/boing. The guest's
+/usr/bin/vtium-demo-boing runs it with --fill 0.5 --fps 30 before the visitor's own
+arguments, so the ball fills half the browser's window.
 
 The program is a tribute to the Amiga Boing Ball demo by Dale Luck and
 R. J. Mical (Amiga Corporation, first shown at CES in January 1984), and is
@@ -28,7 +30,7 @@ REPO = os.path.dirname(HERE)
 PROGRAM = os.path.join(REPO, "programs", "boing")
 TRIPLE = "aarch64-unknown-linux-gnu"
 BINARY = "boing"
-INSTALL = "usr/bin/vtium-demo-boing"
+INSTALL = "usr/lib/vtium-demo/boing"
 LICENCE = "usr/share/licenses/vtium-demo-boing/LICENSE"
 
 # The names the source and build folders take in the binary, in place of
