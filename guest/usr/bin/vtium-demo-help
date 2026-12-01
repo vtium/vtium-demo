@@ -1,0 +1,14 @@
+#!/bin/sh
+# vtium-demo-help: shows the demo's welcome again, the screen that the login
+# shows first.
+#
+#   vtium-demo-help    clear the screen and show the welcome
+#
+# The welcome is /usr/lib/vtium-demo/welcome, which /etc/profile runs at each
+# login on the console. It clears the screen and shows the title, the picture
+# of the Earth, the greetings, what vtium is, the screen's size and the
+# commands to try, so a visitor whose command has filled the screen can see
+# the list again. The script runs the welcome as /etc/profile does, with no
+# arguments: the welcome would read the visitor's arguments as the paths of
+# its picture and its list, so the script leaves them out.
+exec /usr/lib/vtium-demo/welcome
