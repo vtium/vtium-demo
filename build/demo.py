@@ -23,8 +23,9 @@ The steps:
    basic commands, bash, the C library and the other libraries the
    binaries need, xkb's data, the locale data of the locale mode scripts'
    locales, the Noto fonts those scripts' font sets name and a list that
-   activates them, the sample pictures, the locale mode scripts, guest/ (the
-   files of the guest system itself), and the licence list.
+   activates them, the sample pictures, the locale mode scripts, the VT
+   review's pages and guides that vtium-review runs, guest/ (the files of
+   the guest system itself), and the licence list.
 4. The root is packed in path order, every entry owned by root unless
    ATTRS says otherwise, every time SOURCE_DATE_EPOCH, and gzip -n
    compresses it. SOURCE_DATE_EPOCH defaults to the time of vtium's commit.
@@ -34,6 +35,7 @@ The steps:
 
 import argparse
 import fnmatch
+import glob
 import hashlib
 import os
 import re
@@ -130,6 +132,25 @@ LICENCE_LIST = "usr/share/vtium-demo/licences.tsv"
 BATCH_LIST = "usr/share/vtium/batch.d/vtium-demo.conf"
 PICTURES = "usr/share/vtium-demo/pictures"
 LOCALE_SCRIPTS = "usr/share/vtium-demo/locale"
+REVIEW = "usr/share/vtium-demo/review"
+
+# The files of vtium's VT review that the image's vtium-review runs, as
+# globs under vtium's tools/vt: the acceptance pass with its pages, and the
+# guided checks with their guides. The Python probes stay out, because the
+# image has no Python.
+REVIEW_FILES = [
+    "accept.sh", "blink.inc", "mode.inc", "common.sh", "feedback.sh",
+    "sections/*.sh", "sections/common.inc", "sections/frits/*.vtfrit", "sections/text/*",
+    "checks/guide.sh", "checks/guide-wait", "checks/*.guide",
+]
+
+
+def review_files(src):
+    """The files under src's tools/vt that REVIEW_FILES names, as paths
+    relative to tools/vt, sorted."""
+    base = os.path.join(src, "tools/vt")
+    return sorted({rel for pattern in REVIEW_FILES for rel in glob.glob(pattern, root_dir=base)
+                   if os.path.isfile(os.path.join(base, rel))})
 
 
 def die(msg):
@@ -377,7 +398,8 @@ def stage_fonts(stage, pins, downloads):
 
 
 def stage_from_vtium_source(stage, src, licence_rules):
-    """The sample pictures and the locale mode scripts, from vtium's source."""
+    """The sample pictures, the locale mode scripts and the VT review's
+    files, from vtium's source."""
     photos = os.path.join(src, "tools/tier3/showcase-photos")
     for name in sorted(os.listdir(photos)):
         rel = f"{PICTURES}/{name}"
@@ -386,6 +408,8 @@ def stage_from_vtium_source(stage, src, licence_rules):
     for name in sorted(os.listdir(scripts)):
         if name.endswith(".sh"):
             stage.file(os.path.join(scripts, name), f"{LOCALE_SCRIPTS}/{name}", "vtium")
+    for rel in review_files(src):
+        stage.file(os.path.join(src, "tools/vt", rel), f"{REVIEW}/{rel}", "vtium")
 
 
 def stage_guest(stage):
