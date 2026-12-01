@@ -6,6 +6,9 @@ compressed newc cpio initramfs.
     demo.py image --vtium DIR    build from the vtium checkout DIR
     demo.py image --tag TAG      build from vtium's tag TAG, cloned once and
                                  checked on each build
+    demo.py image --commit SHA   build from vtium's commit SHA, named by its
+                                 full 40-character SHA, cloned once and
+                                 checked on each build
 
 Options:
     --out DIR     the folder for downloads, builds and the image
@@ -142,18 +145,42 @@ def git(src, *args):
                           text=True).stdout.strip()
 
 
-def vtium_checkout(args, out, key):
-    """The vtium checkout to build from: --vtium, or a clone of --tag,
-    which check_tag_checkout checks each time it is used."""
+def vtium_checkout(args, out, key, url=f"{VTIUM_URL}.git"):
+    """The vtium checkout to build from: --vtium, or a clone of --tag or
+    --commit, which check_tag_checkout or check_commit_checkout checks each
+    time it is used."""
     if args.vtium:
         return os.path.abspath(args.vtium)
+    if args.commit:
+        src = os.path.join(out, "src", f"vtium-{args.commit}")
+        if not os.path.isdir(src):
+            clone_commit(url, args.commit, src)
+        check_commit_checkout(src, args.commit)
+        return src
     src = os.path.join(out, "src", f"vtium-{args.tag}")
     if not os.path.isdir(src):
         os.makedirs(os.path.dirname(src), exist_ok=True)
         subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", args.tag,
-                        f"{VTIUM_URL}.git", src], check=True)
+                        url, src], check=True)
     check_tag_checkout(src, args.tag, key)
     return src
+
+
+def clone_commit(url, commit, src):
+    """Clones url into src, checked out at commit. The clone is whole, so
+    any commit on one of url's branches or tags is in it, and it is made
+    beside src and moved there only once it is at the commit."""
+    part = f"{src}.part"
+    shutil.rmtree(part, ignore_errors=True)
+    os.makedirs(os.path.dirname(src), exist_ok=True)
+    try:
+        subprocess.run(["git", "clone", "--quiet", "--no-checkout", url, part], check=True)
+        subprocess.run(["git", "-C", part, "checkout", "--quiet", "--detach",
+                        f"{commit}^{{commit}}"], check=True, capture_output=True)
+    except subprocess.CalledProcessError:
+        shutil.rmtree(part, ignore_errors=True)
+        die(f"{url} has no commit {commit} on its branches and tags")
+    os.rename(part, src)
 
 
 def check_tag_checkout(src, tag, key):
@@ -176,6 +203,20 @@ def check_tag_checkout(src, tag, key):
     if not re.search(rf"^\[GNUPG:\] VALIDSIG .*\b{key}\b", status, re.M):
         die(f"the tag {tag} has no good signature by vtium's key {key}; "
             "import that key into gpg's keyring, or build from a checkout with VTIUM=DIR")
+
+
+def check_commit_checkout(src, commit):
+    """Stops the build unless src is checked out at commit and holds no
+    change and no new file. A commit has no signature to check: the full
+    SHA names its tree, and the clone came from vtium's repository."""
+    def run(*args):
+        return subprocess.run(["git", "-C", src, *args], capture_output=True, text=True)
+
+    head = run("rev-parse", "HEAD").stdout.strip()
+    if head != commit:
+        die(f"{src} is at {head or 'no commit'}, not at {commit}; remove it to clone {commit} again")
+    if run("status", "--porcelain").stdout:
+        die(f"{src} has changes or new files, so it is not {commit} as published; remove it to clone {commit} again")
 
 
 def build_tree(src, out, tree):
@@ -456,18 +497,29 @@ def pack(root, image, mtime):
     return size
 
 
-def main():
+def parse_args(argv=None):
+    """The command line. One of --vtium, --tag and --commit names the vtium
+    to build, and --commit takes a full SHA, so that it names one commit
+    for as long as the repository has it."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("image")
     which = p.add_mutually_exclusive_group(required=True)
     which.add_argument("--vtium")
     which.add_argument("--tag")
+    which.add_argument("--commit")
     p.add_argument("--out", default=os.path.join(REPO, "out"))
     p.add_argument("--work")
     p.add_argument("--image")
     p.add_argument("--tree")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.commit is not None and not re.fullmatch(r"[0-9a-f]{40}", args.commit):
+        p.error(f"--commit {args.commit} is not a full commit SHA, 40 lowercase hex digits")
+    return args
+
+
+def main():
+    args = parse_args()
 
     out = os.path.abspath(args.out)
     work = os.path.abspath(args.work or os.path.join(out, "work"))

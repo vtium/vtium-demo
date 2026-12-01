@@ -17,6 +17,9 @@ vtium build.
                and modes fail on an image that lacks them
     tag        a clone of vtium's tag is used only at the tag's commit,
                with no change, and with a tag the pinned key signed
+    commit     a clone of a vtium commit is used only at that commit, with
+               no change; the commit is named by its full SHA, and never
+               beside a tag
 """
 
 import io
@@ -475,3 +478,105 @@ class TagTest(unittest.TestCase):
 
     def test_stops_on_no_such_tag(self):
         self.stops("v9")
+
+
+class CommitTest(unittest.TestCase):
+    """A repository of two commits, cloned as the builder clones vtium for
+    COMMIT=, with git without the user's configuration."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.env = {
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.com",
+        }
+        cls.repo = os.path.join(cls.tmp, "repo")
+        cls.run_git("init", "-q", "-b", "main", cls.repo)
+        with open(os.path.join(cls.repo, "file"), "w") as f:
+            f.write("one\n")
+        cls.run_git("-C", cls.repo, "add", "file")
+        cls.run_git("-C", cls.repo, "commit", "-q", "-m", "one")
+        cls.first = cls.rev_parse("HEAD")
+        cls.run_git("-C", cls.repo, "commit", "-q", "--allow-empty", "-m", "two")
+        cls.second = cls.rev_parse("HEAD")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    @classmethod
+    def run_git(cls, *args):
+        subprocess.run(["git", *args], env=dict(os.environ, **cls.env), check=True,
+                       capture_output=True)
+
+    @classmethod
+    def rev_parse(cls, rev, repo=None):
+        return subprocess.run(["git", "-C", repo or cls.repo, "rev-parse", rev],
+                              env=dict(os.environ, **cls.env), check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def setUp(self):
+        self.out = tempfile.mkdtemp(dir=self.tmp)
+
+    def checkout(self, commit=None, url=None):
+        args = demo.parse_args(["image", "--commit", commit or self.first, "--out", self.out])
+        with mock.patch.dict(os.environ, self.env):
+            return quiet(demo.vtium_checkout, args, self.out, None, url=url or self.repo)
+
+    def stops(self, commit=None, url=None):
+        with self.assertRaises(SystemExit):
+            self.checkout(commit, url)
+
+    def test_a_clone_at_the_commit_passes(self):
+        src = self.checkout()
+        self.assertEqual(src, os.path.join(self.out, "src", f"vtium-{self.first}"))
+        self.assertEqual(self.rev_parse("HEAD", src), self.first)
+
+    def test_the_clone_is_used_again(self):
+        src = self.checkout()
+        self.assertEqual(self.checkout(url=os.path.join(self.tmp, "no-such-repository")), src)
+
+    def test_stops_on_a_commit_the_repository_lacks(self):
+        self.stops("0" * 40)
+        self.assertEqual(os.listdir(os.path.join(self.out, "src")), [])
+
+    def test_stops_on_a_wrong_head(self):
+        src = self.checkout()
+        self.run_git("-C", src, "checkout", "-q", self.second)
+        self.stops()
+
+    def test_stops_on_a_changed_file(self):
+        src = self.checkout()
+        with open(os.path.join(src, "file"), "a") as f:
+            f.write("changed\n")
+        self.stops()
+
+    def test_stops_on_a_new_file(self):
+        src = self.checkout()
+        open(os.path.join(src, "new"), "w").close()
+        self.stops()
+
+    def test_stops_on_a_short_or_uppercase_sha(self):
+        for commit in (self.first[:12], self.first[:39], self.first.upper(), self.first + "0"):
+            with self.assertRaises(SystemExit, msg=commit):
+                quiet(demo.parse_args, ["image", "--commit", commit])
+
+    def test_stops_on_a_tag_with_a_commit(self):
+        with self.assertRaises(SystemExit):
+            quiet(demo.parse_args, ["image", "--tag", "v1", "--commit", self.first])
+
+    def test_make_stops_on_tag_with_commit(self):
+        def make(*args):
+            env = {k: v for k, v in os.environ.items() if not k.startswith("MAKE")}
+            return subprocess.run(["make", "-n", "-C", os.path.join(HERE, ".."), *args,
+                                   f"OUT={self.out}"], env=env, capture_output=True, text=True)
+
+        for target in ("check", "image"):
+            both = make(target, "TAG=v1", f"COMMIT={self.first}")
+            self.assertNotEqual(both.returncode, 0, target)
+            self.assertIn("not both", both.stderr, target)
+            alone = make(target, f"COMMIT={self.first}")
+            self.assertEqual(alone.returncode, 0, alone.stderr)
+            self.assertIn(f"--commit {self.first}", alone.stdout, target)
