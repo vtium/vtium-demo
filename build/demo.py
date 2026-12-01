@@ -4,7 +4,8 @@ for aarch64 with what it needs to boot into vtium, packed as one gzip
 compressed newc cpio initramfs.
 
     demo.py image --vtium DIR    build from the vtium checkout DIR
-    demo.py image --tag TAG      build from vtium's tag TAG, cloned once
+    demo.py image --tag TAG      build from vtium's tag TAG, cloned once and
+                                 checked on each build
 
 Options:
     --out DIR     the folder for downloads, builds and the image
@@ -27,7 +28,8 @@ The steps:
 4. The root is packed in path order, every entry owned by root unless
    ATTRS says otherwise, every time SOURCE_DATE_EPOCH, and gzip -n
    compresses it. SOURCE_DATE_EPOCH defaults to the time of vtium's commit.
-   Two builds from the same inputs give the same bytes.
+   Two builds from the same vtium tree and the same pins give the same
+   bytes.
 """
 
 import argparse

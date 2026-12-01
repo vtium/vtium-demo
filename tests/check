@@ -1,7 +1,8 @@
 #!/bin/sh
 # make check: builds the demo image twice, each in a folder of its own and
-# from the same inputs, checks that the two are the same bytes, and then
-# checks the image with check_image.py.
+# from the same vtium tree and pins, checks that the two are the same bytes,
+# and then checks the image with check_image.py. The two builds share
+# OUT/target, so vtium's binaries are built once.
 #
 #   tests/check OUT VTIUM_SRC DEMO_ARGS...
 #
@@ -20,7 +21,7 @@ done
 if cmp "$out/check/a/vtium-demo-aarch64.cpio.gz" "$out/check/b/vtium-demo-aarch64.cpio.gz"; then
     echo "ok: reproducible"
 else
-    echo "FAIL reproducible: two builds from the same inputs differ"
+    echo "FAIL reproducible: two builds from the same vtium tree and pins differ"
     exit 1
 fi
 $py "$here/check_image.py" --vtium-src "$src" "$out/check/a/vtium-demo-aarch64.cpio.gz"

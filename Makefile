@@ -37,6 +37,6 @@ image: ## Build OUT/vtium-demo-aarch64.cpio.gz from VTIUM=DIR or TAG=TAG
 test: ## Test the builder's format and safety code, with no network and no vtium build
 	$(PY) -m unittest discover -s tests -p 'test_*.py'
 
-check: ## Build the image twice from VTIUM=DIR or TAG=TAG, check that both are the same bytes, and check the image's licence list, locale mode scripts and binaries
+check: ## Build the image twice from VTIUM=DIR or TAG=TAG, check that both are the same bytes, and check the image's licence list and texts, locale mode scripts, binaries, owners and modes
 	$(need-source)
 	tests/check $(OUT) $(VTIUM_SRC) $(SOURCE)

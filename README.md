@@ -17,7 +17,7 @@ The builder makes one file, `vtium-demo-aarch64.cpio.gz`. It is an initramfs: a 
 - the Noto fonts those scripts' font sets name, for Arabic, Hebrew, Japanese and the scripts of India, with Noto Sans Mono and Noto Color Emoji, and a list that makes the fonts active for vtium;
 - two NASA photographs to show as images, and vtium's locale mode scripts, in `/usr/share/vtium-demo`;
 - `guest/`, the files of the guest system itself: busybox init's table, which starts one vtium, the start script `rcS`, and a user `demo` with no password;
-- a licence list, `/usr/share/vtium-demo/licences.tsv`, which names every file's licence and where its source is.
+- a licence list, `/usr/share/vtium-demo/licences.tsv`, which names every file's licence and where its source is, and Debian's licence texts in `/usr/share/common-licenses`, which the packages' copyright files refer to.
 
 unkernel's kernel has no VTs, so init starts one vtium without a VT, and vtium runs on a VT of its own making.
 
@@ -26,10 +26,13 @@ unkernel's kernel has no VTs, so init starts one vtium without a VT, and vtium r
 ```sh
 make image VTIUM=../vtium   # from a vtium checkout
 make image TAG=TAG          # from a vtium tag, which the builder clones once
+make test                   # test the builder's own code, with no network
 make check VTIUM=../vtium   # build the image twice and check it
 ```
 
-The build needs what vtium's `make install-tree` needs for an aarch64 build: Rust with the `aarch64-unknown-linux-gnu` target, clang, `tic`, FontForge for vtium's Cullet Mono font, and the tools vtium's `tools/arm/README.md` lists. vtium's own Makefile fetches the aarch64 sysroot it links against. The builder itself needs Python 3, `curl`, `gzip` and `readelf`, and no root.
+Before each build from a tag, the builder checks its clone: the clone must be at the tag's commit and hold no changes. The tag must also carry a good signature by the key that `build/pins.tsv` pins as `vtium-key`, so gpg must hold that key.
+
+The build needs what vtium's `make install-tree` needs for an aarch64 build: Rust with the `aarch64-unknown-linux-gnu` target, clang, `tic`, FontForge for vtium's Cullet Mono font, and the tools vtium's `tools/arm/README.md` lists. vtium's own Makefile fetches the aarch64 sysroot it links against. The builder itself needs Python 3, git, make, `curl` and `gzip`, and no root. `make check` also needs `readelf`.
 
 `OUT` is the folder that holds the downloads, the Rust builds and the image. It is `out/` beside the Makefile, or `/data/1/cargo/vtium/vtium-demo` on a machine with that build volume, and `make image OUT=DIR` names another.
 
@@ -41,19 +44,23 @@ The build needs what vtium's `make install-tree` needs for an aarch64 build: Rus
 - The shared libraries vtium links against take their pins from vtium's own `tools/arm/pin.tsv`, so the image carries the libraries vtium was built and tested with.
 - The fonts come from the Noto projects' own releases.
 
-`build/fetch.py` downloads each input into a folder of its own and refuses one whose SHA-256 differs from its pin. It unpacks the packages and font archives with Python's own readers, so nothing downloaded runs on the build machine.
+`build/fetch.py` downloads each input into a folder of its own and refuses one whose SHA-256 differs from its pin. It unpacks the packages and font archives with Python's own readers, so no input that `pins.tsv` names runs on the build machine. It refuses a package whose members would write or copy a file through a link. vtium's own source does run: its Makefile, cargo and FontForge build the install tree.
 
-`build/newc.py` writes the cpio archive. It sets each entry's owner and mode itself, so the build needs no root. The entries are in path order, every timestamp is `SOURCE_DATE_EPOCH`, and `gzip -n` leaves out the name and time, so two builds from the same inputs give the same bytes. `SOURCE_DATE_EPOCH` is the time of vtium's commit unless you set it.
+`build/newc.py` writes the cpio archive. It sets each entry's owner and mode itself, so the build needs no root. The entries are in path order, every timestamp is `SOURCE_DATE_EPOCH`, and `gzip -n` leaves out the name and time. So two builds from the same vtium tree and the same pins give the same bytes. `SOURCE_DATE_EPOCH` is the time of vtium's commit unless you set it.
 
 `build/licences.tsv` gives the licence and source of the files from vtium's tree and of the builder's own files. `pins.tsv` gives them for each pinned input.
 
 ## The checks
 
-`make check` builds the image twice, each time in a folder of its own, and fails unless the two images are the same bytes. It then reads the image and checks that:
+`make test` tests the builder's own code in about a second, with no network and no vtium build. It covers the cpio writer, the unpacking of packages, the licence rules, the pins, the check of a tag's clone, and two of the image checks below.
+
+`make check` builds the image twice, each time in a folder of its own, and fails unless the two images are the same bytes. Both builds run on one machine and share one Rust build folder. So they show that staging and packing repeat for one vtium tree, and they do not build vtium twice from scratch. `make check` then reads the image and checks that:
 
 - every file in the image has a row in the licence list;
+- every licence text that a package's copyright file refers to in `/usr/share/common-licenses` is in the image;
 - the locale mode scripts in the image are vtium's `tools/vt/locale/*.sh`, byte for byte;
-- every program and library in the image is built for AArch64, as `readelf -h` reads its header.
+- every program and library in the image is built for AArch64, as `readelf -h` reads its header;
+- no file is setuid or setgid, only `/tmp` is sticky, and `/etc/shadow`, `/root`, `/home/demo` and `/dev/console` have the owners and modes the builder gives them.
 
 ## License
 
