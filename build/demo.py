@@ -260,8 +260,8 @@ def classify(rules, rel, catch_all=True):
     die(f"build/licences.tsv gives {rel} to no component")
 
 
-def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules):
-    # vtium's install tree.
+def stage_tree(stage, tree, licence_rules):
+    """vtium's install tree."""
     for dirpath, dirnames, filenames in os.walk(tree):
         dirnames.sort()
         for name in sorted(filenames + [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]):
@@ -269,8 +269,10 @@ def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules):
             rel = os.path.relpath(full, tree)
             stage.file(full, rel, classify(licence_rules, rel), follow=False)
 
-    # The Debian packages: unpacked, and the files DEB_FILES names taken,
-    # with each package's copyright file.
+
+def stage_debs(stage, pins, inputs_dir, downloads):
+    """The Debian packages: unpacked, and the files DEB_FILES names taken,
+    with each package's copyright file."""
     for name, files in DEB_FILES.items():
         pin = pins[name]
         unpacked = os.path.join(inputs_dir, name)
@@ -293,8 +295,10 @@ def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules):
 
     stage.share_copies("usr/lib/locale")
 
-    # The fonts, each release's licence text, and the list that activates
-    # the fonts, so that vtium's font helper may read them.
+
+def stage_fonts(stage, pins, downloads):
+    """The fonts, each release's licence text, and the list that activates
+    the fonts, so that vtium's font helper may read them."""
     fonts = []
     for name, family in NOTO_FAMILIES.items():
         archive = fetch.fetch(pins[name], downloads)
@@ -323,7 +327,9 @@ def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules):
     )
     stage.data(BATCH_LIST, batch.encode(), "vtium-demo")
 
-    # The sample pictures and the locale mode scripts, from vtium's source.
+
+def stage_from_vtium_source(stage, src, licence_rules):
+    """The sample pictures and the locale mode scripts, from vtium's source."""
     photos = os.path.join(src, "tools/tier3/showcase-photos")
     for name in sorted(os.listdir(photos)):
         rel = f"{PICTURES}/{name}"
@@ -333,10 +339,12 @@ def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules):
         if name.endswith(".sh"):
             stage.file(os.path.join(scripts, name), f"{LOCALE_SCRIPTS}/{name}", "vtium")
 
-    # The guest system's own files, then the links and folders it boots
-    # with. The kernel runs /init, which is busybox's init; /usr is merged,
-    # so the loader the binaries name, /lib/ld-linux-aarch64.so.1, is found
-    # through lib.
+
+def stage_guest(stage):
+    """The guest system's own files, then the links and folders it boots
+    with. The kernel runs /init, which is busybox's init; /usr is merged,
+    so the loader the binaries name, /lib/ld-linux-aarch64.so.1, is found
+    through lib."""
     guest = os.path.join(REPO, "guest")
     for dirpath, dirnames, filenames in os.walk(guest):
         dirnames.sort()
@@ -352,6 +360,15 @@ def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules):
         stage.link(rel, target, "vtium-demo")
     for rel in EMPTY_DIRS:
         os.makedirs(stage.path(rel), exist_ok=True)
+
+
+def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules):
+    """Stages the image's root, each part in turn."""
+    stage_tree(stage, tree, licence_rules)
+    stage_debs(stage, pins, inputs_dir, downloads)
+    stage_fonts(stage, pins, downloads)
+    stage_from_vtium_source(stage, src, licence_rules)
+    stage_guest(stage)
 
 
 def licence_list(stage, pins, components, vtium_rev, demo_rev):
