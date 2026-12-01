@@ -62,6 +62,18 @@ The build needs what vtium's `make install-tree` needs for an aarch64 build: Rus
 - every program and library in the image is built for AArch64, as `readelf -h` reads its header;
 - no file is setuid or setgid, only `/tmp` is sticky, and `/etc/shadow`, `/root`, `/home/demo` and `/dev/console` have the owners and modes the builder gives them.
 
+## How the image is published
+
+GitHub Actions builds and publishes the image with two workflows in `.github/workflows/`.
+
+`ci.yml` runs on every pull request and on every push to `main`. It lints the shell and Python files, runs `make test`, and runs `make check` against one vtium release, which `VTIUM_TAG` in the workflow names. Its job `ci` is the check that `main`'s branch rule can require. A vtium release can build the image only once its `make install-tree` builds for aarch64. Until `VTIUM_TAG` names such a release, the job warns and skips `make check`.
+
+`release.yml` watches vtium's releases, prereleases included. It runs once a day, when started by hand with an optional tag, and when vtium's release workflow sends it the `vtium-release` event. So a vtium release reaches the demo within a day, or at once when the event arrives. When vtium-demo has no release for vtium's newest tag yet, the workflow runs `ci.yml`'s job on that tag. That run also builds the image with `make image`, and fails unless it is the same bytes as the image `make check` built and checked. Then `release.yml` publishes a vtium-demo release named for vtium's tag, which is a prerelease when vtium's release is one. The release carries `vtium-demo-aarch64.cpio.gz`, its licence list `licences.tsv`, and `SHA256SUMS` for both.
+
+A build from a tag needs vtium's tag-signing key in gpg. Both workflows import the copy that vtium's Arch Linux recipes carry and check its fingerprint against `vtium-key` in `build/pins.tsv`.
+
+The page that boots the image in a browser will be published to GitHub Pages at <https://vtium.github.io/vtium-demo/>. `release.yml` will then boot-check each image before it publishes the release, and deploy the page with the image.
+
 ## License
 
 vtium-demo is under the MIT License; see [LICENSE](LICENSE). The image it builds holds programs, fonts and data under their own licences, which the image's licence list names.
