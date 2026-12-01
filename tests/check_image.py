@@ -13,6 +13,9 @@ The checks, all of them unless CHECK names some:
               AArch64, as readelf -h reads its header
     texts     every /usr/share/common-licenses path a package's copyright
               file names is a licence text in the image
+    modes     no entry is setuid or setgid, only /tmp is sticky, and
+              /etc/shadow, /root, /home/demo and /dev/console keep their
+              owners and modes
 
 Each failure is a line that starts with FAIL, and the status is 1 when any
 check fails.
@@ -132,8 +135,39 @@ def check_texts(entries, _src):
     return failures
 
 
+# The entries whose owner and mode the builder sets: path -> (kind, mode,
+# uid, gid), and for a device its major and minor.
+EXPECTED = {
+    "etc/shadow": ("file", 0o600, 0, 0),
+    "root": ("dir", 0o700, 0, 0),
+    "home/demo": ("dir", 0o755, 1000, 1000),
+    "tmp": ("dir", 0o1777, 0, 0),
+    "dev/console": ("char", 0o600, 0, 0),
+}
+CONSOLE = (5, 1)
+
+
+def check_modes(entries, _src):
+    by_path = {e.path: e for e in entries}
+    failures = []
+    for e in entries:
+        if e.mode & 0o6000:
+            failures.append(f"/{e.path} is setuid or setgid, mode {e.mode:04o}")
+        if e.mode & 0o1000 and e.path != "tmp":
+            failures.append(f"/{e.path} is sticky, mode {e.mode:04o}")
+    for path, want in EXPECTED.items():
+        e = by_path.get(path)
+        got = (e.kind, e.mode, e.uid, e.gid) if e else None
+        if got != want:
+            failures.append(f"/{path} is {got}, not {want} (kind, mode, owner, group)")
+    console = by_path.get("dev/console")
+    if console and console.rdev != CONSOLE:
+        failures.append(f"/dev/console is the device {console.rdev}, not {CONSOLE}")
+    return failures
+
+
 CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_machine,
-          "texts": check_texts}
+          "texts": check_texts, "modes": check_modes}
 
 
 def main():

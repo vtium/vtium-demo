@@ -11,8 +11,8 @@ vtium build.
     stage      a link the builder follows must lead to a file inside the
                unpacked package, and a link inside a folder it copies stays
                a link
-    checks     check_image.py's check of the licence texts fails on an
-               image that lacks one
+    checks     check_image.py's checks of the licence texts and of owners
+               and modes fail on an image that lacks them
 """
 
 import io
@@ -294,7 +294,8 @@ class StageTest(unittest.TestCase):
 
 
 def good_image():
-    """The entries of a small image that passes the texts check."""
+    """The entries of a small image that passes the texts and modes
+    checks."""
     E = newc.Entry
     copyright_text = (b"See /usr/share/common-licenses/GPL-2 and /usr/share/common-licenses/GPL.\n")
     return [
@@ -314,8 +315,17 @@ class CheckImageTest(unittest.TestCase):
     def failures(self, check, entries):
         return check(entries, None)
 
+    def changed(self, path, **fields):
+        entries = good_image()
+        for e in entries:
+            if e.path == path:
+                for k, v in fields.items():
+                    setattr(e, k, v)
+        return entries
+
     def test_a_good_image_passes(self):
         self.assertEqual(self.failures(check_image.check_texts, good_image()), [])
+        self.assertEqual(self.failures(check_image.check_modes, good_image()), [])
 
     def test_texts_fails_on_a_missing_text(self):
         entries = [e for e in good_image() if e.path != "usr/share/common-licenses/GPL-2"]
@@ -328,3 +338,21 @@ class CheckImageTest(unittest.TestCase):
         failures = self.failures(check_image.check_texts, entries)
         self.assertEqual(len(failures), 1)
         self.assertIn("common-licenses/GPL,", failures[0])
+
+    def test_modes_fails_on_setuid_and_setgid(self):
+        for mode in (0o4755, 0o2755):
+            entries = self.changed("usr/bin/busybox", mode=mode)
+            self.assertEqual(len(self.failures(check_image.check_modes, entries)), 1, oct(mode))
+
+    def test_modes_fails_on_a_sticky_folder_other_than_tmp(self):
+        entries = self.changed("root", mode=0o1700)
+        self.assertTrue(self.failures(check_image.check_modes, entries))
+
+    def test_modes_fails_on_each_changed_owner_or_mode(self):
+        for path, fields in [
+            ("etc/shadow", {"mode": 0o644}), ("root", {"mode": 0o755}),
+            ("home/demo", {"uid": 0}), ("tmp", {"mode": 0o755}),
+            ("dev/console", {"mode": 0o666}), ("dev/console", {"rdev": (4, 1)}),
+        ]:
+            entries = self.changed(path, **fields)
+            self.assertTrue(self.failures(check_image.check_modes, entries), (path, fields))
