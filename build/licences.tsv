@@ -29,6 +29,8 @@ component	whole-earth	public domain, a work of NASA	https://commons.wikimedia.or
 component	tiny-skia	BSD-3-Clause	https://github.com/linebender/tiny-skia
 component	xorg-rgb	MIT-open-group AND MIT	https://gitlab.freedesktop.org/xorg/app/rgb/-/tree/rgb-1.1.1
 component	vtium-demo	MIT	https://github.com/vtium/vtium-demo/tree/{demo}
+component	vtium-demo-video	MIT	https://github.com/vtium/vtium-demo/tree/{demo}/assets
+component	vtium-demo-boing	MIT	https://github.com/vtium/vtium-demo/tree/{demo}/programs/boing
 path	usr/share/vtium/fonts/ter-u*.bdf.gz	terminus-font
 path	usr/share/vtium/fonts/unifont_all-*.hex	unifont
 path	usr/share/licenses/vtium/OFL-1.1.txt	unifont
@@ -44,6 +46,9 @@ path	usr/share/vtium/palettes/tokyo-night*	tokyo-night
 path	usr/share/licenses/vtium/palettes/tokyo-night-*	tokyo-night
 path	usr/share/vtium-demo/pictures/earthrise.png	earthrise
 path	usr/share/vtium-demo/pictures/whole-earth.png	whole-earth
+path	usr/share/vtium-demo/video/*	vtium-demo-video
+path	usr/bin/vtium-demo-boing	vtium-demo-boing
+path	usr/share/licenses/vtium-demo-boing/LICENSE	vtium-demo-boing
 path	usr/share/licenses/vtium/tiny-skia-LICENSE	tiny-skia
 path	usr/share/licenses/vtium/rgb-license.txt	xorg-rgb
 path	usr/share/licenses/vtium/LICENSE	vtium

@@ -1,0 +1,166 @@
+#!/bin/sh
+# vtium-demo-video: plays the demo's ray-traced loop in this terminal.
+#
+#   vtium-demo-video          play until a key is pressed
+#   vtium-demo-video LOOPS    play LOOPS times through, or until a key
+#
+# Each frame is a PNG file under /usr/share/vtium-demo/video, which the
+# image's builder made from vtium-demo's assets/scene.mp4. The script sends
+# vtium the file's path through the kitty graphics protocol (a=T, t=f),
+# vtium's image helper reads and decodes it, and the frame replaces the one
+# before it in one placement. Each frame is wrapped in a synchronized update
+# (mode 2026). The script waits for vtium's answer to a frame before it sends
+# the next, and shows the frame that is due by the clock, so a slow machine
+# skips frames and the loop keeps its speed. On the way out it deletes the
+# picture, shows the cursor again, puts the terminal's modes back, and says
+# how many frames it showed a second.
+#
+# busybox sh's read takes -t with a fraction of a second, -d and -n, and
+# the info file is the image's.
+# shellcheck disable=SC3045,SC1091
+set -u
+
+dir=/usr/share/vtium-demo/video
+id=31337
+loops=${1:-0}
+case $loops in
+'' | *[!0-9]*)
+    echo "usage: vtium-demo-video [LOOPS]" >&2
+    exit 2
+    ;;
+esac
+if [ ! -t 0 ] || [ ! -t 1 ]; then
+    echo "vtium-demo-video: run it at a terminal; it draws through the kitty graphics protocol" >&2
+    exit 1
+fi
+# FPS, WIDTH, HEIGHT and FRAMES, which the builder writes.
+. "$dir/info"
+
+esc=$(printf '\033')
+saved=$(stty -g)
+row=1
+end=1
+inflight=0
+
+finish() {
+    # Read the answer to a frame still on its way, so that it does not reach
+    # the shell as typed input after a Ctrl-C. Then delete the picture and
+    # free its data, end any synchronized update, show the cursor, and leave
+    # the cursor below the picture.
+    if [ "$inflight" = 1 ]; then
+        read -r -t 1 -d "\\" _
+    fi
+    printf '\033_Ga=d,d=I,i=%s,q=2\033\\\033[?2026l\033[?25h\033[%s;1H\033[K' "$id" "$end"
+    stty "$saved"
+}
+trap 'finish; exit 130' INT TERM HUP
+
+# Read keys and answers as they come, one byte at a time, without echo.
+stty -echo -icanon min 1 time 0
+
+# The terminal's cell size in pixels: CSI 16 t answers CSI 6 ; height ; width t.
+printf '\033[16t'
+cell=
+# shellcheck disable=SC2034 # t is the delimiter, not a variable
+if read -r -t 2 -d t cell; then
+    cell=${cell#*"${esc}[6;"}
+fi
+ch=${cell%%;*}
+cw=${cell#*;}
+case $ch$cw in
+'' | *[!0-9]*)
+    finish
+    echo "vtium-demo-video: the terminal did not report its cell size (CSI 16 t)" >&2
+    exit 1
+    ;;
+esac
+# shellcheck disable=SC2046 # stty size prints the rows, then the columns
+set -- $(stty size)
+lines=$1
+cols=$2
+
+# The picture's box in cells at its own size, centred, with the caption's
+# line below it. Scaled to twice its size, the launch page showed at most
+# 6.6 frames a second, where at its own size it shows up to 20.
+w=$(((WIDTH + cw - 1) / cw))
+h=$(((HEIGHT + ch - 1) / ch))
+if [ "$w" -gt "$cols" ] || [ $((h + 2)) -gt "$lines" ]; then
+    finish
+    echo "vtium-demo-video: the screen has ${cols}x${lines} cells; the video needs ${w}x$((h + 2))" >&2
+    exit 1
+fi
+col=$(((cols - w) / 2 + 1))
+row=$(((lines - h - 2) / 2 + 1))
+end=$((row + h + 1))
+
+# The base64 of each frame's path, which the protocol carries.
+n=0
+while [ "$n" -lt "$FRAMES" ]; do
+    eval "b$n=$(printf '%s/%03d.png' "$dir" "$n" | base64)"
+    n=$((n + 1))
+done
+
+printf '\033[?25l\033[2J\033[%s;%sH%s' "$end" "$col" "A ray-traced loop, rendered for vtium-demo. Any key stops it."
+
+now=0
+clock() {
+    read -r up _ </proc/uptime
+    now=$((${up%.*} * 100 + 1${up#*.} - 100))
+}
+
+clock
+start=$now
+shown=0
+last=-1
+path=
+why=
+while :; do
+    clock
+    elapsed=$((now - start))
+    n=$((elapsed * FPS / 100))
+    if [ "$loops" -gt 0 ] && [ "$n" -ge $((loops * FRAMES)) ]; then
+        break
+    fi
+    f=$((n % FRAMES))
+    if [ "$f" -eq "$last" ]; then
+        # Ahead of the clock: wait for the next frame's time, or a key.
+        wait=$(((n + 1) * 100 / FPS - elapsed))
+        [ "$wait" -lt 1 ] && wait=1
+        if read -r -t "$((wait / 100)).$((wait / 10 % 10))$((wait % 10))" -n 1 _; then
+            break
+        fi
+        continue
+    fi
+    eval "path=\$b$f"
+    inflight=1
+    printf '\033[?2026h\033[%s;%sH\033_Ga=T,t=f,f=100,i=%s,p=1,C=1,q=0;%s\033\\\033[?2026l' \
+        "$row" "$col" "$id" "$path"
+    # vtium answers once the picture is decoded: ESC _ G i=ID,p=1;OK ESC \.
+    # A key pressed meanwhile comes before the answer.
+    if ! read -r -t 5 -d "\\" answer; then
+        why="vtium-demo-video: the terminal did not answer frame $f; it needs the kitty graphics protocol"
+        inflight=0
+        break
+    fi
+    inflight=0
+    case $answer in
+    "$esc"_G*";OK$esc") ;;
+    "$esc"_G*)
+        answer=${answer#*;}
+        why="vtium-demo-video: the terminal refused frame $f: ${answer%"$esc"}"
+        break
+        ;;
+    *) break ;;
+    esac
+    shown=$((shown + 1))
+    last=$f
+done
+clock
+finish
+if [ -n "$why" ]; then
+    echo "$why" >&2
+    exit 1
+fi
+elapsed=$((now - start))
+[ "$elapsed" -gt 0 ] || elapsed=1
+echo "$shown frames in $((elapsed / 100)).$((elapsed / 10 % 10)) s: $((shown * 100 / elapsed)).$((shown * 1000 / elapsed % 10)) frames a second, of the video's $FPS"
