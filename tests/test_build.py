@@ -6,6 +6,8 @@ vtium build.
                sets included
     unpack     unpack_deb refuses a package whose members would write
                outside its folder or copy a file from outside it
+    classify   build/licences.tsv gives each licence text and font to its
+               own component, and the build stops on one it does not name
     stage      a link the builder follows must lead to a file inside the
                unpacked package
 """
@@ -180,6 +182,67 @@ class UnpackTest(unittest.TestCase):
 
     def test_refuses_a_member_twice(self):
         self.refuses([("./a", "file", b"first"), ("./a", "file", b"second")])
+
+
+class ClassifyTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _, cls.rules = demo.read_licences(os.path.join(HERE, "..", "build", "licences.tsv"))
+
+    def classify(self, rel):
+        return quiet(demo.classify, self.rules, rel)
+
+    def test_each_licence_text_has_its_component(self):
+        for rel, component in [
+            ("usr/share/licenses/vtium/LICENSE", "vtium"),
+            ("usr/share/licenses/vtium/COPYING", "vtium"),
+            ("usr/share/licenses/vtium/tiny-skia-LICENSE", "tiny-skia"),
+            ("usr/share/licenses/vtium/rgb-license.txt", "xorg-rgb"),
+            ("usr/share/licenses/vtium/OFL-1.1.txt", "unifont"),
+            ("usr/share/licenses/vtium/cullet-mono/NOTICES.txt", "cullet-mono"),
+            ("usr/share/licenses/vtium/palettes/dracula-LICENSE", "dracula"),
+        ]:
+            self.assertEqual(self.classify(rel), component, rel)
+
+    def test_each_font_has_its_component(self):
+        for rel, component in [
+            ("usr/share/vtium/fonts/ter-u16n.bdf.gz", "terminus-font"),
+            ("usr/share/vtium/fonts/unifont_all-17.0.03.hex", "unifont"),
+            ("usr/share/vtium/fonts/CulletMono-Regular.ttf", "cullet-mono"),
+        ]:
+            self.assertEqual(self.classify(rel), component, rel)
+
+    def test_vtium_own_files(self):
+        for rel in ["usr/bin/vtium", "usr/bin/vtium-config", "etc/vtium/vtium.conf.example",
+                    "etc/vtium/fonts/console/terminus.vtfrit", "usr/share/man/man1/vticlip.1",
+                    "usr/share/vtium/looks/ink.vtlook", "usr/share/vtium/palettes/ink.palette",
+                    "usr/share/vtium/pointers.svg", "usr/lib/systemd/system/vtium@.service",
+                    "usr/share/terminfo/x/xterm-vtium"]:
+            self.assertEqual(self.classify(rel), "vtium", rel)
+
+    def test_stops_on_a_licence_text_no_row_names(self):
+        for rel in ["usr/share/licenses/vtium/new-crate-LICENSE",
+                    "usr/share/licenses/vtium/cullet-mono-2/LICENSE",
+                    "usr/share/licenses/other/LICENSE"]:
+            with self.assertRaises(SystemExit, msg=rel):
+                self.classify(rel)
+
+    def test_stops_on_a_font_no_row_names(self):
+        for rel in ["usr/share/vtium/fonts/NewFont-Regular.ttf",
+                    "usr/share/vtium/fonts/sub/ter-u16n.bdf.gz"]:
+            with self.assertRaises(SystemExit, msg=rel):
+                self.classify(rel)
+
+    def test_stops_on_a_file_no_row_names(self):
+        with self.assertRaises(SystemExit):
+            self.classify("usr/lib/aarch64-linux-gnu/libnew.so.1")
+
+    def test_a_wildcard_vtium_row_never_takes_a_licence_text_or_font(self):
+        rules = [("usr/share/*", "vtium")]
+        for rel in ["usr/share/licenses/vtium/new-crate-LICENSE",
+                    "usr/share/vtium/fonts/NewFont-Regular.ttf"]:
+            with self.assertRaises(SystemExit, msg=rel):
+                quiet(demo.classify, rules, rel)
 
 
 class StageTest(unittest.TestCase):

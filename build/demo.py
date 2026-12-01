@@ -257,13 +257,20 @@ def read_licences(path):
     return components, rules
 
 
-def classify(rules, rel, catch_all=True):
+# The folders of licence texts and fonts: a file in one matches only a
+# licences.tsv row whose pattern starts with that folder, so that no broad
+# row gives a new licence text or font to the wrong component.
+GUARDED = ("usr/share/licenses/", "usr/share/vtium/fonts/")
+
+
+def classify(rules, rel):
+    """The component licences.tsv's rules give rel to. A file no rule
+    matches stops the build."""
+    guard = next((g for g in GUARDED if rel.startswith(g)), "")
     for pattern, component in rules:
-        if pattern == "*" and not catch_all:
-            continue
-        if fnmatch.fnmatchcase(rel, pattern):
+        if pattern.startswith(guard) and fnmatch.fnmatchcase(rel, pattern):
             return component
-    die(f"build/licences.tsv gives {rel} to no component")
+    die(f"build/licences.tsv gives {rel} to no component; add a path row for it")
 
 
 def stage_tree(stage, tree, licence_rules):
@@ -340,7 +347,7 @@ def stage_from_vtium_source(stage, src, licence_rules):
     photos = os.path.join(src, "tools/tier3/showcase-photos")
     for name in sorted(os.listdir(photos)):
         rel = f"{PICTURES}/{name}"
-        stage.file(os.path.join(photos, name), rel, classify(licence_rules, rel, catch_all=False))
+        stage.file(os.path.join(photos, name), rel, classify(licence_rules, rel))
     scripts = os.path.join(src, "tools/vt/locale")
     for name in sorted(os.listdir(scripts)):
         if name.endswith(".sh"):
