@@ -8,9 +8,10 @@
     player    guest/usr/bin/vtium-demo-video, run on a pty against a fake
               terminal that answers as vtium does: it sends each frame's path
               through the kitty graphics protocol inside a synchronized
-              update, stops after its loops or on a key, says why when the
-              terminal refuses a frame or does not answer, and in each case
-              deletes the picture and puts the terminal's modes back
+              update, stops after its loops, on a key or on Ctrl-C, says why
+              when the terminal refuses a frame or does not answer, and in
+              each case deletes the picture, puts the terminal's modes back
+              and leaves no answer for the shell to read as typed input
 """
 
 import base64
@@ -91,8 +92,10 @@ class FakeTerminal:
     vtium does: CSI 16 t with a cell of 16x8 pixels, and each kitty command
     with OK, or with what answer(n) returns for the nth frame."""
 
-    def __init__(self, test, video, args, answer=None, cell=True, key_after=None):
-        self.test, self.answer, self.cell, self.key_after = test, answer, cell, key_after
+    def __init__(self, test, video, args, answer=None, cell=True, key_after=None,
+                 interrupt_at=None):
+        self.answer, self.cell, self.key_after = answer, cell, key_after
+        self.interrupt_at = interrupt_at
         player = os.path.join(video, "player")
         with open(PLAYER) as f:
             text = f.read().replace("dir=/usr/share/vtium-demo/video", f"dir={video}", 1)
@@ -100,7 +103,11 @@ class FakeTerminal:
             f.write(text)
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
-            os.execvp(shell()[0], shell() + [player, *args])
+            # After the player, the shell reads a line of what the terminal
+            # sent, for a second, and prints it: what the login shell would
+            # take as typed input.
+            then = 'read -r -t 1 rest; printf "LEFT[%s]" "$rest"; exit $s'
+            os.execvp(shell()[0], shell() + ["-c", f'"$@"; s=$?; {then}', "-", *shell(), player, *args])
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 48, 128, 0, 0))
         self.before = None
 
@@ -133,6 +140,12 @@ class FakeTerminal:
                 frames_seen += 1
                 if self.key_after is not None and frames_seen == self.key_after:
                     os.write(self.fd, b"q")
+                if frames_seen == self.interrupt_at:
+                    # Ctrl-C while the frame is decoded, and its answer after.
+                    os.write(self.fd, b"\x03")
+                    time.sleep(0.3)
+                    os.write(self.fd, b"\x1b_Gi=31337,p=1;OK\x1b\\\n")
+                    answer = None
                 if answer is not None:
                     os.write(self.fd, b"\x1b_Gi=31337,p=1;" + answer + b"\x1b\\")
         attrs = termios.tcgetattr(self.fd)
@@ -158,8 +171,9 @@ class PlayerTest(unittest.TestCase):
         return [(int(m[1]), int(m[2]), m[3], base64.b64decode(m[4]).decode()) for m in FRAME.finditer(out)]
 
     def assert_put_back(self, out, attrs):
-        """The picture deleted, the cursor shown, and echo and canonical
-        input on again."""
+        """The picture deleted, the cursor shown, echo and canonical input
+        on again, and nothing left for the shell to read."""
+        self.assertIn(b"LEFT[]", out)
         tail = out[out.rindex(DELETE):]
         self.assertIn(b"\x1b[?25h", tail)
         self.assertTrue(attrs[3] & termios.ECHO, "echo is on again")
@@ -185,6 +199,14 @@ class PlayerTest(unittest.TestCase):
         out, code, attrs = FakeTerminal(self, self.video, [], key_after=2).run()
         self.assertEqual(code, 0, out)
         self.assertEqual(len(self.frames(out)), 2, out)
+        self.assert_put_back(out, attrs)
+
+    def test_ctrl_c_reads_the_answer_on_its_way_and_puts_the_terminal_back(self):
+        out, code, attrs = FakeTerminal(self, self.video, [], interrupt_at=2).run()
+        self.assertEqual(code, 130, out)
+        self.assertEqual(len(self.frames(out)), 2, out)
+        self.assertIn(b"LEFT[]", out)
+        self.assertNotIn(b"frames a second", out)
         self.assert_put_back(out, attrs)
 
     def test_a_refused_frame_stops_it_and_says_why(self):

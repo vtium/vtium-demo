@@ -40,10 +40,16 @@ esc=$(printf '\033')
 saved=$(stty -g)
 row=1
 end=1
+inflight=0
 
 finish() {
-    # Delete the picture and free its data, end any synchronized update,
-    # show the cursor, and leave the cursor below the picture.
+    # Read the answer to a frame still on its way, so that it does not reach
+    # the shell as typed input after a Ctrl-C. Then delete the picture and
+    # free its data, end any synchronized update, show the cursor, and leave
+    # the cursor below the picture.
+    if [ "$inflight" = 1 ]; then
+        read -r -t 1 -d "\\" _
+    fi
     printf '\033_Ga=d,d=I,i=%s,q=2\033\\\033[?2026l\033[?25h\033[%s;1H\033[K' "$id" "$end"
     stty "$saved"
 }
@@ -126,14 +132,17 @@ while :; do
         continue
     fi
     eval "path=\$b$f"
+    inflight=1
     printf '\033[?2026h\033[%s;%sH\033_Ga=T,t=f,f=100,i=%s,p=1,C=1,q=0;%s\033\\\033[?2026l' \
         "$row" "$col" "$id" "$path"
     # vtium answers once the picture is decoded: ESC _ G i=ID,p=1;OK ESC \.
     # A key pressed meanwhile comes before the answer.
     if ! read -r -t 5 -d "\\" answer; then
         why="vtium-demo-video: the terminal did not answer frame $f; it needs the kitty graphics protocol"
+        inflight=0
         break
     fi
+    inflight=0
     case $answer in
     "$esc"_G*";OK$esc") ;;
     "$esc"_G*)
