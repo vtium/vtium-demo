@@ -57,6 +57,7 @@ import flavours  # noqa: E402
 import frames  # noqa: E402
 import gpu  # noqa: E402
 import newc  # noqa: E402
+import versions  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -707,7 +708,7 @@ def parse_args(argv=None):
     p.add_argument("--tree")
     p.add_argument("--flavour", default=flavours.CPU.name, choices=sorted(flavours.FLAVOURS))
     args = parser.parse_args(argv)
-    if args.commit is not None and not re.fullmatch(r"[0-9a-f]{40}", args.commit):
+    if args.commit is not None and not versions.is_commit(args.commit):
         p.error(f"--commit {args.commit} is not a full commit SHA, 40 lowercase hex digits")
     return args
 
