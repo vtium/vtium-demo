@@ -16,6 +16,7 @@ import hashlib
 import io
 import lzma
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,7 +47,8 @@ class PinError(Exception):
 def read_pins(path, vtium_pins=None):
     """Reads pins.tsv into a dict of Pin by name. A vtium row takes its
     version, URL and SHA-256 from the arm64 row of vtium's tools/arm/pin.tsv,
-    vtium_pins."""
+    vtium_pins, and its source column names the source package's folder on
+    the snapshot, to which the version is added."""
     settings = {}
     pins = {}
     with open(path, encoding="utf-8") as f:
@@ -73,6 +75,9 @@ def read_pins(path, vtium_pins=None):
                 raise PinError(f"vtium's {vtium_pins} pins no arm64 {pin.name}")
             pin.version, pool, pin.sha256 = vtium_rows[pin.name]
             pin.url = f"{archive}/{pool}"
+            # The source package's version: a binary-only rebuild, +bN,
+            # has the source of the version without it.
+            pin.source = f"{pin.source.rstrip('/')}/{re.sub(r'[+]b[0-9]+$', '', pin.version)}/"
         elif pin.kind not in ("deb", "file"):
             raise PinError(f"{path}: {pin.name} has the kind {pin.kind}, not deb, vtium or file")
         if pin.kind in ("deb", "vtium") and pin.url.startswith(archive + "/"):

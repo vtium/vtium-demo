@@ -1,6 +1,8 @@
 """make test: the builder's format and safety code, with no network and no
 vtium build.
 
+    pins       a row that takes its pin from vtium's tools/arm/pin.tsv
+               names its source at that version
     newc       an archive written and read back holds the same entries,
                names that are not ASCII and the owners and modes ATTRS
                sets included
@@ -36,6 +38,30 @@ def quiet(fn, *args, **kwargs):
     """Calls fn with its messages on stderr dropped."""
     with redirect_stderr(io.StringIO()):
         return fn(*args, **kwargs)
+
+
+class PinsTest(unittest.TestCase):
+    def test_a_vtium_row_names_its_source_at_its_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ours, theirs = os.path.join(tmp, "pins.tsv"), os.path.join(tmp, "pin.tsv")
+            with open(ours, "w") as f:
+                f.write("archive\thttps://deb.example/debian\n"
+                        "snapshot\thttps://snapshot.example/archive/debian/20261020T000000Z\n"
+                        "vtium\tlibc6\t-\t-\t-\tLGPL-2.1-or-later\thttps://snapshot.example/package/glibc/\n"
+                        "vtium\tlibfoo1\t-\t-\t-\tMIT\thttps://snapshot.example/package/foo\n")
+            with open(theirs, "w") as f:
+                f.write("deb\tarm64\tlibc6\t2.36-9+deb12u14\t" + "a" * 64
+                        + "\tpool/main/g/glibc/libc6_2.36-9+deb12u14_arm64.deb\n"
+                        "deb\tamd64\tlibfoo1\t9\t" + "c" * 64 + "\tpool/main/f/foo/libfoo1_9_amd64.deb\n"
+                        "deb\tarm64\tlibfoo1\t1:2.0-3+b2\t" + "b" * 64
+                        + "\tpool/main/f/foo/libfoo1_2.0-3+b2_arm64.deb\n")
+            pins = fetch.read_pins(ours, theirs)
+        self.assertEqual(pins["libc6"].source, "https://snapshot.example/package/glibc/2.36-9+deb12u14/")
+        self.assertEqual(pins["libc6"].url,
+                         "https://deb.example/debian/pool/main/g/glibc/libc6_2.36-9+deb12u14_arm64.deb")
+        # A binary-only rebuild, +b2, has its source at the version without it.
+        self.assertEqual(pins["libfoo1"].version, "1:2.0-3+b2")
+        self.assertEqual(pins["libfoo1"].source, "https://snapshot.example/package/foo/1:2.0-3/")
 
 
 class NewcTest(unittest.TestCase):

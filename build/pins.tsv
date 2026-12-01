@@ -14,7 +14,8 @@
 # The input rows have seven columns:
 #   kind     deb: a Debian package for arm64 or all architectures;
 #            vtium: a Debian package that vtium's tools/arm/pin.tsv pins
-#            for arm64, the version, URL and SHA-256 taken from there;
+#            for arm64, the version, URL and SHA-256 taken from there, and
+#            the version added to the source column;
 #            file: a file fetched as it is, a release archive or a font.
 #   name     the input's name, which the licence list names too
 #   version  the version the row pins
