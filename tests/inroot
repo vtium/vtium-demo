@@ -27,8 +27,14 @@ root=$1 vtium=$2 helper=$3
 shift 3
 mkdir -p "$root/.host" "$root/usr/lib" "$root/proc" "$root/dev"
 cp "$vtium" "$root/.host/vtium"
-cp "$helper" "$root/usr/bin/vtium-font-helper"
-for lib in $(ldd "$vtium" "$helper" | awk '$3 ~ /^\// { print $3 } $1 ~ /^\/.*ld-linux/ { print $1 }' | sort -u); do
+# HELPER is - for a vtium whose font helper is a library inside it.
+bins=$vtium
+if [ "$helper" != - ]; then
+	cp "$helper" "$root/usr/bin/vtium-font-helper"
+	bins="$vtium $helper"
+fi
+# shellcheck disable=SC2086 # bins is one or two paths without spaces
+for lib in $(ldd $bins | awk '$3 ~ /^\// { print $3 } $1 ~ /^\/.*ld-linux/ { print $1 }' | sort -u); do
 	cp -L "$lib" "$root/usr/lib/${lib##*/}"
 done
 # This machine's loader is /lib64/ld-linux-x86-64.so.2.

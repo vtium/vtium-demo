@@ -1,0 +1,189 @@
+name: release
+
+# The release watcher. When vtium publishes a release, prereleases included,
+# that vtium-demo has no release for yet, the watcher builds the demo image
+# from vtium's tag and publishes it as a vtium-demo release of the same name.
+# The build runs through ci.yml, so the image passed make test and make check
+# before it is published.
+on:
+  schedule:
+    - cron: '41 5 * * *'
+  # A run by hand builds the newest vtium release, or the one tag names.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The vtium release tag to build, such as v0.1.0-alpha.14. Empty builds the newest release.
+        type: string
+        required: false
+        default: ''
+  # vtium's release workflow can send this event to start the watcher at
+  # once instead of at the next scheduled run. Sending it needs a token that
+  # may write to vtium-demo, which vtium's repository does not hold yet, so
+  # until it does the schedule picks a release up within a day. The event's
+  # client_payload may name the tag; without one the watcher builds the
+  # newest release.
+  repository_dispatch:
+    types: [vtium-release]
+
+# One run at a time, so two runs never build and publish the same release.
+# A run that waits is kept, not cancelled: it finds the release already
+# published and stops.
+concurrency:
+  group: vtium-demo-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # Which vtium release to build, and whether to build it at all.
+  find:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.find.outputs.tag }}
+      prerelease: ${{ steps.find.outputs.prerelease }}
+      url: ${{ steps.find.outputs.url }}
+      build: ${{ steps.find.outputs.build }}
+    steps:
+      # gh release list lists the newest release first, prereleases
+      # included, which gh release view without a tag would skip; every
+      # vtium alpha is a prerelease. The watcher stops without building when
+      # vtium-demo already has a release of that name. A tag named by hand or
+      # by the event must be a published vtium release. build/demo.py builds
+      # a release's aarch64 tree through INSTALL_TARGET from alpha.14 on,
+      # and through X86_TARGET before that.
+      - name: Find the vtium release
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANT: ${{ inputs.tag || github.event.client_payload.tag || '' }}
+        run: |
+          if [ -n "$WANT" ]; then
+            tag=$WANT
+          else
+            tag=$(gh release list -R vtium/vtium --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
+          fi
+          case $tag in
+            *[!A-Za-z0-9.+-]*) echo "::error::'$tag' is not a vtium release tag, which reads vVERSION."; exit 1 ;;
+            v[0-9]*) ;;
+            *) echo "::error::'$tag' is not a vtium release tag, which reads vVERSION."; exit 1 ;;
+          esac
+          info=$(gh release view "$tag" -R vtium/vtium --json isDraft,isPrerelease,url)
+          if [ "$(jq -r .isDraft <<<"$info")" != false ]; then
+            echo "::error::vtium's release $tag is not published."
+            exit 1
+          fi
+          {
+            echo "tag=$tag"
+            echo "prerelease=$(jq -r .isPrerelease <<<"$info")"
+            echo "url=$(jq -r .url <<<"$info")"
+          } >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice::vtium-demo already has a release for vtium $tag, so the watcher builds nothing."
+            exit 0
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          echo "The watcher builds the demo image of vtium $tag."
+
+  # ci.yml's job with the tag: make test, make check, and make image, whose
+  # image must be the same bytes as make check's. It hands the image, the
+  # licence list and SHA256SUMS on as the artifact vtium-demo-TAG.
+  build:
+    needs: find
+    if: needs.find.outputs.build == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      tag: ${{ needs.find.outputs.tag }}
+
+  # The boot check joins here (ADR-1511 D1, D4): a job that needs build, boots
+  # the artifact's image on the pinned unkernel and fails unless vtium draws
+  # its first frame. The release job below then needs it as well as build,
+  # so no image that fails to boot is published.
+
+  # The vtium-demo release, named for vtium's tag and a prerelease when
+  # vtium's is. Its tag names the vtium-demo commit that built the image.
+  # This job alone may write, and it runs none of the build's code.
+  release:
+    needs: [find, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vtium-demo-${{ needs.find.outputs.tag }}
+          path: release
+
+      - name: Check the files against SHA256SUMS
+        working-directory: release
+        run: |
+          ls -l
+          sha256sum -c SHA256SUMS
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.find.outputs.tag }}
+          PRERELEASE: ${{ needs.find.outputs.prerelease }}
+          VTIUM_URL: ${{ needs.find.outputs.url }}
+        working-directory: release
+        run: |
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          The demo image of [vtium $TAG]($VTIUM_URL): an initramfs for 64-bit ARM that boots into vtium, built by vtium-demo at $GITHUB_SHA from vtium's signed tag $TAG.
+
+          - \`vtium-demo-aarch64.cpio.gz\`: the image. make check built it twice, found both builds the same bytes, and checked its licence list, licence texts, locale mode scripts, binaries, owners and modes.
+          - \`licences.tsv\`: the image's licence list, which names every file's licence and where its source is. The image carries it as \`/usr/share/vtium-demo/licences.tsv\`.
+          - \`SHA256SUMS\`: the SHA-256 of both files.
+
+          The run that built it: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          EOF
+          flags=()
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "vtium-demo for vtium $TAG" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" \
+            vtium-demo-aarch64.cpio.gz licences.tsv SHA256SUMS
+
+  # The launch page on GitHub Pages (ADR-1511 D4, D5, D6): make site
+  # assembles page/ at this commit, unkernel's pinned kernel and page code,
+  # and the image, licence list and SHA256SUMS of the artifact the release
+  # published, and the job deploys the site. It deploys in this run, because
+  # a release that a workflow's own token publishes starts no other
+  # workflow. It needs release, so the boot check that release will need
+  # also comes before the deploy. It runs vtium-demo's site assembly and
+  # none of the image build's code.
+  pages:
+    needs: [find, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vtium-demo-${{ needs.find.outputs.tag }}
+          path: ${{ runner.temp }}/release
+
+      # make site checks the files against SHA256SUMS and unkernel's files
+      # against build/unkernel.tsv, and stops on any that differ.
+      - name: Assemble the site
+        env:
+          TAG: ${{ needs.find.outputs.tag }}
+        run: make site IMAGE="$RUNNER_TEMP/release" SITE="$RUNNER_TEMP/site" OUT="$RUNNER_TEMP/out" VTIUM_TAG="$TAG"
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/site
+
+      - name: Deploy the site
+        id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
