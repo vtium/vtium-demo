@@ -3,13 +3,17 @@
     pages.py --image DIR --site DIR [--out DIR] [--tag TAG]
 
 The site holds the page from page/, the files of the pinned unkernel
-release that build/unkernel.tsv names, and a built image with its licence
-list. DIR of --image holds the three files of a vtium-demo release:
-vtium-demo-aarch64.cpio.gz, licences.tsv and SHA256SUMS. --tag names the
-vtium release the image was built from, which the page shows.
+release that build/unkernel.tsv names, and the built images with their
+licence lists. DIR of --image holds the files of a vtium-demo release:
+the CPU image vtium-demo-aarch64.cpio.gz, licences.tsv and SHA256SUMS, and
+with the GPU flavour also its image vtium-demo-gpu-aarch64.cpio.gz, its
+disk vtium-demo-gpu-mesa.erofs and its licence list licences-gpu.tsv.
+--tag names the vtium release the images were built from, which the page
+shows.
 
-Every file is checked before it is used. The image and its licence list
-must match SHA256SUMS, which must name both and nothing else. unkernel's
+Every file is checked before it is used. The images, the disk and the
+licence lists must match SHA256SUMS, which must name the CPU flavour's two
+files, or those and the GPU flavour's three, and nothing else. unkernel's
 files come through build/fetch.py, which refuses one whose SHA-256 differs
 from its pin, and the release's page.json must name the pinned tag, abi and
 kernel. Any missing or mismatched file stops the assembly, and the site is
@@ -21,10 +25,11 @@ The site's layout:
     site.json                       what the page loads and how much it
                                     downloads, which the page reads
     sources.html                    the licences and the sources of the
-                                    image's GPL programs and of unkernel
-    unkernel/                       unkernel's kernel, page code and
-                                    licence texts
-    image/                          the image, licences.tsv and SHA256SUMS
+                                    images' GPL programs and of unkernel
+    unkernel/                       unkernel's kernel, page code, GL
+                                    renderer and licence texts
+    image/                          the images, the disk, the licence
+                                    lists and SHA256SUMS
 """
 
 import argparse
@@ -41,10 +46,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import fetch  # noqa: E402
+import flavours  # noqa: E402
 
-IMAGE = "vtium-demo-aarch64.cpio.gz"
+IMAGE = flavours.CPU.image
 LICENCES = "licences.tsv"
+GPU_IMAGE = flavours.GPU.image
+GPU_DISK = flavours.GPU.disk
+GPU_LICENCES = "licences-gpu.tsv"
 SUMS = "SHA256SUMS"
+# The guest memory the GPU image boots with, in MiB: the measured need with
+# room to spare (README.md, The launch page).
+GPU_MEMORY_MIB = 1024
 KERNEL = "unkernel-up.wasm.gz"
 PACKAGE = "unkernel.tgz"
 PAGE_JSON = "unkernel-page.json"
@@ -53,6 +65,8 @@ PAGE_JSON = "unkernel-page.json"
 PACKAGE_MEMBERS = {
     "package/dist/web.mjs": "unkernel/web.mjs",
     "package/dist/_chunks/core.mjs": "unkernel/_chunks/core.mjs",
+    "package/dist/virgl.mjs": "unkernel/virgl.mjs",
+    "package/dist/virgl.wasm": "unkernel/virgl.wasm",
     "package/LICENSE": "unkernel/LICENSE",
     "package/LICENSE-MIT": "unkernel/LICENSE-MIT",
     "package/THIRD-PARTY.md": "unkernel/THIRD-PARTY.md",
@@ -63,6 +77,11 @@ PACKAGE_MEMBERS = {
 FIRST_VISIT_TEXT = ("index.html", "page.css", "page.js", "site.json",
                     "unkernel/web.mjs", "unkernel/_chunks/core.mjs")
 FIRST_VISIT_GZIP = ("unkernel/" + KERNEL, "image/" + IMAGE)
+# The GPU image's first visit adds unkernel's GL renderer, counted as it is,
+# and downloads the GPU image in place of the CPU one. The parts of the disk
+# the guest reads come on top, read as it needs them.
+GPU_FIRST_VISIT_TEXT = FIRST_VISIT_TEXT + ("unkernel/virgl.mjs",)
+GPU_FIRST_VISIT_RAW = ("unkernel/" + KERNEL, "unkernel/virgl.wasm", "image/" + GPU_IMAGE)
 # A file of the site that marks a folder as one this script wrote, so that
 # --site never replaces a folder of something else.
 MARKER = "site.json"
@@ -106,6 +125,17 @@ def check_page_json(path, settings, kernel):
     if gz.get("file") != KERNEL or gz.get("sha256") != kernel.sha256:
         raise SiteError(f"page.json names the kernel {gz.get('file')} with the SHA-256 "
                         f"{gz.get('sha256')}, and unkernel.tsv pins {KERNEL} with {kernel.sha256}")
+    return {g.get("file"): g.get("sha256") for g in page.get("gl") or []}
+
+
+def check_gl(package, gl):
+    """Stops unless the GL renderer in unkernel's npm package is the one
+    the release's page.json names, file by file."""
+    for name in ("virgl.mjs", "virgl.wasm"):
+        got = sha256_bytes(package["unkernel/" + name])
+        if gl.get(name) != got:
+            raise SiteError(f"unkernel's package holds {name} with the SHA-256 {got}, "
+                            f"and page.json names {gl.get(name)}")
 
 
 def read_package(path, release):
@@ -131,8 +161,9 @@ def read_package(path, release):
 
 
 def read_image(folder):
-    """The image and its licence list, checked against SHA256SUMS:
-    name -> bytes. SHA256SUMS must name both files and nothing else."""
+    """The release's files, checked against SHA256SUMS: name -> bytes.
+    SHA256SUMS must name the CPU flavour's image and licence list, or those
+    and the GPU flavour's image, disk and licence list, and nothing else."""
     sums_path = os.path.join(folder, SUMS)
     if not os.path.isfile(sums_path):
         raise SiteError(f"{folder} has no {SUMS}")
@@ -150,9 +181,11 @@ def read_image(folder):
             if name in sums:
                 raise SiteError(f"{sums_path} names {name} twice")
             sums[name] = digest.lower()
-    if set(sums) != {IMAGE, LICENCES}:
+    cpu, gpu = {IMAGE, LICENCES}, {GPU_IMAGE, GPU_DISK, GPU_LICENCES}
+    if set(sums) not in (cpu, cpu | gpu):
         raise SiteError(f"{sums_path} names {', '.join(sorted(sums)) or 'nothing'}, "
-                        f"and must name {IMAGE} and {LICENCES}")
+                        f"and must name {' and '.join(sorted(cpu))}, or those and "
+                        f"{', '.join(sorted(gpu))}")
     out = {}
     for name, digest in sums.items():
         path = os.path.join(folder, name)
@@ -203,9 +236,10 @@ def component(rows, name):
     raise SiteError(f"{LICENCES} names no file of {name}")
 
 
-def sources_page(rows, settings, pins, tag):
+def sources_page(rows, settings, pins, tag, gpu=False):
     """sources.html: where the licences are, and the source of each GPL
-    program the site serves."""
+    program the site serves. rows are the rows of every licence list the
+    site serves, and gpu says whether it serves the GPU flavour."""
     e = html.escape
     gpl = sorted({(comp, version, licence, source)
                   for _, comp, version, licence, source in rows if "GPL" in licence})
@@ -218,6 +252,8 @@ def sources_page(rows, settings, pins, tag):
         f'<td><a href="{e(s)}">{e(s)}</a></td></tr>'
         for c, v, lic, s in gpl)
     vtium_name = f"vtium {tag}" if tag else "vtium"
+    gpu_text = (f"""
+<p>The GPU image, which draws with vtium's GPU path, lists its files in <a href="image/{GPU_LICENCES}">{GPU_LICENCES}</a>, which it carries as <code>/usr/share/vtium-demo/{LICENCES}</code>. That list also names the files of its disk, <code>{GPU_DISK}</code>, which holds Mesa and the libraries Mesa loads, under the paths they have once the image mounts the disk.</p>""" if gpu else "")
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -232,10 +268,10 @@ def sources_page(rows, settings, pins, tag):
 <p><a href="./">Back to the demo</a></p>
 
 <h2>The image</h2>
-<p>The demo image lists the licence of every file it holds, and where the source of that file is, in <a href="image/{LICENCES}">{LICENCES}</a>. The image carries the same list as <code>/usr/share/vtium-demo/{LICENCES}</code>, and the licence texts in <code>/usr/share/licenses</code>, <code>/usr/share/doc</code> and <code>/usr/share/common-licenses</code>. <a href="image/{SUMS}">{SUMS}</a> gives the SHA-256 of the image and of the list.</p>
+<p>The demo image lists the licence of every file it holds, and where the source of that file is, in <a href="image/{LICENCES}">{LICENCES}</a>. The image carries the same list as <code>/usr/share/vtium-demo/{LICENCES}</code>, and the licence texts in <code>/usr/share/licenses</code>, <code>/usr/share/doc</code> and <code>/usr/share/common-licenses</code>. <a href="image/{SUMS}">{SUMS}</a> gives the SHA-256 of each file the site serves from a release.</p>{gpu_text}
 <p>The image holds {e(vtium_name)}, built from <a href="{e(vtium_source)}">vtium's source at {e(vtium_version[:12])}</a>, by <a href="{e(demo_source)}">vtium-demo at {e(demo_version[:12])}</a>.</p>
 
-<h2>The image's programs under the GPL and the LGPL</h2>
+<h2>The programs under the GPL and the LGPL</h2>
 <p>Each row names the source of the exact version the image carries.</p>
 <div class="scroll">
 <table>
@@ -247,11 +283,18 @@ def sources_page(rows, settings, pins, tag):
 </div>
 
 <h2>unkernel</h2>
-<p>The page runs the image on <a href="https://github.com/pithings/unkernel">unkernel</a> {e(release)}. Its kernel, <code>{e(KERNEL)}</code>, holds Linux, unkernel's emulator and a small base system, under {e(kernel.licence)}. Its page code is under the MIT License. The source of that release is <a href="{e(kernel.source)}">unkernel at {e(release)}</a>. The licence texts and the notices of what unkernel takes from others: <a href="unkernel/LICENSE">LICENSE</a>, <a href="unkernel/LICENSE-MIT">LICENSE-MIT</a> and <a href="unkernel/THIRD-PARTY.md">THIRD-PARTY.md</a>.</p>
+<p>The page runs the image on <a href="https://github.com/pithings/unkernel">unkernel</a> {e(release)}. Its kernel, <code>{e(KERNEL)}</code>, holds Linux, unkernel's emulator and a small base system, under {e(kernel.licence)}. Its page code and its GL renderer, <code>virgl.mjs</code> and <code>virgl.wasm</code>, are under the MIT License, and THIRD-PARTY.md names what the renderer takes from virglrenderer. The source of that release is <a href="{e(kernel.source)}">unkernel at {e(release)}</a>. The licence texts and the notices of what unkernel takes from others: <a href="unkernel/LICENSE">LICENSE</a>, <a href="unkernel/LICENSE-MIT">LICENSE-MIT</a> and <a href="unkernel/THIRD-PARTY.md">THIRD-PARTY.md</a>.</p>
 </main>
 </body>
 </html>
 """
+
+
+def first_visit(files, text, raw):
+    """The bytes a first visit downloads: the files of text gzipped, as
+    GitHub Pages sends text, and the files of raw as they are."""
+    return (sum(len(gzip.compress(files[n], 6, mtime=0)) for n in text)
+            + sum(len(files[n]) for n in raw))
 
 
 def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None):
@@ -266,19 +309,24 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None):
     settings, pins = read_unkernel_pins(pins_path)
     downloads = os.path.join(out, "downloads")
     got = {name: fetch.fetch(pins[name], downloads) for name in (KERNEL, PACKAGE, PAGE_JSON)}
-    check_page_json(got[PAGE_JSON], settings, pins[KERNEL])
+    gl = check_page_json(got[PAGE_JSON], settings, pins[KERNEL])
     with open(got[KERNEL], "rb") as f:
         files = {"unkernel/" + KERNEL: f.read()}
-    files.update(read_package(got[PACKAGE], settings["release"]))
+    package = read_package(got[PACKAGE], settings["release"])
+    check_gl(package, gl)
+    files.update(package)
     image = read_image(image_dir)
+    has_gpu = GPU_IMAGE in image
     rows = read_licences(image[LICENCES])
+    if has_gpu:
+        rows += read_licences(image[GPU_LICENCES])
     for name, data in image.items():
         files["image/" + name] = data
     with open(os.path.join(image_dir, SUMS), "rb") as f:
         files["image/" + SUMS] = f.read()
     page = read_page(page_dir)
     files.update(page)
-    files["sources.html"] = sources_page(rows, settings, pins, tag).encode("utf-8")
+    files["sources.html"] = sources_page(rows, settings, pins, tag, has_gpu).encode("utf-8")
 
     vtium_version, _ = component(rows, "vtium")
     manifest = {
@@ -297,12 +345,28 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None):
     }
     # The first visit's size counts site.json too, so it is measured with
     # its own figure in place.
+    if has_gpu:
+        manifest["gpu"] = {
+            "image": {
+                "file": "image/" + GPU_IMAGE,
+                "bytes": len(image[GPU_IMAGE]),
+                "sha256": sha256_bytes(image[GPU_IMAGE]),
+            },
+            "disk": {
+                "file": "image/" + GPU_DISK,
+                "bytes": len(image[GPU_DISK]),
+                "sha256": sha256_bytes(image[GPU_DISK]),
+            },
+            "memoryMiB": GPU_MEMORY_MIB,
+            "download": {"bytes": 0},
+        }
     manifest["download"] = {"bytes": 0}
     for _ in range(2):
         files["site.json"] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
-        total = sum(len(gzip.compress(files[n], 6, mtime=0)) for n in FIRST_VISIT_TEXT)
-        total += sum(len(files[n]) for n in FIRST_VISIT_GZIP)
-        manifest["download"]["bytes"] = total
+        manifest["download"]["bytes"] = first_visit(files, FIRST_VISIT_TEXT, FIRST_VISIT_GZIP)
+        if has_gpu:
+            manifest["gpu"]["download"]["bytes"] = first_visit(files, GPU_FIRST_VISIT_TEXT,
+                                                               GPU_FIRST_VISIT_RAW)
     files["site.json"] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
 
     new = site.rstrip("/") + ".new"
@@ -332,6 +396,10 @@ def main():
         sys.exit(1)
     print(f"site: {args.site}: unkernel {m['unkernel']['release']}, image {m['image']['bytes']} bytes, "
           f"a first visit downloads {m['download']['bytes']} bytes")
+    if "gpu" in m:
+        g = m["gpu"]
+        print(f"site: the GPU image {g['image']['bytes']} bytes and its disk {g['disk']['bytes']} bytes, "
+              f"a first visit downloads {g['download']['bytes']} bytes and the parts of the disk the guest reads")
 
 
 if __name__ == "__main__":

@@ -71,11 +71,18 @@ class Inputs:
             "package/LICENSE": b"GPL-2.0\n",
             "package/LICENSE-MIT": b"MIT\n",
             "package/THIRD-PARTY.md": b"# Third party\n",
+            "package/dist/virgl.mjs": b"export default 1;\n",
+            "package/dist/virgl.wasm": b"\0asm virgl",
         }
         self.page_json = {"tag": RELEASE, "abi": 4,
-                          "kernel": {"gz": {"file": "unkernel-up.wasm.gz", "sha256": sha(self.kernel)}}}
+                          "kernel": {"gz": {"file": "unkernel-up.wasm.gz", "sha256": sha(self.kernel)}},
+                          "gl": [{"file": "virgl.mjs", "sha256": sha(self.package["package/dist/virgl.mjs"])},
+                                 {"file": "virgl.wasm", "sha256": sha(self.package["package/dist/virgl.wasm"])}]}
         self.image = gzip.compress(b"070701 cpio", mtime=0)
         self.licences = LICENCES.encode()
+        # The GPU flavour's three files, or None for a release of the CPU
+        # flavour alone.
+        self.gpu = None
         self.page = {"index.html": b"<!doctype html>\n", "page.css": b"body{}\n", "page.js": b"// page\n"}
         self.release = os.path.join(tmp, "release")
         self.site = os.path.join(tmp, "site")
@@ -112,9 +119,12 @@ class Inputs:
             self.write(os.path.join(self.release, site_py.IMAGE), self.image)
         if self.licences is not None:
             self.write(os.path.join(self.release, site_py.LICENCES), self.licences)
+        for name, data in (self.gpu or {}).items():
+            self.write(os.path.join(self.release, name), data)
         if sums is None:
             sums = (f"{sha(self.image or b'')}  {site_py.IMAGE}\n"
                     f"{sha(self.licences or b'')}  {site_py.LICENCES}\n")
+            sums += "".join(f"{sha(data)}  {name}\n" for name, data in (self.gpu or {}).items())
         self.write(os.path.join(self.release, site_py.SUMS), sums.encode())
         for name, data in self.page.items():
             self.write(os.path.join(self.page_dir, name), data)
