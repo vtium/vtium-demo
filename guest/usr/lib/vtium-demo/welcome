@@ -2,23 +2,25 @@
 # The vtium demo's welcome, which /etc/profile prints at each login on the
 # console. It clears the screen and shows a title in letters of double size,
 # a picture of the Earth with a greeting in twelve languages beside it, what
-# vtium is, and the commands to try.
+# vtium is, the screen's size, and the commands to try.
 #
-#   welcome [PICTURE [THINGS]]
+#   welcome [PICTURE [THINGS [ROOT]]]
 #
 # PICTURE is a PNG file (default /usr/share/vtium-demo/pictures/
-# whole-earth.png), and THINGS is the text of the commands to try (default
-# /usr/share/vtium-demo/things-to-try); the tests name their own.
+# whole-earth.png), THINGS is the text of the commands to try (default
+# /usr/share/vtium-demo/things-to-try), and ROOT is the folder that holds the
+# system's /sys and /dev (default /); the tests name their own.
 #
 # The picture goes to vtium in the kitty graphics protocol, as vtium-gallery
 # sends one: the PNG file as it is, in base64 chunks of 4096 bytes, with the
 # box of cells vtium fits it in. The welcome fits a console of 80 columns and
-# the demo's 48 rows, and leaves the terminal as it found it: every SGR
+# 48 rows, and leaves the terminal as it found it: every SGR
 # attribute is reset at the end, and the title's line sizes stay with its two
 # lines.
 
 picture=${1:-/usr/share/vtium-demo/pictures/whole-earth.png}
 things=${2:-/usr/share/vtium-demo/things-to-try}
+root=${3:-}
 # Strings are counted and cut in bytes, which is quicker and is all the
 # title and the picture's base64 text need.
 LC_ALL=C
@@ -67,6 +69,47 @@ send() {
 	printf '\e_G%sm=0;%s\e\134' "$head" "${data:i}"
 }
 
+# The screen, as the running system tells it: its size in pixels from the
+# kernel's framebuffer, its columns and rows and the size of its character
+# cell from vtium's answers to XTWINOPS 18 and 16 (CSI 18 t and CSI 16 t),
+# and the CPU as the drawing path when the system has no GPU render node, on
+# which vtium could draw. A value the welcome cannot read stays out of the
+# line. vtium answers at once; the wait of a second is for a terminal that
+# never does, and the welcome asks only when its input and output are both
+# that terminal.
+pixels='' grid='' cell='' cpu=', where vtium draws on the CPU'
+if read -r size 2>/dev/null <"$root/sys/class/graphics/fb0/virtual_size" &&
+	[[ $size =~ ^([0-9]+),([0-9]+)$ ]]; then
+	pixels="${BASH_REMATCH[1]}×${BASH_REMATCH[2]}"
+fi
+for node in "$root"/dev/dri/renderD*; do
+	[ -e "$node" ] && cpu=''
+done
+if [ -t 0 ] && [ -t 1 ]; then
+	printf '\e[16t\e[18t'
+	for _ in 1 2; do
+		IFS=';' read -rs -d t -t 1 kind a b || break
+		[[ $a =~ ^[0-9]+$ && $b =~ ^[0-9]+$ ]] || continue
+		case $kind in
+		$'\e[6') cell="$b×$a" ;;
+		$'\e[8') grid="$b columns and $a rows" ;;
+		esac
+	done
+fi
+screen=''
+if [ -n "$pixels" ]; then
+	screen="Its screen is $pixels pixels"
+	if [ -n "$grid" ]; then
+		screen+=": $grid${cell:+ of $cell cells}"
+	elif [ -n "$cell" ]; then
+		screen+=", in $cell cells"
+	fi
+elif [ -n "$grid" ]; then
+	screen="Its screen has $grid${cell:+ of $cell cells}"
+elif [ -n "$cell" ]; then
+	screen="Its screen has cells of $cell pixels"
+fi
+
 title='Welcome to vtium'
 rows=${#greetings[@]}
 
@@ -103,7 +146,9 @@ feature 'pictures, like the Earth above' 'vtium-gallery'
 feature 'text in many scripts, right to left too' 'the locale scripts'
 feature 'font sets and looks' 'vtium-config'
 printf '  • %s\n' $'24-bit \e[38;2;255;120;90mc\e[38;2;255;190;70mo\e[38;2;200;220;80ml\e[38;2;90;200;160mo\e[38;2;90;170;255mr\e[0m, emoji 🌍, \e[1mbold\e[0m, \e[3mitalic\e[0m, \e[4munderlined\e[0m, \e[4:3;58;2;255;90;90mcurly\e[0m and \e[5mblinking\e[0m text'
-printf '%s\n\n' 'This demo is a small Linux system in your browser, where vtium draws on the CPU.'
+printf '%s\n' "This demo is a small Linux system in your browser$cpu."
+[ -n "$screen" ] && printf '%s\n' "$screen."
+printf '\n'
 
 # The commands to try.
 if [ -r "$things" ]; then

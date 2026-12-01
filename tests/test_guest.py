@@ -16,7 +16,11 @@ vtium build.
                the picture goes out as the kitty graphics protocol's chunks,
                every line fits 80 columns and the screen's 48 rows, the
                title's two halves match, and every attribute is reset at the
-               end; check_image.py's welcome check fails on an image without
+               end; the line on the screen names each value the system gives
+               (its pixels, its columns and rows, its cells, the CPU) and
+               leaves out each it does not, on a pseudo-terminal that
+               answers vtium's way or not at all; check_image.py's welcome
+               check fails on an image without
                the welcome's picture, or whose things to try leave out a
                locale mode script
     review     vtium-review says which guides run in the image and what the
@@ -29,14 +33,18 @@ vtium build.
 
 import base64
 import os
+import pty
 import random
 import re
+import select
 import shutil
 import stat
 import subprocess
 import sys
 import struct
 import tempfile
+import time
+import tty
 import unicodedata
 import unittest
 import zlib
@@ -227,10 +235,79 @@ SCRIPT_FONTS = [
 ]
 
 
-def run_welcome(picture, things=THINGS):
-    """The bytes the welcome writes, given the picture and the things to try."""
-    return subprocess.run(["bash", WELCOME, picture, things], check=True, capture_output=True,
-                          timeout=30).stdout
+def system(folder, framebuffer="1024,912\n", render_node=False):
+    """A ROOT for the welcome in folder: the kernel's framebuffer with the
+    size framebuffer gives in sysfs (none when it is None), and a GPU render
+    node when render_node is true."""
+    if framebuffer is not None:
+        os.makedirs(os.path.join(folder, "sys/class/graphics/fb0"))
+        with open(os.path.join(folder, "sys/class/graphics/fb0/virtual_size"), "w") as f:
+            f.write(framebuffer)
+    if render_node:
+        os.makedirs(os.path.join(folder, "dev/dri"))
+        open(os.path.join(folder, "dev/dri/renderD128"), "w").close()
+    return folder
+
+
+def run_welcome(picture, things=THINGS, root="/nonexistent"):
+    """The bytes the welcome writes, given the picture, the things to try and
+    the system's ROOT, with no terminal to ask."""
+    done = subprocess.run(["bash", WELCOME, picture, things, root], stdin=subprocess.DEVNULL,
+                          check=True, capture_output=True, timeout=30)
+    assert done.stderr == b"", done.stderr
+    return done.stdout
+
+
+# vtium's answers to the welcome's two questions, as alpha.13 gives them on
+# the demo's screen at 14 points: the cell is 19 pixels tall and 8 wide
+# (CSI 16 t), and the text area 48 rows of 128 columns (CSI 18 t).
+CELL = (b"\x1b[16t", b"\x1b[6;19;8t")
+GRID = (b"\x1b[18t", b"\x1b[8;48;128t")
+
+
+def run_welcome_on_terminal(picture, root, answers=(CELL, GRID)):
+    """The bytes the welcome writes on a pseudo-terminal that answers each
+    question in answers, a pair of what the welcome writes and the reply,
+    once the welcome has written it; the terminal answers nothing else.
+    The terminal is raw, so the bytes are the welcome's own."""
+    master, slave = pty.openpty()
+    tty.setraw(slave)
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(["bash", WELCOME, picture, THINGS, root], stdin=slave, stdout=slave,
+                                stderr=err)
+        os.close(slave)
+        out, waiting = b"", list(answers)
+        try:
+            while select.select([master], [], [], 30)[0]:
+                try:
+                    chunk = os.read(master, 65536)
+                except OSError:  # EIO: the welcome has ended and closed the terminal
+                    break
+                if not chunk:
+                    break
+                out += chunk
+                for question, reply in list(waiting):
+                    if question in out:
+                        os.write(master, reply)
+                        waiting.remove((question, reply))
+            assert proc.wait(timeout=30) == 0
+        finally:
+            os.close(master)
+            if proc.poll() is None:
+                proc.kill()
+        err.seek(0)
+        assert err.read() == b""
+    return out
+
+
+def screen_lines(out):
+    """The text of the welcome's two lines after the explanation: the line
+    on the demo and the line on the screen, or the empty string where the
+    welcome leaves the second out."""
+    _, rows = screen(out)
+    texts = [r["text"] for r in rows]
+    at = next(i for i, text in enumerate(texts) if text.startswith("This demo"))
+    return texts[at], texts[at + 1]
 
 
 def screen(out):
@@ -293,7 +370,7 @@ class WelcomeTest(unittest.TestCase):
         self.picture = os.path.join(tmp.name, "picture.png")
         with open(self.picture, "wb") as f:
             f.write(png(300, 200))
-        self.out = run_welcome(self.picture)
+        self.out = run_welcome(self.picture, root=system(os.path.join(tmp.name, "root")))
         with open(WELCOME, encoding="utf-8") as f:
             self.greetings = re.findall(r"(?m)^\t'([^|']+)\|([^']+)'$",
                                         f.read().split("greetings=(", 1)[1].split(")", 1)[0])
@@ -371,6 +448,91 @@ class WelcomeTest(unittest.TestCase):
     def test_it_prints_the_things_to_try(self):
         with open(THINGS, "rb") as f:
             self.assertIn(f.read(), self.out)
+
+
+class WelcomeScreenTest(unittest.TestCase):
+    """The welcome's line on the screen, with each value the running system
+    gives and without each it does not."""
+
+    DEMO_CPU = "This demo is a small Linux system in your browser, where vtium draws on the CPU."
+    DEMO = "This demo is a small Linux system in your browser."
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.picture = os.path.join(tmp.name, "picture.png")
+        with open(self.picture, "wb") as f:
+            f.write(png(30, 20))
+
+    def root(self, name, **kw):
+        return system(os.path.join(self.tmp, name), **kw)
+
+    def test_every_value(self):
+        out = run_welcome_on_terminal(self.picture, self.root("r"))
+        self.assertEqual(screen_lines(out), (
+            self.DEMO_CPU, "Its screen is 1024×912 pixels: 128 columns and 48 rows of 8×19 cells."))
+
+    def test_without_the_framebuffer(self):
+        out = run_welcome_on_terminal(self.picture, self.root("r", framebuffer=None))
+        self.assertEqual(screen_lines(out), (
+            self.DEMO_CPU, "Its screen has 128 columns and 48 rows of 8×19 cells."))
+
+    def test_with_a_framebuffer_size_it_cannot_read(self):
+        out = run_welcome_on_terminal(self.picture, self.root("r", framebuffer="1024x912\n"))
+        self.assertEqual(screen_lines(out), (
+            self.DEMO_CPU, "Its screen has 128 columns and 48 rows of 8×19 cells."))
+
+    def test_without_the_grid(self):
+        out = run_welcome_on_terminal(self.picture, self.root("r"), answers=[CELL])
+        self.assertEqual(screen_lines(out), (self.DEMO_CPU, "Its screen is 1024×912 pixels, in 8×19 cells."))
+
+    def test_without_the_cell(self):
+        out = run_welcome_on_terminal(self.picture, self.root("r"), answers=[GRID])
+        self.assertEqual(screen_lines(out), (
+            self.DEMO_CPU, "Its screen is 1024×912 pixels: 128 columns and 48 rows."))
+
+    def test_with_the_cell_alone(self):
+        out = run_welcome_on_terminal(self.picture, self.root("r", framebuffer=None), answers=[CELL])
+        self.assertEqual(screen_lines(out), (self.DEMO_CPU, "Its screen has cells of 8×19 pixels."))
+
+    def test_with_an_answer_it_cannot_read(self):
+        out = run_welcome_on_terminal(self.picture, self.root("r"),
+                                      answers=[(b"\x1b[16t", b"\x1b[6;19;xt"), GRID])
+        self.assertEqual(screen_lines(out), (
+            self.DEMO_CPU, "Its screen is 1024×912 pixels: 128 columns and 48 rows."))
+
+    def test_on_a_terminal_that_never_answers(self):
+        start = time.monotonic()
+        out = run_welcome_on_terminal(self.picture, self.root("r"), answers=[])
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(screen_lines(out), (self.DEMO_CPU, "Its screen is 1024×912 pixels."))
+
+    def test_without_a_terminal_it_asks_nothing(self):
+        out = run_welcome(self.picture, root=self.root("r"))
+        self.assertNotIn(b"\x1b[16t", out)
+        self.assertNotIn(b"\x1b[18t", out)
+        self.assertEqual(screen_lines(out), (self.DEMO_CPU, "Its screen is 1024×912 pixels."))
+
+    def test_without_any_value_the_line_is_left_out(self):
+        out = run_welcome(self.picture, root=self.root("r", framebuffer=None))
+        self.assertEqual(screen_lines(out), (self.DEMO_CPU, ""))
+        self.assertNotIn(b"Its screen", out)
+
+    def test_with_a_render_node_it_names_no_drawing_path(self):
+        out = run_welcome_on_terminal(self.picture, self.root("r", render_node=True))
+        self.assertEqual(screen_lines(out), (
+            self.DEMO, "Its screen is 1024×912 pixels: 128 columns and 48 rows of 8×19 cells."))
+
+    def test_the_widest_values_fit_80_columns(self):
+        out = run_welcome_on_terminal(self.picture, self.root("r", framebuffer="3840,2160\n"), answers=[
+            (b"\x1b[16t", b"\x1b[6;32;16t"), (b"\x1b[18t", b"\x1b[8;135;480t")])
+        self.assertEqual(screen_lines(out)[1],
+                         "Its screen is 3840×2160 pixels: 480 columns and 135 rows of 16×32 cells.")
+        _, rows = screen(out.replace(b"\x1b[16t\x1b[18t", b""))
+        for r in rows:
+            self.assertLessEqual(r["reach"], 80, r["text"])
+        self.assertLessEqual(len(rows), 48)
 
 
 class WelcomeCheckTest(unittest.TestCase):
