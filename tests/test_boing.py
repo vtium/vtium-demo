@@ -23,6 +23,9 @@
     modes     the program's README and --help say that the picture is drawn
               one pixel per screen pixel by default and that --scale lets
               the terminal scale it, and the wrapper passes no --scale
+    shell     --help and the README describe --shell, the things to try
+              name it and how to leave it, the wrapper passes it on, and
+              the login shell exports its prompt to the shell it starts
 """
 
 import io
@@ -261,6 +264,9 @@ class WrapperTest(unittest.TestCase):
     def test_it_passes_half_the_window_when_the_visitor_names_nothing(self):
         self.assertEqual(self.run_wrapper(), ["--fill", "0.5"])
 
+    def test_it_passes_the_shell_variant_on(self):
+        self.assertEqual(self.run_wrapper("--shell", "6"), ["--fill", "0.5", "--shell", "6"])
+
     def test_the_visitors_arguments_come_after_as_given(self):
         self.assertEqual(self.run_wrapper("--fill", "0.9", "--bell", "two words", ""),
                          ["--fill", "0.5", "--fill", "0.9", "--bell", "two words", ""])
@@ -363,6 +369,45 @@ class ModesTest(unittest.TestCase):
         self.assertEqual(len(command), 1)
         self.assertNotIn("--scale", command[0])
         self.assertNotIn("--width", command[0])
+
+
+
+THINGS = os.path.join(REPO, "guest", "usr", "share", "vtium-demo", "things-to-try")
+PROFILE = os.path.join(REPO, "guest", "etc", "profile")
+
+
+class ShellTest(unittest.TestCase):
+    """The --shell variant: the ball in the upper right, why it works beside
+    it, and the visitor's shell in the rows below until they type exit."""
+
+    def flat(self, path):
+        with open(path, encoding="utf-8") as f:
+            return " ".join(f.read().split())
+
+    def test_help_describes_the_option_and_how_to_leave(self):
+        source = self.flat(os.path.join(boing.PROGRAM, "src", "main.rs"))
+        start = source.index('const USAGE: &str = "')
+        usage = source[start:source.index('";', start)]
+        self.assertIn("--shell [ROWS] draw the ball in the upper right, say beside it why this works, "
+                      "and run $SHELL (or /bin/sh) in the ROWS rows below", usage)
+        self.assertIn("with --shell, typing exit in the shell quits", usage)
+
+    def test_readme_says_how_it_works_and_what_does_not(self):
+        readme = self.flat(os.path.join(boing.PROGRAM, "README.md"))
+        for words in ("`--shell [ROWS]`", "scroll region (DECSTBM)", "origin mode (DECOM)",
+                      "saves the cursor (DECSC)", "restores the cursor (DECRC)", "typing `exit` there ends Boing",
+                      "What works:", "What does not:"):
+            self.assertIn(words, readme)
+
+    def test_things_to_try_name_it_and_how_to_leave(self):
+        things = self.flat(THINGS)
+        self.assertIn("vtium-demo-boing [--shell] Tribute to the Amiga Boing Ball demo by Dale Luck "
+                      "and R. J. Mical (1984). q stops it. --shell: why it works, and a shell below; "
+                      "type exit to leave.", things)
+
+    def test_the_login_shell_exports_its_prompt(self):
+        with open(PROFILE, encoding="utf-8") as f:
+            self.assertIn("export PS1='\\u@\\h:\\w\\$ '\n", f.read())
 
 
 if __name__ == "__main__":

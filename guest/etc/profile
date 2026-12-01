@@ -6,7 +6,9 @@ LANG=C.UTF-8
 # shellcheck disable=SC1091 # written at boot
 [ -r /etc/locale.conf ] && . /etc/locale.conf
 export LANG
-PS1='\u@\h:\w\$ '
+# Exported, so that a shell started from this one, such as the one
+# vtium-demo-boing --shell runs, shows the same prompt.
+export PS1='\u@\h:\w\$ '
 # busybox's clear erases from the top left corner to the end of the screen,
 # and vtium removes pictures only when the whole screen is erased, so the
 # welcome's picture would stay. This clear erases the whole screen.
