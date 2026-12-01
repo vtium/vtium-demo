@@ -1,0 +1,8 @@
+# busybox init's table for the vtium demo image. init runs rcS once, then
+# starts one vtium and starts it again whenever it exits. vtium is given no
+# VT, because the kernel the browser runs has none, so it runs on a fake VT
+# of its own and starts the login prompt itself.
+::sysinit:/etc/init.d/rcS
+::respawn:/usr/bin/vtium
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/umount -a -r

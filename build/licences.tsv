@@ -1,0 +1,60 @@
+# The licences of the files the image takes from vtium's install tree and
+# vtium's source, and of the builder's own files. The builder writes the
+# image's licence list, /usr/share/vtium-demo/licences.tsv, from this file
+# and from pins.tsv, which gives the licence and source of each pinned input.
+#
+# A component row names a part of the image, its licence as an SPDX
+# expression or in words, and where its source is. {vtium} stands for the
+# vtium commit the image is built from, and {demo} for this repository's.
+#   component  name  licence  source
+#
+# A path row gives a file of vtium's install tree, or a picture, to a
+# component. The first row whose pattern matches the file's path in the
+# image wins, and * matches any run of characters, / included. A file no
+# row matches stops the build. A licence text under usr/share/licenses/ or
+# a font under usr/share/vtium/fonts/ matches only a row whose pattern
+# starts with that folder, so a new one stops the build until a row gives
+# it to its own component.
+#   path  pattern  component
+component	vtium	MIT	https://github.com/vtium/vtium/tree/{vtium}
+component	terminus-font	OFL-1.1	https://downloads.sourceforge.net/project/terminus-font/terminus-font-4.49/terminus-font-4.49.1.tar.gz
+component	unifont	OFL-1.1	https://unifoundry.com/pub/unifont/unifont-17.0.03/
+component	cullet-mono	OFL-1.1 AND MIT AND Apache-2.0 AND CC-BY-4.0	https://github.com/vtium/vtium/tree/{vtium}/tools/cullet-mono
+component	catppuccin	MIT	https://github.com/catppuccin/ghostty
+component	dracula	MIT	https://github.com/dracula/ghostty
+component	gruvbox	MIT	https://github.com/gruvbox-community/gruvbox
+component	tokyo-night	Apache-2.0	https://github.com/folke/tokyonight.nvim
+component	earthrise	public domain, a work of NASA	https://commons.wikimedia.org/wiki/File:NASA-Apollo8-Dec24-Earthrise.jpg
+component	whole-earth	public domain, a work of NASA	https://commons.wikimedia.org/wiki/File:The_Earth_seen_from_Apollo_17.jpg
+component	tiny-skia	BSD-3-Clause	https://github.com/linebender/tiny-skia
+component	xorg-rgb	MIT-open-group AND MIT	https://gitlab.freedesktop.org/xorg/app/rgb/-/tree/rgb-1.1.1
+component	vtium-demo	MIT	https://github.com/vtium/vtium-demo/tree/{demo}
+path	usr/share/vtium/fonts/ter-u*.bdf.gz	terminus-font
+path	usr/share/vtium/fonts/unifont_all-*.hex	unifont
+path	usr/share/licenses/vtium/OFL-1.1.txt	unifont
+path	usr/share/vtium/fonts/CulletMono-*.ttf	cullet-mono
+path	usr/share/licenses/vtium/cullet-mono/*	cullet-mono
+path	usr/share/vtium/palettes/catppuccin-*	catppuccin
+path	usr/share/licenses/vtium/palettes/catppuccin-*	catppuccin
+path	usr/share/vtium/palettes/dracula*	dracula
+path	usr/share/licenses/vtium/palettes/dracula-*	dracula
+path	usr/share/vtium/palettes/gruvbox-*	gruvbox
+path	usr/share/licenses/vtium/palettes/gruvbox-*	gruvbox
+path	usr/share/vtium/palettes/tokyo-night*	tokyo-night
+path	usr/share/licenses/vtium/palettes/tokyo-night-*	tokyo-night
+path	usr/share/vtium-demo/pictures/earthrise.png	earthrise
+path	usr/share/vtium-demo/pictures/whole-earth.png	whole-earth
+path	usr/share/licenses/vtium/tiny-skia-LICENSE	tiny-skia
+path	usr/share/licenses/vtium/rgb-license.txt	xorg-rgb
+path	usr/share/licenses/vtium/LICENSE	vtium
+path	usr/share/licenses/vtium/COPYING	vtium
+path	usr/bin/*	vtium
+path	etc/vtium/*	vtium
+path	usr/lib/systemd/system/vtium*.service	vtium
+path	usr/lib/sysusers.d/vtium-*.conf	vtium
+path	usr/share/doc/vtium/*	vtium
+path	usr/share/man/*	vtium
+path	usr/share/terminfo/*	vtium
+path	usr/share/vtium/looks/*	vtium
+path	usr/share/vtium/palettes/*	vtium
+path	usr/share/vtium/pointers.svg	vtium

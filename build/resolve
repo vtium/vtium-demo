@@ -1,0 +1,73 @@
+#!/bin/sh
+# Resolves the deb rows of pins.tsv again from the pinned Debian snapshot.
+# It verifies the suite's InRelease against the pinned key, the arm64
+# Packages.xz against InRelease, and reads each package's version, pool
+# path, SHA-256 and source package from Packages. It then writes pins.tsv
+# again with those values, and leaves every other row as it was. A change of
+# snapshot or package goes in a commit of its own.
+#
+#   resolve              resolve pins.tsv's deb rows
+#
+# The key is fetched into a keyring under DEMO_DOWNLOADS (default
+# out/downloads), never the user's own. vtium's tools/arm/sysroot pin
+# resolves vtium's own pins the same way.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+pins=$here/pins.tsv
+downloads=${DEMO_DOWNLOADS:-$here/../out/downloads}
+
+die() { echo "resolve: $*" >&2; exit 1; }
+field() { awk -F'\t' -v k="$1" '$1 == k { print $2; exit }' "$pins"; }
+
+snapshot=$(field snapshot)
+archive=$(field archive)
+suite=$(field suite)
+key=$(field key)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$downloads"
+export GNUPGHOME="$downloads/gnupg"
+[ -d "$GNUPGHOME" ] || mkdir -m 700 "$GNUPGHOME"
+gpg --batch --list-keys "$key" >/dev/null 2>&1 ||
+    gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys "$key"
+curl -fsSL --retry 3 -o "$work/InRelease" "$snapshot/dists/$suite/InRelease"
+# gpg fails on InRelease's other signatures, whose keys the keyring lacks;
+# the status line for the pinned key is the verdict.
+gpg --batch --status-file "$work/status" --output "$work/Release" \
+    --decrypt "$work/InRelease" 2>/dev/null || true
+grep -q "^\[GNUPG:\] VALIDSIG .* $key\$" "$work/status" ||
+    die "InRelease is not signed by $key"
+grep -qx "Codename: $suite" "$work/Release" || die "InRelease is not $suite's"
+index=main/binary-arm64/Packages.xz
+sha=$(awk -v f="$index" '/^SHA256:/ { s = 1; next } /^[^ ]/ { s = 0 } s && $3 == f { print $1 }' "$work/Release")
+[ -n "$sha" ] || die "Release lists no $index"
+curl -fsSL --retry 3 -o "$work/Packages.xz" "$snapshot/dists/$suite/$index"
+echo "$sha  $work/Packages.xz" | sha256sum -c --quiet - || die "$index: SHA-256 differs from Release"
+xz -dc "$work/Packages.xz" > "$work/Packages"
+
+# Each deb row in turn, with the columns kind, name, version, url, sha256,
+# licence and source; the licence column is kept as it is.
+while IFS= read -r line; do
+    case $line in
+    deb"	"*)
+        name=$(printf '%s\n' "$line" | cut -f2)
+        licence=$(printf '%s\n' "$line" | cut -f6)
+        awk -v p="$name" -v a="$archive" -v snap="$snapshot" -v lic="$licence" '
+            /^Package: / { hit = ($2 == p) }
+            hit && /^Version: / { v = $2 }
+            hit && /^Source: / { src = $2; sv = $3; gsub(/[()]/, "", sv) }
+            hit && /^Filename: / { f = $2 }
+            hit && /^SHA256: / { s = $2 }
+            /^$/ && hit {
+                if (src == "") src = p
+                if (sv == "") sv = v
+                print "deb\t" p "\t" v "\t" a "/" f "\t" s "\t" lic "\thttps://snapshot.debian.org/package/" src "/" sv "/"
+                found = 1; exit
+            }
+            END { if (!found) exit 1 }' "$work/Packages" || die "$suite arm64 has no $name"
+        ;;
+    *) printf '%s\n' "$line" ;;
+    esac
+done < "$pins" > "$work/pins.tsv"
+mv "$work/pins.tsv" "$pins"
+echo "resolve: pins.tsv's deb rows resolved from $snapshot"

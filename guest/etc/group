@@ -1,0 +1,7 @@
+root:x:0:
+tty:x:5:
+video:x:44:demo
+input:x:101:demo
+vtium-image:x:999:
+demo:x:1000:
+nogroup:x:65534:
