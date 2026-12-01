@@ -1,0 +1,113 @@
+#!/usr/bin/bash
+# The vtium demo's welcome, which /etc/profile prints at each login on the
+# console. It clears the screen and shows a title in letters of double size,
+# a picture of the Earth with a greeting in twelve languages beside it, what
+# vtium is, and the commands to try.
+#
+#   welcome [PICTURE [THINGS]]
+#
+# PICTURE is a PNG file (default /usr/share/vtium-demo/pictures/
+# whole-earth.png), and THINGS is the text of the commands to try (default
+# /usr/share/vtium-demo/things-to-try); the tests name their own.
+#
+# The picture goes to vtium in the kitty graphics protocol, as vtium-gallery
+# sends one: the PNG file as it is, in base64 chunks of 4096 bytes, with the
+# box of cells vtium fits it in. The welcome fits a console of 80 columns and
+# the demo's 48 rows, and leaves the terminal as it found it: every SGR
+# attribute is reset at the end, and the title's line sizes stay with its two
+# lines.
+
+picture=${1:-/usr/share/vtium-demo/pictures/whole-earth.png}
+things=${2:-/usr/share/vtium-demo/things-to-try}
+# Strings are counted and cut in bytes, which is quicker and is all the
+# title and the picture's base64 text need.
+LC_ALL=C
+
+# Each greeting and its language's name in English. Each script here has a
+# font in the demo's first font set, cullet-scripts: Cullet Mono draws the
+# Latin, Greek, Cyrillic and Hebrew lines, Noto Sans Arabic, Noto Sans
+# Devanagari and Noto Sans CJK JP the others. make test checks this list.
+greetings=(
+	'Bienvenido|Spanish'
+	'Bienvenue|French'
+	'Willkommen|German'
+	'Bem-vindo|Portuguese'
+	'Добро пожаловать|Russian'
+	'Καλώς ήρθατε|Greek'
+	'أهلاً وسهلاً|Arabic'
+	'ברוכים הבאים|Hebrew'
+	'स्वागत है|Hindi'
+	'欢迎|Chinese'
+	'ようこそ|Japanese'
+	'환영합니다|Korean'
+)
+
+# The colours run from sky blue to leaf green, across the title's letters
+# and down the greetings: colour I of N, as an SGR foreground, into sgr.
+# Nothing here forks but base64, since each fork costs time at login.
+colour() {
+	local i=$1 n=$(($2 > 1 ? $2 - 1 : 1))
+	printf -v sgr '\e[38;2;%d;%d;%dm' $((90 + (170 - 90) * i / n)) \
+		$((180 + (225 - 180) * i / n)) $((255 + (110 - 255) * i / n))
+}
+
+# The kitty command $1 with the file $2 as its payload, in base64 chunks of
+# 4096 bytes; every chunk but the last says more follow (m=1). It sends
+# nothing when the file cannot be read. The base64 text is read whole: bash
+# reads a pipe one byte at a time, which costs a second for this picture.
+send() {
+	local head="$1," data i n
+	data=$(base64 -w 0 "$2" 2>/dev/null) || return
+	n=${#data}
+	for ((i = 0; i + 4096 < n; i += 4096)); do
+		printf '\e_G%sm=1;%s\e\134' "$head" "${data:i:4096}"
+		head=''
+	done
+	printf '\e_G%sm=0;%s\e\134' "$head" "${data:i}"
+}
+
+title='Welcome to vtium'
+rows=${#greetings[@]}
+
+# The title, as the top and bottom halves of a double-height line, on a
+# clear screen.
+printf '\e[H\e[2J'
+line=''
+for ((i = 0; i < ${#title}; i++)); do
+	colour "$i" "${#title}"
+	line+=$sgr${title:i:1}
+done
+printf '\e#3 \e[1m%s\e[0m\n\e#4 \e[1m%s\e[0m\n\n' "$line" "$line"
+
+# Room for the picture first, so that the screen scrolls before the picture
+# is placed rather than after. The picture is the Earth cut from its black
+# frame, fitted in 26 columns by 12 rows at column 3, and the cursor stays
+# where it was (C=1).
+for ((i = 0; i < rows; i++)); do printf '\n'; done
+printf '\e[%dA\e[3G' "$rows"
+send "a=T,f=100,t=d,q=2,C=1,x=54,y=6,w=147,h=147,c=26,r=$rows" "$picture"
+for ((i = 0; i < rows; i++)); do
+	colour "$i" "$rows"
+	printf '\e[32G%s\e[1m%s\e[0m\e[52G\e[2;3m%s\e[0m\n' "$sgr" \
+		"${greetings[i]%|*}" "${greetings[i]#*|}"
+done
+
+# What vtium is, and what it draws, each line with the command below that
+# shows it. The last line draws each text effect it names.
+printf '\n%s\n%s\n' \
+	$'This is \e[1mvtium\e[0m, a terminal for the Linux console: the text screen that Linux' \
+	'shows before any desktop starts, where you log in. vtium lets that screen show'
+feature() { printf '  • %s\e[50G\e[2m→ %s\e[0m\n' "$1" "$2"; }
+feature 'pictures, like the Earth above' 'vtium-gallery'
+feature 'text in many scripts, right to left too' 'the locale scripts'
+feature 'font sets and looks' 'vtium-config'
+printf '  • %s\n' $'24-bit \e[38;2;255;120;90mc\e[38;2;255;190;70mo\e[38;2;200;220;80ml\e[38;2;90;200;160mo\e[38;2;90;170;255mr\e[0m, emoji 🌍, \e[1mbold\e[0m, \e[3mitalic\e[0m, \e[4munderlined\e[0m, \e[4:3;58;2;255;90;90mcurly\e[0m and \e[5mblinking\e[0m text'
+printf '%s\n\n' 'This demo is a small Linux system in your browser, where vtium draws on the CPU.'
+
+# The commands to try.
+if [ -r "$things" ]; then
+	while IFS= read -r line || [ -n "$line" ]; do
+		printf '%s\n' "$line"
+	done <"$things"
+fi
+printf '\e[0m'

@@ -7,3 +7,13 @@ LANG=C.UTF-8
 [ -r /etc/locale.conf ] && . /etc/locale.conf
 export LANG
 PS1='\u@\h:\w\$ '
+# busybox's clear erases from the top left corner to the end of the screen,
+# and vtium removes pictures only when the whole screen is erased, so the
+# welcome's picture would stay. This clear erases the whole screen.
+alias clear='printf "\033[H\033[2J"'
+# The welcome: a picture, a greeting in twelve languages, what vtium is and
+# what to try. It runs at each login on the console, and not when the login
+# shell's output goes elsewhere.
+if [ -t 1 ] && [ -x /usr/lib/vtium-demo/welcome ]; then
+	/usr/lib/vtium-demo/welcome
+fi

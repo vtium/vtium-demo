@@ -11,8 +11,14 @@ vtium build.
                that set-lang writes
     lang       check_image.py's lang check passes on locale mode scripts
                that agree with set-lang, and fails on one that does not
-    motd       the login message names each locale mode script, and
-               check_image.py's motd check fails when it leaves one out
+    welcome    the welcome at login: each greeting's script has a font in
+               the demo's first font set, each greeting names its language,
+               the picture goes out as the kitty graphics protocol's chunks,
+               every line fits 80 columns and the screen's 48 rows, the
+               title's two halves match, and every attribute is reset at the
+               end; check_image.py's welcome check fails on an image without
+               the welcome's picture, or whose things to try leave out a
+               locale mode script
     review     vtium-review says which guides run in the image and what the
                others need, refuses to run one that cannot, and walks the
                pages that name vtium's acceptance font sets in the demo's;
@@ -21,14 +27,19 @@ vtium build.
                one that differs, is missing or is not vtium's
 """
 
+import base64
 import os
+import random
 import re
 import shutil
 import stat
 import subprocess
 import sys
+import struct
 import tempfile
+import unicodedata
 import unittest
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -41,7 +52,8 @@ import newc  # noqa: E402
 
 SET_LANG = os.path.join(GUEST, "usr/lib/vtium-demo/set-lang")
 VTIUM_CONF = os.path.join(GUEST, "etc/vtium/vtium.conf")
-MOTD = os.path.join(GUEST, "etc/motd")
+WELCOME = os.path.join(GUEST, "usr/lib/vtium-demo/welcome")
+THINGS = os.path.join(GUEST, "usr/share/vtium-demo/things-to-try")
 REVIEW = os.path.join(GUEST, "usr/bin/vtium-review")
 
 # What vtium's locale mode scripts in tools/vt/locale name: the language,
@@ -71,13 +83,15 @@ def locale_script(lang, locale, layout):
 
 
 def image(scripts=None, **files):
-    """The entries of an image with the guest's set-lang, vtium.conf and
-    motd, the locale mode scripts scripts (lang -> bytes), and files
-    (path -> bytes) in place of or beside those."""
+    """The entries of an image with the guest's set-lang, vtium.conf,
+    welcome and things to try, the welcome's picture, the locale mode
+    scripts scripts (lang -> bytes), and files (path -> bytes) in place of
+    or beside those."""
     if scripts is None:
         scripts = {lang: locale_script(lang, *v) for lang, v in LOCALES.items()}
     data = {check_image.SET_LANG: read(SET_LANG), check_image.VTIUM_CONF: read(VTIUM_CONF),
-            check_image.MOTD: read(MOTD)}
+            check_image.WELCOME: read(WELCOME), check_image.THINGS: read(THINGS),
+            check_image.welcome_picture(read(WELCOME).decode()): png(4, 2)}
     data.update({f"{check_image.LOCALE_SCRIPTS}/{lang}.sh": text for lang, text in scripts.items()})
     data.update({path.replace("__", "/"): text for path, text in files.items()})
     return [newc.Entry(path, "file", 0o644, data=text) for path, text in data.items()]
@@ -176,19 +190,207 @@ class LangCheckTest(unittest.TestCase):
         self.assertEqual(len(failures), 1)
 
 
-class MotdTest(unittest.TestCase):
-    def test_names_each_script(self):
-        self.assertEqual(check_image.check_motd(image(), None), [])
+def png(width, height):
+    """A PNG picture of width by height grey pixels of a fixed noise, which
+    compresses badly, so that the picture is larger than one kitty chunk."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    noise = random.Random(1)
+    rows = b"".join(b"\0" + noise.randbytes(width) for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+# The fonts of the demo's first font set that draw the welcome's text: for
+# each range of characters, its script and the frit line that adds the font.
+# Cullet Mono, vtium's outline version of Terminus, has Terminus's Latin,
+# Greek, Cyrillic and Hebrew letters and the bullet and arrow; fontTools
+# finds each of the welcome's characters in CulletMono-Regular.ttf at
+# alpha.13. A character outside these ranges fails the test until its font is
+# checked and added here.
+CULLET = "source=outline:/usr/share/vtium/fonts/CulletMono-Regular.ttf"
+SCRIPT_FONTS = [
+    (0x0020, 0x007E, "Latin", CULLET),
+    (0x00A0, 0x024F, "Latin", CULLET),
+    (0x0370, 0x03FF, "Greek", CULLET),
+    (0x0400, 0x04FF, "Cyrillic", CULLET),
+    (0x0590, 0x05FF, "Hebrew", CULLET),
+    (0x2022, 0x2022, "the bullet", CULLET),
+    (0x2192, 0x2192, "the arrow", CULLET),
+    (0x0600, 0x06FF, "Arabic", "layer=arabic"),
+    (0x0900, 0x097F, "Devanagari", "source=font:Noto Sans Devanagari"),
+    (0x3040, 0x30FF, "Japanese kana", "layer=cjk-jp"),
+    (0x4E00, 0x9FFF, "Chinese characters", "layer=cjk-jp"),
+    (0xAC00, 0xD7AF, "Korean hangul", "layer=cjk-jp"),
+    (0x1F300, 0x1FAFF, "emoji", "layer=noto-emoji"),
+]
+
+
+def run_welcome(picture, things=THINGS):
+    """The bytes the welcome writes, given the picture and the things to try."""
+    return subprocess.run(["bash", WELCOME, picture, things], check=True, capture_output=True,
+                          timeout=30).stdout
+
+
+def screen(out):
+    """The welcome's output as a console draws it: the kitty commands it
+    sends, and for each row the line size (2 after ESC # 3, 4 or 6), the
+    text with the escape sequences taken out, the columns it reaches, and
+    the characters written over others on that row.
+    A character that East Asian width calls wide takes two columns, and a
+    combining mark none."""
+    text = out.decode("utf-8")
+    rows, apcs, row, col = {}, [], 0, 0
+    line = lambda: rows.setdefault(row, {"size": 1, "text": "", "reach": 0, "cells": set(),  # noqa: E731
+                                         "overwritten": ""})
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if text.startswith("\x1b_", i):
+            end = text.index("\x1b\\", i)
+            apcs.append(text[i + 2:end])
+            i = end + 2
+            continue
+        if text.startswith("\x1b[", i):
+            m = re.compile(r"\x1b\[([0-9:;?]*)([@-~])").match(text, i)
+            arg = int(m.group(1)) if m.group(1).isdigit() else 1
+            if m.group(2) == "G":
+                col = arg - 1
+            elif m.group(2) == "A":
+                row -= arg
+            i = m.end()
+            continue
+        if text.startswith("\x1b#", i):
+            line()["size"] = 2 if text[i + 2] in "346" else 1
+            i += 3
+            continue
+        self_check = c != "\x1b"
+        assert self_check, f"an escape sequence the test does not read at {text[i:i + 10]!r}"
+        if c == "\n":
+            line()
+            row, col = row + 1, 0
+        else:
+            width = 0 if unicodedata.combining(c) or unicodedata.category(c) == "Mn" else \
+                2 if unicodedata.east_asian_width(c) in "WF" else 1
+            entry = line()
+            cells = set(range(col, col + width))
+            if cells & entry["cells"]:
+                entry["overwritten"] += c
+            entry["cells"] |= cells
+            col += width
+            entry["text"] += c
+            entry["reach"] = max(entry["reach"], col * entry["size"])
+        i += 1
+    return apcs, [rows.get(r, {"size": 1, "text": "", "reach": 0, "overwritten": ""})
+                  for r in range(row + 1)]
+
+
+class WelcomeTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.picture = os.path.join(tmp.name, "picture.png")
+        with open(self.picture, "wb") as f:
+            f.write(png(300, 200))
+        self.out = run_welcome(self.picture)
+        with open(WELCOME, encoding="utf-8") as f:
+            self.greetings = re.findall(r"(?m)^\t'([^|']+)\|([^']+)'$",
+                                        f.read().split("greetings=(", 1)[1].split(")", 1)[0])
+
+    def test_each_character_has_a_font_in_the_first_font_set(self):
+        with open(VTIUM_CONF, encoding="utf-8") as f:
+            conf = f.read()
+        look = re.search(r"(?m)^\[head demo\]\nlook = (\S+)$", conf).group(1)
+        frit = re.search(rf"(?m)^\[look {re.escape(look)}\]\nfont-name = (\S+)$", conf).group(1)
+        with open(os.path.join(GUEST, "etc/vtium/fonts", f"{frit}.vtfrit"), encoding="utf-8") as f:
+            lines = set(f.read().splitlines())
+        _, rows = screen(self.out)
+        with open(THINGS, encoding="utf-8") as f:
+            things = f.read()
+        for c in sorted(set("".join(r["text"] for r in rows)) - set(things) - {" "}):
+            if unicodedata.combining(c) or unicodedata.category(c) == "Mn":
+                continue
+            found = [(script, need) for lo, hi, script, need in SCRIPT_FONTS if lo <= ord(c) <= hi]
+            self.assertTrue(found, f"{c!r} U+{ord(c):04X} is in no script the test knows a font for")
+            script, need = found[0]
+            self.assertIn(need, lines, f"{c!r} ({script}) needs {need} in {frit}.vtfrit")
+
+    def test_each_greeting_names_its_language(self):
+        self.assertGreaterEqual(len(self.greetings), 10)
+        languages = [lang for _, lang in self.greetings]
+        self.assertEqual(len(set(languages)), len(languages))
+        for greeting, lang in self.greetings:
+            self.assertRegex(lang, r"^[A-Z][a-z]+$")
+            self.assertIn(greeting.encode(), self.out)
+            self.assertIn(lang.encode(), self.out)
+        right_to_left = [g for g, _ in self.greetings
+                         if any(unicodedata.bidirectional(c) in ("R", "AL") for c in g)]
+        self.assertTrue(right_to_left, "no greeting is written right to left")
+
+    def test_each_line_fits_80_columns_and_the_screen_48_rows_and_writes_over_nothing(self):
+        _, rows = screen(self.out)
+        for r in rows:
+            self.assertLessEqual(r["reach"], 80, r["text"])
+            self.assertEqual(r["overwritten"], "", r["text"])
+        # The prompt takes the row after the last.
+        self.assertLessEqual(len(rows), 48)
+
+    def test_the_title_is_two_halves_of_one_double_height_line(self):
+        text = self.out.decode()
+        top = re.findall(r"\x1b#3(.*)\n", text)
+        bottom = re.findall(r"\x1b#4(.*)\n", text)
+        self.assertEqual(len(top), 1)
+        self.assertEqual(top, bottom)
+        self.assertNotIn("\x1b#6", text)
+
+    def test_every_attribute_is_reset_at_the_end(self):
+        self.assertTrue(self.out.endswith(b"\x1b[0m"))
+        self.assertNotIn(b"\x1b[?2026h", self.out)
+
+    def test_the_picture_goes_out_in_kitty_chunks(self):
+        apcs, _ = screen(self.out)
+        self.assertGreater(len(apcs), 1)
+        keys = [dict(kv.split("=") for kv in a[1:].split(";")[0].split(",")) for a in apcs]
+        self.assertEqual({k: keys[0][k] for k in "atfqC"},
+                         {"a": "T", "t": "d", "f": "100", "q": "2", "C": "1"})
+        self.assertEqual([k["m"] for k in keys], ["1"] * (len(keys) - 1) + ["0"])
+        self.assertEqual([set(k) for k in keys[1:]], [{"m"}] * (len(keys) - 1))
+        payloads = [a.split(";", 1)[1] for a in apcs]
+        self.assertTrue(all(len(p) <= 4096 for p in payloads))
+        with open(self.picture, "rb") as f:
+            self.assertEqual(base64.b64decode("".join(payloads)), f.read())
+
+    def test_without_its_picture_it_still_greets(self):
+        out = run_welcome(os.path.join(os.path.dirname(self.picture), "none.png"))
+        apcs, rows = screen(out)
+        self.assertEqual(apcs, [])
+        for greeting, _ in self.greetings:
+            self.assertIn(greeting.encode(), out)
+
+    def test_it_prints_the_things_to_try(self):
+        with open(THINGS, "rb") as f:
+            self.assertIn(f.read(), self.out)
+
+
+class WelcomeCheckTest(unittest.TestCase):
+    def test_passes_on_the_guest(self):
+        self.assertEqual(check_image.check_welcome(image(), None), [])
 
     def test_fails_on_a_script_it_leaves_out(self):
         scripts = {lang: locale_script(lang, *v) for lang, v in LOCALES.items()}
         scripts["fr"] = locale_script("fr", "fr_FR.UTF-8", "fr")
-        failures = check_image.check_motd(image(scripts), None)
+        failures = check_image.check_welcome(image(scripts), None)
         self.assertEqual(len(failures), 1)
         self.assertIn("fr.sh", failures[0])
 
-    def test_lines_fit_an_80_column_console(self):
-        with open(MOTD, encoding="utf-8") as f:
+    def test_fails_without_the_picture(self):
+        entries = [e for e in image() if e.path != check_image.welcome_picture(read(WELCOME).decode())]
+        failures = check_image.check_welcome(entries, None)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("picture", failures[0])
+
+    def test_things_to_try_fit_an_80_column_console(self):
+        with open(THINGS, encoding="utf-8") as f:
             for line in f:
                 self.assertLessEqual(len(line.rstrip("\n")), 80, line)
 

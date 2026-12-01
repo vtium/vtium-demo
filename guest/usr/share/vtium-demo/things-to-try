@@ -1,0 +1,22 @@
+Things to try:
+
+  vtium-gallery /usr/share/vtium-demo/pictures
+      Shows two NASA photographs as images in the terminal.
+
+  vtium-config tui
+      Opens vtium's setup tool. Alt+L opens the Looks tab, and u uses the
+      chosen look: the console shows its font for 10 seconds. q quits.
+
+  vtium-config use-frit noto-scripts
+      Switches the console to a font set until you log out. The demo's font
+      sets are cullet-scripts, noto-scripts, terminus and terminus-large.
+
+  . /usr/share/vtium-demo/locale/ja.sh
+      Switches this console's font and LANG to Japanese. ar.sh, de.sh, he.sh
+      and hi.sh switch to Arabic, German, Hebrew and Hindi. The keyboard
+      layout follows your browser's language.
+
+  vtium-review
+      Starts the review vtium's maintainer runs before each release: answer
+      each page with y if it looks right or n if not, and q stops.
+      vtium-review guides lists the step-by-step checks that run here.

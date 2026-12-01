@@ -21,7 +21,9 @@ The checks, all of them unless CHECK names some:
     lang      for each locale mode script in the image, the image's start
               script, given the script's language as vtium.demo.lang=, writes
               the keyboard layout and the LANG the script names
-    motd      the login message names each locale mode script in the image
+    welcome   the image has the login's welcome and the picture it shows,
+              and its list of things to try names each locale mode script
+              in the image
     config    vtium check-config exits 0 on the image's vtium.conf, run as
               root of a user namespace in a copy of the image's root, so that
               it finds the image's font sets and fonts and no others; it needs
@@ -52,7 +54,8 @@ LICENCE_LIST = "usr/share/vtium-demo/licences.tsv"
 LOCALE_SCRIPTS = "usr/share/vtium-demo/locale"
 SET_LANG = "usr/lib/vtium-demo/set-lang"
 VTIUM_CONF = "etc/vtium/vtium.conf"
-MOTD = "etc/motd"
+WELCOME = "usr/lib/vtium-demo/welcome"
+THINGS = "usr/share/vtium-demo/things-to-try"
 
 
 def check_licences(entries, _src):
@@ -259,13 +262,26 @@ def check_lang(entries, _src):
     return failures
 
 
-def check_motd(entries, _src):
-    motd = next((e for e in entries if e.path == MOTD and e.kind == "file"), None)
-    if motd is None:
-        return [f"the image has no /{MOTD}"]
-    text = motd.data.decode("utf-8", "replace")
-    return [f"/{MOTD} does not name the locale mode script {lang}.sh"
-            for lang, _, _ in locale_scripts(entries) if not re.search(rf"\b{re.escape(lang)}\.sh\b", text)]
+def welcome_picture(script):
+    """The picture the welcome script shows when it is given none."""
+    found = re.search(r"(?m)^picture=\$\{1:-/([^}]+)\}$", script)
+    return found and found.group(1)
+
+
+def check_welcome(entries, _src):
+    files = {e.path: e for e in entries if e.kind == "file"}
+    failures = [f"the image has no /{path}" for path in (WELCOME, THINGS) if path not in files]
+    if failures:
+        return failures
+    picture = welcome_picture(files[WELCOME].data.decode("utf-8", "replace"))
+    if not picture:
+        failures.append(f"/{WELCOME} names no picture as picture=${{1:-PATH}}")
+    elif picture not in files:
+        failures.append(f"the image has no /{picture}, the picture /{WELCOME} shows")
+    text = files[THINGS].data.decode("utf-8", "replace")
+    return failures + [f"/{THINGS} does not name the locale mode script {lang}.sh"
+                       for lang, _, _ in locale_scripts(entries)
+                       if not re.search(rf"\b{re.escape(lang)}\.sh\b", text)]
 
 
 def unpack(entries, root):
@@ -313,7 +329,7 @@ def check_config(entries, _src, vtium_bin=None):
 
 CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_machine,
           "texts": check_texts, "modes": check_modes, "review": check_review, "lang": check_lang,
-          "motd": check_motd, "config": check_config}
+          "welcome": check_welcome, "config": check_config}
 
 
 def main():
