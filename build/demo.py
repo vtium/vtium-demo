@@ -184,12 +184,18 @@ class Stage:
         self.component[rel] = component
         os.makedirs(os.path.dirname(self.path(rel)) or self.root, exist_ok=True)
 
-    def file(self, src, rel, component, follow=True):
-        """Copies the file src to rel. A link is copied as a link unless
-        follow is set, in which case the file it names is copied."""
+    def file(self, src, rel, component, follow=True, within=None):
+        """Copies the file src to rel, or the folder src and all it holds. A
+        link is copied as a link unless follow is set, in which case the
+        file or folder it names is copied. With within, the folder a
+        package was unpacked into, every path followed must stay inside
+        it, so that a link in the package never takes a file of this
+        machine's."""
+        if follow and within and not fetch.inside(src, within):
+            die(f"{src} leads to {os.path.realpath(src)}, outside {within}")
         if os.path.isdir(src) and (follow or not os.path.islink(src)):
             for name in sorted(os.listdir(src)):
-                self.file(os.path.join(src, name), f"{rel}/{name}", component, follow)
+                self.file(os.path.join(src, name), f"{rel}/{name}", component, follow, within)
             os.makedirs(self.path(rel), exist_ok=True)
             return
         self._claim(rel, component)
@@ -282,7 +288,7 @@ def stage_debs(stage, pins, inputs_dir, downloads):
             path = os.path.join(unpacked, inner)
             if not os.path.lexists(path):
                 die(f"{name} {pin.version} has no {inner}")
-            stage.file(path, rel, name, follow=True)
+            stage.file(path, rel, name, follow=True, within=unpacked)
         doc = os.path.join(unpacked, "usr/share/doc", name)
         if os.path.islink(doc):
             # libgcc-s1's folder is a link to gcc-12-base's, which the
@@ -291,7 +297,8 @@ def stage_debs(stage, pins, inputs_dir, downloads):
                 die(f"{name}'s documentation is in {os.readlink(doc)}, which the image does not take")
             stage.link(f"usr/share/doc/{name}", os.readlink(doc), name)
         else:
-            stage.file(os.path.join(doc, "copyright"), f"usr/share/doc/{name}/copyright", name)
+            stage.file(os.path.join(doc, "copyright"), f"usr/share/doc/{name}/copyright", name,
+                       within=unpacked)
 
     stage.share_copies("usr/lib/locale")
 

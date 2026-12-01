@@ -8,7 +8,8 @@ and is never unpacked.
 
 A Debian package is unpacked by reading its data archive with Python's own
 ar and tar readers. A member whose path is absolute or climbs out with ..
-stops the build. Nothing downloaded runs on this machine.
+stops the build, and so does one that would write or copy through a link.
+Nothing downloaded runs on this machine.
 """
 
 import hashlib
@@ -142,9 +143,22 @@ def _safe_member(name, where):
     return "/".join(p for p in parts if p not in ("", "."))
 
 
+def inside(path, folder):
+    """Whether path, with every link on its way resolved, is folder or lies
+    inside it."""
+    real, top = os.path.realpath(path), os.path.realpath(folder)
+    return real == top or real.startswith(top + os.sep)
+
+
 def unpack_deb(deb, dest):
     """Unpacks the data archive of the Debian package deb into dest, which
-    must not exist yet. Hard links become copies, and symlinks stay links."""
+    must not exist yet. Hard links become copies, and symlinks stay links.
+
+    Nothing is written or read through a link: a member's folder must lie
+    inside dest once its links are resolved, a member that names an entry
+    an earlier member made stops the unpacking, unless both are the same
+    folder, and a hard link must name a regular file inside dest that is
+    not a link."""
     data = _deb_member(deb, "data.tar")
     os.makedirs(dest)
     with tarfile.open(fileobj=io.BytesIO(data[1]), mode=f"r:{data[0]}") as tar:
@@ -154,11 +168,10 @@ def unpack_deb(deb, dest):
             if not rel:
                 continue
             out = os.path.join(dest, rel)
-            # A link an earlier member made must not carry a write out of
-            # dest.
-            parent = os.path.realpath(os.path.dirname(out))
-            if parent != os.path.realpath(dest) and not parent.startswith(os.path.realpath(dest) + os.sep):
+            if not inside(os.path.dirname(out), dest):
                 raise PinError(f"{deb}: the member {m.name} would be written outside the package's folder")
+            if os.path.lexists(out) and not (m.isdir() and os.path.isdir(out) and not os.path.islink(out)):
+                raise PinError(f"{deb}: the member {m.name} names an entry an earlier member made")
             if m.isdir():
                 os.makedirs(out, exist_ok=True)
             elif m.issym():
@@ -166,12 +179,15 @@ def unpack_deb(deb, dest):
                 os.symlink(m.linkname, out)
             elif m.islnk():
                 target = os.path.join(dest, _safe_member(m.linkname, deb))
+                if os.path.islink(target) or not os.path.isfile(target) or not inside(target, dest):
+                    raise PinError(f"{deb}: the hard link {m.name} names {m.linkname}, "
+                                   "which is not a file of the package")
                 os.makedirs(os.path.dirname(out), exist_ok=True)
                 shutil.copyfile(target, out)
                 os.chmod(out, m.mode & 0o777)
             elif m.isreg():
                 os.makedirs(os.path.dirname(out), exist_ok=True)
-                with tar.extractfile(m) as src, open(out, "wb") as f:
+                with tar.extractfile(m) as src, open(out, "xb") as f:
                     shutil.copyfileobj(src, f)
                 os.chmod(out, m.mode & 0o777)
             # Device nodes and fifos are left out; no package here has one.

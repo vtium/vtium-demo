@@ -4,17 +4,31 @@ vtium build.
     newc       an archive written and read back holds the same entries,
                names that are not ASCII and the owners and modes ATTRS
                sets included
+    unpack     unpack_deb refuses a package whose members would write
+               outside its folder or copy a file from outside it
+    stage      a link the builder follows must lead to a file inside the
+               unpacked package
 """
 
 import io
 import os
 import sys
+import tarfile
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "build"))
+import demo  # noqa: E402
+import fetch  # noqa: E402
 import newc  # noqa: E402
+
+
+def quiet(fn, *args, **kwargs):
+    """Calls fn with its messages on stderr dropped."""
+    with redirect_stderr(io.StringIO()):
+        return fn(*args, **kwargs)
 
 
 class NewcTest(unittest.TestCase):
@@ -67,3 +81,140 @@ class NewcTest(unittest.TestCase):
         newc.write([newc.Entry("é", "file", 0o644, data=b"")], out, 0)
         namesize = int(out.getvalue()[6 + 8 * 11:6 + 8 * 12], 16)
         self.assertEqual(namesize, len("é".encode()) + 1)
+
+
+def ar_member(name, body):
+    header = (name.encode().ljust(16) + b"0".ljust(12) + b"0".ljust(6) + b"0".ljust(6)
+              + b"100644".ljust(8) + str(len(body)).encode().ljust(10) + b"`\n")
+    return header + body + (b"\n" if len(body) % 2 else b"")
+
+
+def make_deb(path, members):
+    """Writes a Debian package at path whose data.tar holds members, each
+    (name, kind, value): kind 'file' with its bytes, 'dir', 'sym' with its
+    target, or 'hard' with the member it links to."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for name, kind, value in members:
+            info = tarfile.TarInfo(name)
+            info.mode = 0o755 if kind == "dir" else 0o644
+            if kind == "file":
+                info.size = len(value)
+                tar.addfile(info, io.BytesIO(value))
+                continue
+            info.type = {"dir": tarfile.DIRTYPE, "sym": tarfile.SYMTYPE, "hard": tarfile.LNKTYPE}[kind]
+            if kind in ("sym", "hard"):
+                info.linkname = value
+            tar.addfile(info)
+    with open(path, "wb") as f:
+        f.write(b"!<arch>\n" + ar_member("debian-binary", b"2.0\n")
+                + ar_member("data.tar", buf.getvalue()))
+
+
+class UnpackTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp))
+        self.outside = os.path.join(self.tmp, "outside")
+        os.makedirs(self.outside)
+        self.host_file = os.path.join(self.outside, "host-secret")
+        with open(self.host_file, "wb") as f:
+            f.write(b"a file of the host's\n")
+        self.dest = os.path.join(self.tmp, "unpacked")
+
+    def unpack(self, members):
+        deb = os.path.join(self.tmp, "test.deb")
+        make_deb(deb, members)
+        fetch.unpack_deb(deb, self.dest)
+
+    def refuses(self, members):
+        with self.assertRaises(fetch.PinError):
+            self.unpack(members)
+        self.assertEqual(sorted(os.listdir(self.outside)), ["host-secret"])
+        with open(self.host_file, "rb") as f:
+            self.assertEqual(f.read(), b"a file of the host's\n")
+
+    def test_a_good_package_unpacks(self):
+        self.unpack([
+            ("./", "dir", None), ("./usr/", "dir", None), ("./usr/lib/", "dir", None),
+            ("./usr/lib/libx.so.1.0", "file", b"library"),
+            ("./usr/lib/libx.so.1", "sym", "libx.so.1.0"),
+            ("./usr/lib/copy", "hard", "./usr/lib/libx.so.1.0"),
+        ])
+        lib = os.path.join(self.dest, "usr/lib")
+        self.assertEqual(os.readlink(os.path.join(lib, "libx.so.1")), "libx.so.1.0")
+        with open(os.path.join(lib, "copy"), "rb") as f:
+            self.assertEqual(f.read(), b"library")
+
+    def test_refuses_an_absolute_member(self):
+        self.refuses([("/" + self.outside.lstrip("/") + "/planted", "file", b"x")])
+
+    def test_refuses_a_member_that_climbs_out(self):
+        self.refuses([("./../outside/planted", "file", b"x")])
+
+    def test_refuses_a_file_written_through_a_link_of_the_same_name(self):
+        self.refuses([
+            ("./host-secret", "sym", self.host_file),
+            ("./host-secret", "file", b"written through the link\n"),
+        ])
+
+    def test_refuses_a_file_written_through_a_link_to_a_new_name(self):
+        self.refuses([
+            ("./planted", "sym", os.path.join(self.outside, "planted")),
+            ("./planted", "file", b"written through the link\n"),
+        ])
+
+    def test_refuses_a_hard_link_to_a_symlink(self):
+        self.refuses([
+            ("./host", "sym", self.host_file),
+            ("./copy", "hard", "./host"),
+        ])
+        self.assertFalse(os.path.lexists(os.path.join(self.dest, "copy")))
+
+    def test_refuses_a_hard_link_through_a_linked_folder(self):
+        self.refuses([
+            ("./out", "sym", self.outside),
+            ("./copy", "hard", "./out/host-secret"),
+        ])
+        self.assertFalse(os.path.lexists(os.path.join(self.dest, "copy")))
+
+    def test_refuses_a_member_twice(self):
+        self.refuses([("./a", "file", b"first"), ("./a", "file", b"second")])
+
+
+class StageTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp))
+        self.unpacked = os.path.join(self.tmp, "unpacked")
+        self.outside = os.path.join(self.tmp, "outside")
+        os.makedirs(os.path.join(self.unpacked, "lib"))
+        os.makedirs(self.outside)
+        with open(os.path.join(self.outside, "host-file"), "wb") as f:
+            f.write(b"a file of the host's\n")
+        with open(os.path.join(self.unpacked, "lib/libx.so.1.0"), "wb") as f:
+            f.write(b"library")
+        os.symlink("libx.so.1.0", os.path.join(self.unpacked, "lib/libx.so.1"))
+        root = os.path.join(self.tmp, "root")
+        os.makedirs(root)
+        self.stage = demo.Stage(root)
+
+    def test_follows_a_link_inside_the_package(self):
+        self.stage.file(os.path.join(self.unpacked, "lib/libx.so.1"), "usr/lib/libx.so.1", "x",
+                        within=self.unpacked)
+        with open(self.stage.path("usr/lib/libx.so.1"), "rb") as f:
+            self.assertEqual(f.read(), b"library")
+
+    def test_stops_on_a_link_to_a_file_outside(self):
+        os.symlink(os.path.join(self.outside, "host-file"), os.path.join(self.unpacked, "lib/host"))
+        with self.assertRaises(SystemExit):
+            quiet(self.stage.file, os.path.join(self.unpacked, "lib/host"), "usr/lib/host", "x",
+                  within=self.unpacked)
+        self.assertFalse(os.path.lexists(self.stage.path("usr/lib/host")))
+
+    def test_stops_on_a_link_outside_in_a_folder_it_copies(self):
+        os.symlink(self.outside, os.path.join(self.unpacked, "lib/out"))
+        with self.assertRaises(SystemExit):
+            quiet(self.stage.file, os.path.join(self.unpacked, "lib"), "usr/lib", "x",
+                  within=self.unpacked)
+        self.assertFalse(os.path.lexists(self.stage.path("usr/lib/out/host-file")))
