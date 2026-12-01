@@ -24,9 +24,10 @@ things=${2:-/usr/share/vtium-demo/things-to-try}
 LC_ALL=C
 
 # Each greeting and its language's name in English. Each script here has a
-# font in the demo's first font set, cullet-scripts: Cullet Mono draws the
-# Latin, Greek, Cyrillic and Hebrew lines, Noto Sans Arabic, Noto Sans
-# Devanagari and Noto Sans CJK JP the others. make test checks this list.
+# font in the demo's first font set, noto-scripts: Noto Sans Mono draws the
+# Latin, Greek and Cyrillic lines, Noto Sans Arabic, Noto Sans Hebrew, Noto
+# Sans Devanagari and Noto Sans CJK JP the others. make test checks this
+# list.
 greetings=(
 	'Bienvenido|Spanish'
 	'Bienvenue|French'

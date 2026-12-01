@@ -203,22 +203,23 @@ def png(width, height):
 
 # The fonts of the demo's first font set that draw the welcome's text: for
 # each range of characters, its script and the frit line that adds the font.
-# Cullet Mono, vtium's outline version of Terminus, has Terminus's Latin,
-# Greek, Cyrillic and Hebrew letters and the bullet and arrow; fontTools
-# finds each of the welcome's characters in CulletMono-Regular.ttf at
-# alpha.13. A character outside these ranges fails the test until its font is
-# checked and added here.
-CULLET = "source=outline:/usr/share/vtium/fonts/CulletMono-Regular.ttf"
+# Noto Sans Mono has the Latin, Greek and Cyrillic letters, the bullet, the
+# arrow and the multiplication sign, and no Hebrew; fontTools finds each of
+# the welcome's characters in the image's NotoSansMono-Regular.ttf and -Bold,
+# NotoSansHebrew-Regular.ttf and NotoSansDevanagari-Regular.ttf at alpha.13.
+# A character outside these ranges fails the test until its font is checked
+# and added here.
+NOTO_MONO = "source=font:Noto Sans Mono"
 SCRIPT_FONTS = [
-    (0x0020, 0x007E, "Latin", CULLET),
-    (0x00A0, 0x024F, "Latin", CULLET),
-    (0x0370, 0x03FF, "Greek", CULLET),
-    (0x0400, 0x04FF, "Cyrillic", CULLET),
-    (0x0590, 0x05FF, "Hebrew", CULLET),
-    (0x2022, 0x2022, "the bullet", CULLET),
-    (0x2192, 0x2192, "the arrow", CULLET),
+    (0x0020, 0x007E, "Latin", NOTO_MONO),
+    (0x00A0, 0x024F, "Latin", NOTO_MONO),
+    (0x0370, 0x03FF, "Greek", NOTO_MONO),
+    (0x0400, 0x04FF, "Cyrillic", NOTO_MONO),
+    (0x2022, 0x2022, "the bullet", NOTO_MONO),
+    (0x2192, 0x2192, "the arrow", NOTO_MONO),
+    (0x0590, 0x05FF, "Hebrew", "layer=hebrew"),
     (0x0600, 0x06FF, "Arabic", "layer=arabic"),
-    (0x0900, 0x097F, "Devanagari", "source=font:Noto Sans Devanagari"),
+    (0x0900, 0x097F, "Devanagari", "layer=indic"),
     (0x3040, 0x30FF, "Japanese kana", "layer=cjk-jp"),
     (0x4E00, 0x9FFF, "Chinese characters", "layer=cjk-jp"),
     (0xAC00, 0xD7AF, "Korean hangul", "layer=cjk-jp"),

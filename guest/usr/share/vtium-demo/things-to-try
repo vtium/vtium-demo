@@ -7,7 +7,7 @@ Things to try:
       Opens vtium's setup tool. Alt+L opens the Looks tab, and u uses the
       chosen look: the console shows its font for 10 seconds. q quits.
 
-  vtium-config use-frit noto-scripts
+  vtium-config use-frit cullet-scripts
       Switches the console to a font set until you log out. The demo's font
       sets are cullet-scripts, noto-scripts, terminus and terminus-large.
 
