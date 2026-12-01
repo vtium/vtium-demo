@@ -22,12 +22,16 @@ then left as it was.
 The site's layout:
 
     index.html, page.css, page.js   the page, from page/
+    coi-sw.js                       the page's service worker, which makes
+                                    the site cross-origin isolated where
+                                    the server sends no COOP and COEP
     site.json                       what the page loads and how much it
                                     downloads, which the page reads
     sources.html                    the licences and the sources of the
                                     images' GPL programs and of unkernel
-    unkernel/                       unkernel's kernel, page code, GL
-                                    renderer and licence texts
+    unkernel/                       unkernel's kernels, for one CPU and for
+                                    several, page code, GL renderer and
+                                    licence texts
     image/                          the images, the disk, the licence
                                     lists and SHA256SUMS
 """
@@ -58,6 +62,11 @@ SUMS = "SHA256SUMS"
 # room to spare (README.md, The launch page).
 GPU_MEMORY_MIB = 1024
 KERNEL = "unkernel-up.wasm.gz"
+# The SMP kernel, which the page boots on several CPUs in a worker where
+# the page is cross-origin isolated.
+KERNEL_SMP = "unkernel-smp.wasm.gz"
+# The page's service worker (page/coi-sw.js), which read_page requires.
+SERVICE_WORKER = "coi-sw.js"
 PACKAGE = "unkernel.tgz"
 PAGE_JSON = "unkernel-page.json"
 # The members of unkernel's npm package that the site serves, and where.
@@ -74,7 +83,7 @@ PACKAGE_MEMBERS = {
 # The files a first visit downloads before vtium's first frame. The page
 # code travels gzipped, as GitHub Pages sends text; the kernel and the
 # image are gzip files already.
-FIRST_VISIT_TEXT = ("index.html", "page.css", "page.js", "site.json",
+FIRST_VISIT_TEXT = ("index.html", "page.css", "page.js", SERVICE_WORKER, "site.json",
                     "unkernel/web.mjs", "unkernel/_chunks/core.mjs")
 FIRST_VISIT_GZIP = ("unkernel/" + KERNEL, "image/" + IMAGE)
 # The GPU image's first visit adds unkernel's GL renderer, counted as it is,
@@ -96,13 +105,13 @@ def sha256_bytes(data):
 
 
 def read_unkernel_pins(path):
-    """The settings and the three pins of build/unkernel.tsv."""
+    """The settings and the four pins of build/unkernel.tsv."""
     settings = fetch.read_settings(path)
     for key in ("release", "abi"):
         if not settings.get(key):
             raise SiteError(f"{path} names no {key}")
     pins = fetch.read_pins(path)
-    for name in (KERNEL, PACKAGE, PAGE_JSON):
+    for name in (KERNEL, KERNEL_SMP, PACKAGE, PAGE_JSON):
         if name not in pins:
             raise SiteError(f"{path} pins no {name}")
         if pins[name].kind != "file":
@@ -110,9 +119,10 @@ def read_unkernel_pins(path):
     return settings, pins
 
 
-def check_page_json(path, settings, kernel):
+def check_page_json(path, settings, kernel, kernel_smp):
     """Stops unless the release's page.json names the pinned tag, the
-    pinned abi, and the pinned gzipped kernel."""
+    pinned abi, and the pinned gzipped kernels for one CPU and for
+    several."""
     with open(path, encoding="utf-8") as f:
         page = json.load(f)
     if page.get("tag") != settings["release"]:
@@ -121,10 +131,11 @@ def check_page_json(path, settings, kernel):
     if str(page.get("abi")) != settings["abi"]:
         raise SiteError(f"page.json names the abi {page.get('abi')}, "
                         f"and unkernel.tsv pins {settings['abi']}")
-    gz = (page.get("kernel") or {}).get("gz") or {}
-    if gz.get("file") != KERNEL or gz.get("sha256") != kernel.sha256:
-        raise SiteError(f"page.json names the kernel {gz.get('file')} with the SHA-256 "
-                        f"{gz.get('sha256')}, and unkernel.tsv pins {KERNEL} with {kernel.sha256}")
+    for key, name, pin in (("kernel", KERNEL, kernel), ("kernelSmp", KERNEL_SMP, kernel_smp)):
+        gz = (page.get(key) or {}).get("gz") or {}
+        if gz.get("file") != name or gz.get("sha256") != pin.sha256:
+            raise SiteError(f"page.json names the {key} {gz.get('file')} with the SHA-256 "
+                            f"{gz.get('sha256')}, and unkernel.tsv pins {name} with {pin.sha256}")
     return {g.get("file"): g.get("sha256") for g in page.get("gl") or []}
 
 
@@ -222,7 +233,7 @@ def read_page(folder):
             raise SiteError(f"{path} is not a plain file, and page/ holds plain files only")
         with open(path, "rb") as f:
             out[name] = f.read()
-    for name in ("index.html", "page.css", "page.js"):
+    for name in ("index.html", "page.css", "page.js", SERVICE_WORKER):
         if name not in out:
             raise SiteError(f"{folder} has no {name}")
     return out
@@ -283,7 +294,7 @@ def sources_page(rows, settings, pins, tag, gpu=False):
 </div>
 
 <h2>unkernel</h2>
-<p>The page runs the image on <a href="https://github.com/pithings/unkernel">unkernel</a> {e(release)}. Its kernel, <code>{e(KERNEL)}</code>, holds Linux, unkernel's emulator and a small base system, under {e(kernel.licence)}. Its page code and its GL renderer, <code>virgl.mjs</code> and <code>virgl.wasm</code>, are under the MIT License, and THIRD-PARTY.md names what the renderer takes from virglrenderer. The source of that release is <a href="{e(kernel.source)}">unkernel at {e(release)}</a>. The licence texts and the notices of what unkernel takes from others: <a href="unkernel/LICENSE">LICENSE</a>, <a href="unkernel/LICENSE-MIT">LICENSE-MIT</a> and <a href="unkernel/THIRD-PARTY.md">THIRD-PARTY.md</a>.</p>
+<p>The page runs the image on <a href="https://github.com/pithings/unkernel">unkernel</a> {e(release)}. Its kernels, <code>{e(KERNEL)}</code> for one CPU and <code>{e(KERNEL_SMP)}</code> for several, hold Linux, unkernel's emulator and a small base system, under {e(kernel.licence)}. Its page code and its GL renderer, <code>virgl.mjs</code> and <code>virgl.wasm</code>, are under the MIT License, and THIRD-PARTY.md names what the renderer takes from virglrenderer. The source of that release is <a href="{e(kernel.source)}">unkernel at {e(release)}</a>. The licence texts and the notices of what unkernel takes from others: <a href="unkernel/LICENSE">LICENSE</a>, <a href="unkernel/LICENSE-MIT">LICENSE-MIT</a> and <a href="unkernel/THIRD-PARTY.md">THIRD-PARTY.md</a>.</p>
 </main>
 </body>
 </html>
@@ -308,10 +319,12 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None):
 
     settings, pins = read_unkernel_pins(pins_path)
     downloads = os.path.join(out, "downloads")
-    got = {name: fetch.fetch(pins[name], downloads) for name in (KERNEL, PACKAGE, PAGE_JSON)}
-    gl = check_page_json(got[PAGE_JSON], settings, pins[KERNEL])
-    with open(got[KERNEL], "rb") as f:
-        files = {"unkernel/" + KERNEL: f.read()}
+    got = {name: fetch.fetch(pins[name], downloads) for name in (KERNEL, KERNEL_SMP, PACKAGE, PAGE_JSON)}
+    gl = check_page_json(got[PAGE_JSON], settings, pins[KERNEL], pins[KERNEL_SMP])
+    files = {}
+    for name in (KERNEL, KERNEL_SMP):
+        with open(got[name], "rb") as f:
+            files["unkernel/" + name] = f.read()
     package = read_package(got[PACKAGE], settings["release"])
     check_gl(package, gl)
     files.update(package)
@@ -335,6 +348,11 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None):
             "release": settings["release"],
             "abi": int(settings["abi"]),
             "kernel": "unkernel/" + KERNEL,
+            "kernelBytes": len(files["unkernel/" + KERNEL]),
+            # The page swaps the SMP kernel's bytes for the kernel's in the
+            # first visit's size when it boots on several CPUs.
+            "kernelSmp": "unkernel/" + KERNEL_SMP,
+            "kernelSmpBytes": len(files["unkernel/" + KERNEL_SMP]),
             "sdk": "unkernel/web.mjs",
         },
         "image": {

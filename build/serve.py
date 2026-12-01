@@ -1,13 +1,20 @@
 """Serves the site on this machine, as make serve runs it, answering Range
-requests as GitHub Pages does.
+requests as GitHub Pages does, and cross-origin isolated.
 
-    serve.py --directory SITE --port PORT
+    serve.py --directory SITE --port PORT [--no-isolation]
 
 unkernel reads the GPU image's Mesa disk over HTTP Range requests, and
 Python's own http.server answers every request with the whole file, which
 unkernel refuses. This server answers a request for one range of bytes with
 206 and that range, and any other request as http.server does. It binds to
 127.0.0.1 alone.
+
+Every response carries Cross-Origin-Opener-Policy: same-origin and
+Cross-Origin-Embedder-Policy: require-corp, which make the page
+cross-origin isolated, so that it runs unkernel's kernel in a worker on
+several CPUs. GitHub Pages sends neither header, and there the page's
+service worker, coi-sw.js, adds them. --no-isolation leaves them out, to
+serve the site as GitHub Pages does.
 """
 
 import argparse
@@ -39,9 +46,21 @@ def parse_range(header, size):
     return first, min(last, size - 1)
 
 
+# The headers that make a page cross-origin isolated.
+ISOLATION = {
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Embedder-Policy": "require-corp",
+}
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
+    isolate = True
+
     def end_headers(self):
         self.send_header("Accept-Ranges", "bytes")
+        if self.isolate:
+            for name, value in ISOLATION.items():
+                self.send_header(name, value)
         super().end_headers()
 
     def send_head(self):
@@ -87,10 +106,14 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--directory", required=True)
     p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--no-isolation", action="store_true",
+                   help="send no COOP and COEP headers, as GitHub Pages does")
     args = p.parse_args()
     handler = functools.partial(Handler, directory=args.directory)
+    Handler.isolate = not args.no_isolation
     with http.server.ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
-        print(f"serve: http://localhost:{args.port}/ serves {args.directory}")
+        how = "without COOP and COEP" if args.no_isolation else "cross-origin isolated"
+        print(f"serve: http://localhost:{args.port}/ serves {args.directory}, {how}")
         server.serve_forever()
 
 

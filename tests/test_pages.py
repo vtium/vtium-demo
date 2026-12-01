@@ -9,8 +9,12 @@ same check as a download.
                 the image and a site.json that gives the download's size
     pins        a file whose SHA-256 differs from its pin stops the
                 assembly, and so does a page.json that names another tag,
-                abi or kernel, or a package of another version or without
-                its page code
+                abi, kernel or SMP kernel, or a package of another version
+                or without its page code; build/unkernel.tsv pins the SMP
+                kernel of its release
+    page        a page without its service worker stops the assembly
+    serve       build/serve.py sends COOP and COEP, and leaves them out
+                with --no-isolation
     image       a missing image or licence list, a file that differs from
                 SHA256SUMS, and a SHA256SUMS that names another set of
                 files each stop the assembly
@@ -25,13 +29,18 @@ import json
 import os
 import sys
 import tarfile
+import functools
+import http.server
 import tempfile
+import threading
 import unittest
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "build"))
 import fetch  # noqa: E402
 import pages as site_py  # noqa: E402
+import serve  # noqa: E402
 
 RELEASE = "v0.9.0-test"
 LICENCES = (
@@ -64,6 +73,7 @@ class Inputs:
     def __init__(self, tmp):
         self.tmp = tmp
         self.kernel = gzip.compress(b"\0asm kernel", mtime=0)
+        self.kernel_smp = gzip.compress(b"\0asm kernel for several CPUs", mtime=0)
         self.package = {
             "package/package.json": json.dumps({"version": RELEASE[1:]}).encode(),
             "package/dist/web.mjs": b'import "./_chunks/core.mjs";\n',
@@ -76,6 +86,7 @@ class Inputs:
         }
         self.page_json = {"tag": RELEASE, "abi": 4,
                           "kernel": {"gz": {"file": "unkernel-up.wasm.gz", "sha256": sha(self.kernel)}},
+                          "kernelSmp": {"gz": {"file": "unkernel-smp.wasm.gz", "sha256": sha(self.kernel_smp)}},
                           "gl": [{"file": "virgl.mjs", "sha256": sha(self.package["package/dist/virgl.mjs"])},
                                  {"file": "virgl.wasm", "sha256": sha(self.package["package/dist/virgl.wasm"])}]}
         self.image = gzip.compress(b"070701 cpio", mtime=0)
@@ -83,7 +94,8 @@ class Inputs:
         # The GPU flavour's three files, or None for a release of the CPU
         # flavour alone.
         self.gpu = None
-        self.page = {"index.html": b"<!doctype html>\n", "page.css": b"body{}\n", "page.js": b"// page\n"}
+        self.page = {"index.html": b"<!doctype html>\n", "page.css": b"body{}\n", "page.js": b"// page\n",
+                     "coi-sw.js": b"// service worker\n"}
         self.release = os.path.join(tmp, "release")
         self.site = os.path.join(tmp, "site")
         self.out = os.path.join(tmp, "out")
@@ -100,15 +112,17 @@ class Inputs:
         served = os.path.join(self.tmp, "served")
         files = {
             "unkernel-up.wasm.gz": self.kernel,
+            "unkernel-smp.wasm.gz": self.kernel_smp,
             "unkernel.tgz": tgz(self.package),
             "page.json": json.dumps(self.page_json).encode(),
         }
         rows = [f"release\t{RELEASE}", "abi\t4"]
         for (name, data), url_name in zip(
                 [("unkernel-up.wasm.gz", files["unkernel-up.wasm.gz"]),
+                 ("unkernel-smp.wasm.gz", files["unkernel-smp.wasm.gz"]),
                  ("unkernel.tgz", files["unkernel.tgz"]),
                  ("unkernel-page.json", files["page.json"])],
-                ["unkernel-up.wasm.gz", "unkernel.tgz", "page.json"]):
+                ["unkernel-up.wasm.gz", "unkernel-smp.wasm.gz", "unkernel.tgz", "page.json"]):
             path = os.path.join(served, url_name)
             self.write(path, data)
             pinned = self.pin_overrides.get(name, sha(data))
@@ -154,8 +168,8 @@ class GoodTest(SiteTest):
         self.inputs.make()
         m = self.inputs.assemble()
         site = self.inputs.site
-        for name in ("index.html", "page.css", "page.js", "site.json", "sources.html",
-                     "unkernel/unkernel-up.wasm.gz", "unkernel/web.mjs", "unkernel/_chunks/core.mjs",
+        for name in ("index.html", "page.css", "page.js", "coi-sw.js", "site.json", "sources.html",
+                     "unkernel/unkernel-up.wasm.gz", "unkernel/unkernel-smp.wasm.gz", "unkernel/web.mjs", "unkernel/_chunks/core.mjs",
                      "unkernel/LICENSE", "unkernel/LICENSE-MIT", "unkernel/THIRD-PARTY.md",
                      "image/vtium-demo-aarch64.cpio.gz", "image/licences.tsv", "image/SHA256SUMS"):
             self.assertTrue(os.path.isfile(os.path.join(site, name)), name)
@@ -164,6 +178,11 @@ class GoodTest(SiteTest):
         self.assertEqual(on_disk, m)
         self.assertEqual(m["vtium"], {"tag": "v1.0", "commit": "a" * 40})
         self.assertEqual(m["unkernel"]["release"], RELEASE)
+        self.assertEqual(m["unkernel"]["kernelSmp"], "unkernel/unkernel-smp.wasm.gz")
+        self.assertEqual(m["unkernel"]["kernelBytes"], len(self.inputs.kernel))
+        self.assertEqual(m["unkernel"]["kernelSmpBytes"], len(self.inputs.kernel_smp))
+        with open(os.path.join(site, "unkernel/unkernel-smp.wasm.gz"), "rb") as f:
+            self.assertEqual(f.read(), self.inputs.kernel_smp)
         self.assertEqual(m["image"]["bytes"], len(self.inputs.image))
         self.assertGreater(m["download"]["bytes"], len(self.inputs.image) + len(self.inputs.kernel))
         with open(os.path.join(site, "unkernel/_chunks/core.mjs"), "rb") as f:
@@ -202,6 +221,27 @@ class PinsTest(SiteTest):
     def test_stops_on_a_page_json_that_differs_from_its_pin(self):
         self.inputs.pin_overrides["unkernel-page.json"] = "0" * 64
         self.stops(fetch.PinError)
+
+    def test_stops_on_an_smp_kernel_that_differs_from_its_pin(self):
+        self.inputs.pin_overrides["unkernel-smp.wasm.gz"] = "0" * 64
+        self.stops(fetch.PinError)
+
+    def test_stops_on_a_page_json_that_names_another_smp_kernel(self):
+        self.inputs.page_json["kernelSmp"]["gz"]["sha256"] = "1" * 64
+        self.stops()
+
+    def test_stops_on_a_page_json_without_an_smp_kernel(self):
+        del self.inputs.page_json["kernelSmp"]
+        self.stops()
+
+    def test_the_pin_file_pins_the_smp_kernel_of_its_release(self):
+        path = os.path.join(HERE, "..", "build", "unkernel.tsv")
+        settings, pins = site_py.read_unkernel_pins(path)
+        pin = pins[site_py.KERNEL_SMP]
+        self.assertEqual(pin.kind, "file")
+        self.assertEqual(pin.url, "https://github.com/pithings/unkernel/releases/download/"
+                         f"{settings['release']}/{site_py.KERNEL_SMP}")
+        self.assertRegex(pin.sha256, "^[0-9a-f]{64}$")
 
     def test_stops_on_a_page_json_of_another_abi(self):
         self.inputs.page_json["abi"] = 5
@@ -257,6 +297,47 @@ class ImageTest(SiteTest):
         os.remove(os.path.join(self.inputs.release, site_py.SUMS))
         with self.assertRaises(site_py.SiteError):
             self.inputs.assemble()
+
+
+class PageTest(SiteTest):
+    def test_stops_on_a_page_without_its_service_worker(self):
+        del self.inputs.page["coi-sw.js"]
+        self.stops()
+
+    def test_the_page_registers_its_service_worker(self):
+        page = os.path.join(HERE, "..", "page")
+        self.assertTrue(os.path.isfile(os.path.join(page, site_py.SERVICE_WORKER)))
+        with open(os.path.join(page, "page.js"), encoding="utf-8") as f:
+            self.assertIn(f'serviceWorker.register("{site_py.SERVICE_WORKER}")', f.read())
+
+
+class ServeTest(unittest.TestCase):
+    def headers(self, isolate):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "index.html"), "w") as f:
+                f.write("page")
+            handler = type("H", (serve.Handler,), {"isolate": isolate,
+                                                     "log_message": lambda *a: None})
+            server = http.server.ThreadingHTTPServer(
+                ("127.0.0.1", 0), functools.partial(handler, directory=tmp))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                url = f"http://127.0.0.1:{server.server_address[1]}/index.html"
+                with urllib.request.urlopen(url) as r:
+                    return dict(r.headers)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_sends_the_isolation_headers(self):
+        h = self.headers(True)
+        self.assertEqual(h.get("Cross-Origin-Opener-Policy"), "same-origin")
+        self.assertEqual(h.get("Cross-Origin-Embedder-Policy"), "require-corp")
+
+    def test_no_isolation_sends_neither(self):
+        h = self.headers(False)
+        self.assertNotIn("Cross-Origin-Opener-Policy", h)
+        self.assertNotIn("Cross-Origin-Embedder-Policy", h)
 
 
 class SiteFolderTest(SiteTest):

@@ -77,13 +77,17 @@ After the release, `release.yml`'s job `pages` runs `make site` with the release
 
 ## The launch page
 
-`page/` holds the page that boots the image in a browser: `index.html`, `page.css` and the module `page.js`. It uses no framework and loads nothing from another site. The page first runs unkernel's own support check. A browser without JSPI gets a message that names the browsers that work: Chrome and Edge 137 and later, Firefox 153 and later, and Safari 27 and later. In a browser that passes, the page shows how much a first visit downloads, and a click boots the image. unkernel runs the image with one CPU on the page's own thread, so the page needs no cross-origin isolation and no special headers. vtium draws its screen with its CPU path, and the keys typed on the screen go to the guest's keyboard.
+`page/` holds the page that boots the image in a browser: `index.html`, `page.css`, the modules `page.js` and `choose.js`, and the service worker `coi-sw.js`. It uses no framework and loads nothing from another site. The page first runs unkernel's own support check. A browser without JSPI gets a message that names the browsers that work: Chrome and Edge 137 and later, Firefox 153 and later, and Safari 27 and later. In a browser that passes, the page shows how much a first visit downloads and how many CPUs it boots on, and a click boots the image. The keys typed on the screen go to the guest's keyboard.
 
-`build/unkernel.tsv` pins the unkernel release the page runs on: its kernel for one CPU, its npm package, which holds the page code and unkernel's licence texts, and the release's `page.json`, each by its SHA-256. `make site` assembles the site in one folder:
+The page boots as unkernel's own page, unkernel.dev, does. Where the page is cross-origin isolated, unkernel runs the kernel in a Web Worker, with input and frames through shared memory, and boots its SMP kernel on several CPUs, each on a thread of its own: half the device's threads, at most 4 on desktops and 2 in Firefox and on phones. vtium runs as several processes, the console, the font helper, the image helper and the shell, which then run side by side. The guest gets the memory unkernel's `autoMemoryMiB()` gives the device, 2048 MiB on desktops, and at least what the GPU image needs. Where the page is not isolated, unkernel runs the kernel for one CPU on the page's own thread. The page falls back to one CPU where unkernel.dev does: when the SMP kernel does not load or its CPUs do not start, and to the page's own thread when the worker does not start or does not report back within 20 s. `?cpus=N` asks for N CPUs, `?cpus=1` for one in the worker, and `?worker=0` for one on the page's thread, to compare.
 
-- it fetches unkernel's files through `build/fetch.py`, which refuses a file whose SHA-256 differs from its pin, and stops unless `page.json` names the pinned release, the pinned `abi` and the pinned kernel;
+A page is cross-origin isolated when the server sends `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. `make serve` sends both. GitHub Pages sends neither, so the page registers its service worker, `coi-sw.js`, which adds both headers to every response of the site's own origin, and reloads once when the service worker first takes control. This is the approach of [coi-serviceworker](https://github.com/gzuidhof/coi-serviceworker), written anew for this page. A page in a frame never reloads for it: a frame is isolated only when the page around it is, so the demo embedded in another page boots on one CPU unless that page is cross-origin isolated itself.
+
+`build/unkernel.tsv` pins the unkernel release the page runs on: its kernels for one CPU and for several, its npm package, which holds the page code and unkernel's licence texts, and the release's `page.json`, each by its SHA-256. `make site` assembles the site in one folder:
+
+- it fetches unkernel's files through `build/fetch.py`, which refuses a file whose SHA-256 differs from its pin, and stops unless `page.json` names the pinned release, the pinned `abi` and the pinned kernels;
 - it checks the image and `licences.tsv` in `IMAGE` against `SHA256SUMS`, which must name both files and no other;
-- it writes the page, unkernel's kernel, page code and licence texts, the image with its licence list and `SHA256SUMS`, `site.json`, which tells the page where the files are and how much a first visit downloads, and `sources.html`, which names the source of each GPL program in the image and of unkernel's kernel.
+- it writes the page with its service worker, unkernel's kernels, page code and licence texts, the image with its licence list and `SHA256SUMS`, `site.json`, which tells the page where the files are and how much a first visit downloads, and `sources.html`, which names the source of each GPL program in the image and of unkernel's kernel.
 
 A missing or mismatched file stops `make site`, and the site folder stays as it was. `make test` covers each of these checks.
 
@@ -96,7 +100,7 @@ make site            # OUT/site
 make serve           # http://localhost:8000/
 ```
 
-`make site IMAGE=DIR` takes the files of a published release instead, such as those that `gh release download TAG -R vtium/vtium-demo -D DIR` fetches. `make serve` runs `python3 -m http.server` on 127.0.0.1, and any static file server works as well.
+`make site IMAGE=DIR` takes the files of a published release instead, such as those that `gh release download TAG -R vtium/vtium-demo -D DIR` fetches. `make serve` runs `build/serve.py` on 127.0.0.1. It answers HTTP Range requests, which unkernel reads the GPU image's Mesa disk with, and sends the two headers that make the page cross-origin isolated. `build/serve.py --no-isolation` leaves the headers out, as GitHub Pages does, so that the service worker makes the page isolated instead. Another static file server works if it answers Range requests; without the headers, the page isolates itself through its service worker.
 
 ## License
 

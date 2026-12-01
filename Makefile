@@ -77,5 +77,5 @@ release-files: ## Write OUT/release from OUT's last make image of each flavour: 
 site: ## Assemble the launch page's site in SITE from page/, the pinned unkernel files and the release files in IMAGE
 	$(PY) build/pages.py --image $(IMAGE) --site $(SITE) --out $(OUT) --tag '$(VTIUM_TAG)'
 
-serve: ## Serve SITE at http://localhost:PORT/ (8000), answering Range requests as GitHub Pages does
+serve: ## Serve SITE at http://localhost:PORT/ (8000), answering Range requests as GitHub Pages does, with the COOP and COEP headers that make the page cross-origin isolated
 	$(PY) build/serve.py --port $(PORT) --directory $(SITE)
