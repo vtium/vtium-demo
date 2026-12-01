@@ -12,7 +12,7 @@
               leaves is checked and staged as /usr/lib/vtium-demo/boing with
               its licence text
     wrapper   /usr/bin/vtium-demo-boing, a file of guest/, runs the staged
-              program with --fill 0.5 first and the visitor's arguments
+              program with --fill 0.5 --fps 30 first and the visitor's arguments
               after, each as it was given, so the ball fills half the
               browser's window unless the visitor names a --fill
     licences  build/licences.tsv gives the program and its licence text to
@@ -262,14 +262,14 @@ class WrapperTest(unittest.TestCase):
         self.assertTrue(os.access(WRAPPER, os.X_OK))
 
     def test_it_passes_half_the_window_when_the_visitor_names_nothing(self):
-        self.assertEqual(self.run_wrapper(), ["--fill", "0.5"])
+        self.assertEqual(self.run_wrapper(), ["--fill", "0.5", "--fps", "30"])
 
     def test_it_passes_the_shell_variant_on(self):
-        self.assertEqual(self.run_wrapper("--shell", "6"), ["--fill", "0.5", "--shell", "6"])
+        self.assertEqual(self.run_wrapper("--shell", "6"), ["--fill", "0.5", "--fps", "30", "--shell", "6"])
 
     def test_the_visitors_arguments_come_after_as_given(self):
         self.assertEqual(self.run_wrapper("--fill", "0.9", "--bell", "two words", ""),
-                         ["--fill", "0.5", "--fill", "0.9", "--bell", "two words", ""])
+                         ["--fill", "0.5", "--fps", "30", "--fill", "0.9", "--bell", "two words", ""])
 
 
 class GuestStage:

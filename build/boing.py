@@ -1,6 +1,6 @@
 """vtium-demo-boing: the Boing Ball program in programs/boing, built from its
 source for aarch64 and installed as /usr/lib/vtium-demo/boing. The guest's
-/usr/bin/vtium-demo-boing runs it with --fill 0.5 before the visitor's own
+/usr/bin/vtium-demo-boing runs it with --fill 0.5 --fps 30 before the visitor's own
 arguments, so the ball fills half the browser's window.
 
 The program is a tribute to the Amiga Boing Ball demo by Dale Luck and
