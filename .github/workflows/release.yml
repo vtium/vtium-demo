@@ -48,10 +48,10 @@ jobs:
       # gh release list lists the newest release first, prereleases
       # included, which gh release view without a tag would skip; every
       # vtium alpha is a prerelease. The watcher stops without building when
-      # vtium-demo already has a release of that name, and when the tag's
-      # make install-tree cannot build for aarch64, which vtium's Makefile
-      # learns from the release that adds INSTALL_TARGET on. A tag named by
-      # hand or by the event must be a published vtium release.
+      # vtium-demo already has a release of that name. A tag named by hand or
+      # by the event must be a published vtium release. build/demo.py builds
+      # a release's aarch64 tree through INSTALL_TARGET from alpha.14 on,
+      # and through X86_TARGET before that.
       - name: Find the vtium release
         id: find
         env:
@@ -80,11 +80,6 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::notice::vtium-demo already has a release for vtium $tag, so the watcher builds nothing."
-            exit 0
-          fi
-          if ! gh api "repos/vtium/vtium/contents/Makefile?ref=$tag" --jq .content | base64 -d |
-               grep -Eq '^INSTALL_TARGET[[:space:]]*:?='; then
-            echo "::notice::vtium $tag's make install-tree cannot build for aarch64, so the watcher builds no demo image for it."
             exit 0
           fi
           echo "build=true" >> "$GITHUB_OUTPUT"

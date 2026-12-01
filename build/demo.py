@@ -6,6 +6,9 @@ compressed newc cpio initramfs.
     demo.py image --vtium DIR    build from the vtium checkout DIR
     demo.py image --tag TAG      build from vtium's tag TAG, cloned once and
                                  checked on each build
+    demo.py image --commit SHA   build from vtium's commit SHA, named by its
+                                 full 40-character SHA, cloned once and
+                                 checked on each build
 
 Options:
     --out DIR     the folder for downloads, builds and the image
@@ -17,7 +20,10 @@ Options:
 The steps:
 1. vtium's `make install-tree` stages the tree for aarch64-unknown-linux-gnu
    with FEATURES='images bidi filters', and with the font sets of the locale
-   mode scripts beside the console's own.
+   mode scripts beside the console's own: through INSTALL_TARGET when
+   vtium's Makefile names it, as it does from alpha.14 on, and through
+   X86_TARGET before that. Every program and library the tree stages must
+   be built for aarch64.
 2. Each input pins.tsv names is fetched and checked (fetch.py).
 3. The image's root is staged: the tree, busybox as init, login and the
    basic commands, bash, the C library and the other libraries the
@@ -49,6 +55,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 IMAGE_NAME = "vtium-demo-aarch64.cpio.gz"
 TRIPLE = "aarch64-unknown-linux-gnu"
+HOST_TRIPLE = "x86_64-unknown-linux-gnu"
 LIBDIR = "usr/lib/aarch64-linux-gnu"
 VTIUM_URL = "https://github.com/vtium/vtium"
 
@@ -142,18 +149,42 @@ def git(src, *args):
                           text=True).stdout.strip()
 
 
-def vtium_checkout(args, out, key):
-    """The vtium checkout to build from: --vtium, or a clone of --tag,
-    which check_tag_checkout checks each time it is used."""
+def vtium_checkout(args, out, key, url=f"{VTIUM_URL}.git"):
+    """The vtium checkout to build from: --vtium, or a clone of --tag or
+    --commit, which check_tag_checkout or check_commit_checkout checks each
+    time it is used."""
     if args.vtium:
         return os.path.abspath(args.vtium)
+    if args.commit:
+        src = os.path.join(out, "src", f"vtium-{args.commit}")
+        if not os.path.isdir(src):
+            clone_commit(url, args.commit, src)
+        check_commit_checkout(src, args.commit)
+        return src
     src = os.path.join(out, "src", f"vtium-{args.tag}")
     if not os.path.isdir(src):
         os.makedirs(os.path.dirname(src), exist_ok=True)
         subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", args.tag,
-                        f"{VTIUM_URL}.git", src], check=True)
+                        url, src], check=True)
     check_tag_checkout(src, args.tag, key)
     return src
+
+
+def clone_commit(url, commit, src):
+    """Clones url into src, checked out at commit. The clone is whole, so
+    any commit on one of url's branches or tags is in it, and it is made
+    beside src and moved there only once it is at the commit."""
+    part = f"{src}.part"
+    shutil.rmtree(part, ignore_errors=True)
+    os.makedirs(os.path.dirname(src), exist_ok=True)
+    try:
+        subprocess.run(["git", "clone", "--quiet", "--no-checkout", url, part], check=True)
+        subprocess.run(["git", "-C", part, "checkout", "--quiet", "--detach",
+                        f"{commit}^{{commit}}"], check=True, capture_output=True)
+    except subprocess.CalledProcessError:
+        shutil.rmtree(part, ignore_errors=True)
+        die(f"{url} has no commit {commit} on its branches and tags")
+    os.rename(part, src)
 
 
 def check_tag_checkout(src, tag, key):
@@ -178,6 +209,128 @@ def check_tag_checkout(src, tag, key):
             "import that key into gpg's keyring, or build from a checkout with VTIUM=DIR")
 
 
+def check_commit_checkout(src, commit):
+    """Stops the build unless src is checked out at commit and holds no
+    change and no new file. A commit has no signature to check: the full
+    SHA names its tree, and the clone came from vtium's repository."""
+    def run(*args):
+        return subprocess.run(["git", "-C", src, *args], capture_output=True, text=True)
+
+    head = run("rev-parse", "HEAD").stdout.strip()
+    if head != commit:
+        die(f"{src} is at {head or 'no commit'}, not at {commit}; remove it to clone {commit} again")
+    if run("status", "--porcelain").stdout:
+        die(f"{src} has changes or new files, so it is not {commit} as published; remove it to clone {commit} again")
+
+
+class TreeBuild:
+    """How vtium's make install-tree is told to build for aarch64: the
+    sysroots fetched before it runs, the variables added to its
+    environment, and the variables named on make's command line."""
+
+    def __init__(self, how, fetch=(), env=None, args=()):
+        self.how = how
+        self.fetch = list(fetch)
+        self.env = dict(env or {})
+        self.args = list(args)
+
+
+# The line of vtium's Makefile that names the target make install-tree
+# builds for, from alpha.14 on.
+INSTALL_TARGET_LINE = re.compile(r"^INSTALL_TARGET[ \t]*:?=", re.M)
+
+
+def makefile_names_install_target(src):
+    with open(os.path.join(src, "Makefile"), encoding="utf-8") as f:
+        return bool(INSTALL_TARGET_LINE.search(f.read()))
+
+
+def install_target_build():
+    """A Makefile that names INSTALL_TARGET builds the install tree for it,
+    with the sysroot, the linker and pkg-config of that target."""
+    return TreeBuild("INSTALL_TARGET", args=[f"INSTALL_TARGET={TRIPLE}"])
+
+
+def x86_target_build(src, sysroot_dir):
+    """Builds the install tree for aarch64 through a Makefile that builds it
+    for x86_64 alone, by naming aarch64 as its X86_TARGET. This serves vtium
+    releases before alpha.14, whose Makefile has no INSTALL_TARGET.
+
+    X86_TARGET names the cargo target and the folders the binaries are
+    built in, and make install-tree checks their glibc and RELR there. The
+    Makefile still fetches only the amd64 sysroot, and gives the linker,
+    pkg-config and sysroot of the build to the x86_64 names alone, so the
+    aarch64 sysroot is fetched here and the aarch64 names are set in the
+    environment. The Makefile's x86_64 names would now give the aarch64
+    linker and pkg-config to the build scripts and proc macros, which cargo
+    builds for this x86_64 machine, so they are named on make's command
+    line, which outranks the Makefile, with the x86_64 tools and sysroot
+    they have in the release's own x86_64 build. The amd64 sysroot is
+    fetched here too, since those tools link against it. sysroot_dir(arch)
+    is the folder of vtium's sysroot for arch."""
+    wrap = os.path.join(src, "tools", "arm")
+    return TreeBuild(
+        "X86_TARGET",
+        fetch=["arm64", "amd64"],
+        env={
+            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER": f"{wrap}/{TRIPLE}-cc",
+            "PKG_CONFIG_aarch64_unknown_linux_gnu": f"{wrap}/{TRIPLE}-pkg-config",
+            "PKG_CONFIG_SYSROOT_DIR_aarch64_unknown_linux_gnu": sysroot_dir("arm64"),
+        },
+        args=[
+            f"X86_TARGET={TRIPLE}",
+            f"CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER={wrap}/{HOST_TRIPLE}-cc",
+            f"PKG_CONFIG_x86_64_unknown_linux_gnu={wrap}/{HOST_TRIPLE}-pkg-config",
+            f"PKG_CONFIG_SYSROOT_DIR_x86_64_unknown_linux_gnu={sysroot_dir('amd64')}",
+        ],
+    )
+
+
+def tree_build(src, sysroot_dir):
+    """The INSTALL_TARGET build when vtium's Makefile names INSTALL_TARGET,
+    else the X86_TARGET build."""
+    if makefile_names_install_target(src):
+        return install_target_build()
+    return x86_target_build(src, sysroot_dir)
+
+
+def sysroot(src, *args):
+    """Runs vtium's tools/arm/sysroot with args, and gives what it prints."""
+    return subprocess.run([os.path.join(src, "tools", "arm", "sysroot"), *args], cwd=src,
+                          check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+
+# The machine readelf -h names in the header of a program or library built
+# for aarch64.
+MACHINE = "AArch64"
+MACHINE_LINE = re.compile(r"^\s*Machine:\s*(.*?)\s*$", re.M)
+
+
+def check_machine(tree):
+    """Stops the build unless every ELF file the install tree stages under
+    usr/bin and usr/lib is a program or library for aarch64, as readelf -h
+    reads its header, and the tree stages at least one."""
+    found = 0
+    for top in ("usr/bin", "usr/lib"):
+        for dirpath, dirnames, filenames in os.walk(os.path.join(tree, top)):
+            dirnames.sort()
+            for name in sorted(filenames):
+                path = os.path.join(dirpath, name)
+                if os.path.islink(path):
+                    continue
+                with open(path, "rb") as f:
+                    if f.read(4) != b"\x7fELF":
+                        continue
+                found += 1
+                header = subprocess.run(["readelf", "-h", path], capture_output=True, text=True).stdout
+                machine = MACHINE_LINE.search(header)
+                if not machine or machine.group(1) != MACHINE:
+                    die(f"{path} is built for {machine.group(1) if machine else 'no machine readelf reads'}, "
+                        f"not {MACHINE}; vtium's make install-tree built it for another target")
+    if not found:
+        die(f"{tree} stages no program under usr/bin or usr/lib")
+
+
 def build_tree(src, out, tree):
     """Stages vtium's install tree for aarch64 in tree, through vtium's own
     Makefile, with the Rust builds in OUT/target."""
@@ -187,11 +340,18 @@ def build_tree(src, out, tree):
     # against their pins on every build.
     if subprocess.run(make + ["font-files-check"], env=env, capture_output=True).returncode:
         subprocess.run(make + ["font-files", "cullet-mono"], env=env, check=True)
+    build = tree_build(src, lambda arch: sysroot(src, "dir", arch))
+    print(f"demo: vtium's make install-tree builds for {TRIPLE} through its {build.how}",
+          file=sys.stderr)
+    for arch in build.fetch:
+        subprocess.run([os.path.join(src, "tools", "arm", "sysroot"), "fetch", arch], cwd=src,
+                       env=env, check=True)
+    env.update(build.env)
     shutil.rmtree(tree, ignore_errors=True)
-    subprocess.run(make + [
-        "install-tree", f"INSTALL_TARGET={TRIPLE}", f"FEATURES={FEATURES}",
-        f"FRITS={FRITS}", f"FRIT_LAYERS={FRIT_LAYERS}", f"DESTDIR={tree}",
-    ], env=env, check=True)
+    subprocess.run(make + ["install-tree", *build.args, f"FEATURES={FEATURES}",
+                           f"FRITS={FRITS}", f"FRIT_LAYERS={FRIT_LAYERS}", f"DESTDIR={tree}"],
+                   env=env, check=True)
+    check_machine(tree)
 
 
 class Stage:
@@ -443,6 +603,10 @@ def licence_list(stage, pins, components, vtium_rev, demo_rev):
 
 def pack(root, image, mtime):
     entries = newc.from_tree(root, ATTRS)
+    # The archive's own root, which from_tree leaves out. Without it the
+    # kernel leaves / at 1777, and vtium refuses every font and batch file
+    # under a folder other users can change.
+    entries.append(newc.Entry(".", "dir", 0o755))
     # The kernel opens /dev/console for init before init mounts /dev.
     entries.append(newc.Entry("dev/console", "char", 0o600, rdev=(5, 1)))
     raw = image + ".cpio"
@@ -456,18 +620,29 @@ def pack(root, image, mtime):
     return size
 
 
-def main():
+def parse_args(argv=None):
+    """The command line. One of --vtium, --tag and --commit names the vtium
+    to build, and --commit takes a full SHA, so that it names one commit
+    for as long as the repository has it."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("image")
     which = p.add_mutually_exclusive_group(required=True)
     which.add_argument("--vtium")
     which.add_argument("--tag")
+    which.add_argument("--commit")
     p.add_argument("--out", default=os.path.join(REPO, "out"))
     p.add_argument("--work")
     p.add_argument("--image")
     p.add_argument("--tree")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.commit is not None and not re.fullmatch(r"[0-9a-f]{40}", args.commit):
+        p.error(f"--commit {args.commit} is not a full commit SHA, 40 lowercase hex digits")
+    return args
+
+
+def main():
+    args = parse_args()
 
     out = os.path.abspath(args.out)
     work = os.path.abspath(args.work or os.path.join(out, "work"))
