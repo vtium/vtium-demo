@@ -2,7 +2,7 @@ name: ci
 
 # The check that main's branch rule can require: the job ci lints the
 # builder, runs its tests, and builds the demo image twice from a pinned vtium
-# commit with make check.
+# release tag with make check.
 #
 # release.yml calls this workflow too, with the tag of the vtium release it
 # publishes. Then the job also builds the image once more with make image,
@@ -16,6 +16,15 @@ on:
   pull_request:
   push:
     branches: [main]
+  # A run by hand can build a vtium commit that no release holds yet, to try
+  # the image against vtium's integration branch before vtium releases it.
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: A vtium commit to build, by its full SHA, in place of the pinned release tag. Empty builds the pinned tag.
+        type: string
+        required: false
+        default: ''
   workflow_call:
     inputs:
       tag:
@@ -33,16 +42,14 @@ permissions:
   contents: read
 
 env:
-  # A call from release.yml names the vtium release tag it builds.
-  VTIUM_TAG: ${{ inputs.tag }}
-  # The vtium commit that pull requests and pushes to main build against,
-  # by its full SHA, named in this one place. No vtium release builds the
-  # image yet, because make install-tree builds for aarch64 only from
-  # alpha.14 on, so this is a commit on vtium's integration branch that
-  # does. At the first release whose Makefile names INSTALL_TARGET
-  # (alpha.14), this pin moves back to a VTIUM_TAG of that release. Moving
-  # it is a pull request of its own, which this check then builds.
-  VTIUM_COMMIT: ${{ !inputs.tag && '6a6922d73122de29d4c16c96ebacdaa5e1f60452' || '' }}
+  # The vtium release tag to build: the one a call from release.yml names,
+  # or else the one pull requests and pushes to main build against, named
+  # in this one place. Moving the pin to a newer release is a pull request
+  # of its own, which this check then builds. A run by hand that names a
+  # commit builds that commit and no tag.
+  VTIUM_TAG: ${{ inputs.tag || (!inputs.commit && 'v0.1.0-alpha.13') || '' }}
+  # The vtium commit a run by hand names, by its full SHA.
+  VTIUM_COMMIT: ${{ inputs.commit || '' }}
   # The builder's folder for downloads, builds and the image. The Makefile
   # takes OUT from the environment; it is named here so that every step,
   # cache and hashFiles below reads the same path, inside the workspace.
@@ -110,9 +117,9 @@ jobs:
       # make check use it; each build checks it again, the tag's signature
       # included. A tag is cloned at its commit alone; a commit is cloned
       # whole, as build/demo.py clones it, so that any commit on a branch of
-      # vtium's is in it. vtium's make install-tree builds for aarch64 only
-      # from the release that adds INSTALL_TARGET to vtium's Makefile on, so
-      # the run fails on a tag or commit whose Makefile lacks it.
+      # vtium's is in it. build/demo.py reads the clone's Makefile and builds
+      # through INSTALL_TARGET where it is named, from alpha.14 on, and
+      # through X86_TARGET before that.
       - name: Clone vtium
         id: src
         run: |
@@ -136,10 +143,6 @@ jobs:
           src="$OUT/src/$name"
           echo "dir=$src" >> "$GITHUB_OUTPUT"
           echo "rel=out/src/$name" >> "$GITHUB_OUTPUT"
-          if ! grep -Eq '^INSTALL_TARGET[[:space:]]*:?=' "$src/Makefile"; then
-            echo "::error::vtium ${VTIUM_TAG:-$VTIUM_COMMIT}'s make install-tree cannot build for aarch64, so it cannot build the demo image."
-            exit 1
-          fi
 
       # The toolchain vtium's rust-toolchain.toml pins, with the aarch64
       # target the image's binaries are built for.

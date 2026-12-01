@@ -20,11 +20,18 @@ vtium build.
     commit     a clone of a vtium commit is used only at that commit, with
                no change; the commit is named by its full SHA, and never
                beside a tag
+    tree       vtium's make install-tree builds for aarch64 through
+               INSTALL_TARGET when vtium's Makefile names it, and through
+               X86_TARGET, with the sysroots, environment and command line
+               that needs, when it does not; the tree it stages holds no
+               program for another machine
 """
 
+import gzip
 import io
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -150,6 +157,23 @@ def make_deb(path, members):
     with open(path, "wb") as f:
         f.write(b"!<arch>\n" + ar_member("debian-binary", b"2.0\n")
                 + ar_member("data.tar", buf.getvalue()))
+
+
+class PackTest(unittest.TestCase):
+    def test_the_archive_sets_its_root_to_0755(self):
+        # Without an entry for ".", the kernel leaves / at 1777, and vtium
+        # refuses the image's fonts and batch file.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "root")
+            os.makedirs(os.path.join(root, "etc"))
+            os.makedirs(os.path.join(root, "dev"))
+            image = os.path.join(tmp, "image.cpio.gz")
+            demo.pack(root, image, 0)
+            with gzip.open(image) as f:
+                entries = newc.read(f.read())
+        self.assertEqual(entries[0].path, ".")
+        self.assertEqual((entries[0].kind, entries[0].mode, entries[0].uid, entries[0].gid),
+                         ("dir", 0o755, 0, 0))
 
 
 class UnpackTest(unittest.TestCase):
@@ -333,6 +357,7 @@ def good_image():
     E = newc.Entry
     copyright_text = (b"See /usr/share/common-licenses/GPL-2 and /usr/share/common-licenses/GPL.\n")
     return [
+        E(".", "dir", 0o755),
         E("dev", "dir", 0o755), E("dev/console", "char", 0o600, rdev=(5, 1)),
         E("etc", "dir", 0o755), E("etc/shadow", "file", 0o600, data=b""),
         E("home", "dir", 0o755), E("home/demo", "dir", 0o755, 1000, 1000),
@@ -384,7 +409,7 @@ class CheckImageTest(unittest.TestCase):
 
     def test_modes_fails_on_each_changed_owner_or_mode(self):
         for path, fields in [
-            ("etc/shadow", {"mode": 0o644}), ("root", {"mode": 0o755}),
+            (".", {"mode": 0o1777}), ("etc/shadow", {"mode": 0o644}), ("root", {"mode": 0o755}),
             ("home/demo", {"uid": 0}), ("tmp", {"mode": 0o755}),
             ("dev/console", {"mode": 0o666}), ("dev/console", {"rdev": (4, 1)}),
         ]:
@@ -580,3 +605,138 @@ class CommitTest(unittest.TestCase):
             alone = make(target, f"COMMIT={self.first}")
             self.assertEqual(alone.returncode, 0, alone.stderr)
             self.assertIn(f"--commit {self.first}", alone.stdout, target)
+
+
+def elf_header(machine):
+    """The 64-byte header of an ELF64 shared object for machine, the
+    header's e_machine: 62 for x86_64, 183 for aarch64."""
+    ident = b"\x7fELF\x02\x01\x01" + bytes(9)
+    return struct.pack("<16sHHIQQQIHHHHHH", ident, 3, machine, 1, 0, 0, 0, 0, 64, 56, 0, 64, 0, 0)
+
+
+X86_64, AARCH64 = 62, 183
+
+# The Makefile lines that tell the two builds apart. alpha.13's Makefile has
+# INSTALL_TARGET_DIR, and names INSTALL_TARGET in comments, but sets no
+# INSTALL_TARGET.
+BEFORE_ALPHA14 = (
+    "X86_TARGET := x86_64-unknown-linux-gnu\n"
+    "# make install-tree INSTALL_TARGET=aarch64-unknown-linux-gnu\n"
+    "INSTALL_TARGET_DIR := $(or $(CARGO_TARGET_DIR),target)/install\n"
+    "\t$(MAKE) INSTALL_TARGET=$(X86_TARGET)\n"
+)
+FROM_ALPHA14 = BEFORE_ALPHA14 + "INSTALL_TARGET := $(X86_TARGET)\n"
+
+
+class TreeTest(unittest.TestCase):
+    """build_tree against a vtium checkout that holds only a Makefile, with
+    every command it would run recorded instead."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.src = os.path.join(self.tmp, "vtium")
+        os.makedirs(self.src)
+        self.tree = os.path.join(self.tmp, "tree")
+
+    def makefile(self, text):
+        with open(os.path.join(self.src, "Makefile"), "w") as f:
+            f.write(text)
+
+    def build(self, makefile):
+        """Runs build_tree on a checkout with makefile, and gives the
+        commands it ran, each as (argv, env), and the tree it checked."""
+        self.makefile(makefile)
+        calls, checked = [], []
+
+        def run(argv, env=None, **kwargs):
+            calls.append((argv, env))
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        with mock.patch.object(demo.subprocess, "run", run), \
+                mock.patch.object(demo, "sysroot", lambda src, verb, arch: f"/sysroots/{arch}"), \
+                mock.patch.object(demo, "check_machine", checked.append):
+            quiet(demo.build_tree, self.src, os.path.join(self.tmp, "out"), self.tree)
+        self.assertEqual(checked, [self.tree])
+        return calls
+
+    def install_tree(self, calls):
+        """The make install-tree command, its variables, and its env."""
+        [(argv, env)] = [(a, e) for a, e in calls if "install-tree" in a]
+        return argv[argv.index("install-tree") + 1:], env
+
+    def fetches(self, calls):
+        return [a[2] for a, _ in calls if a[0].endswith("tools/arm/sysroot") and a[1] == "fetch"]
+
+    def test_a_makefile_without_install_target_builds_through_x86_target(self):
+        self.makefile(BEFORE_ALPHA14)
+        self.assertEqual(demo.tree_build(self.src, lambda arch: arch).how, "X86_TARGET")
+
+    def test_a_makefile_with_install_target_builds_through_it(self):
+        for line in ("INSTALL_TARGET := x", "INSTALL_TARGET=x", "INSTALL_TARGET\t:= x"):
+            self.makefile(BEFORE_ALPHA14 + line + "\n")
+            self.assertEqual(demo.tree_build(self.src, lambda arch: arch).how, "INSTALL_TARGET", line)
+
+    def test_the_install_target_build_names_install_target_alone(self):
+        calls = self.build(FROM_ALPHA14)
+        args, env = self.install_tree(calls)
+        self.assertIn(f"INSTALL_TARGET={demo.TRIPLE}", args)
+        self.assertFalse([a for a in args if a.startswith(("X86_TARGET=", "CARGO_", "PKG_CONFIG"))], args)
+        self.assertFalse([k for k in env if "AARCH64" in k.upper() and k not in os.environ], env)
+        # vtium's Makefile fetches the sysroot itself.
+        self.assertEqual(self.fetches(calls), [])
+        for want in (f"FEATURES={demo.FEATURES}", f"FRITS={demo.FRITS}",
+                     f"FRIT_LAYERS={demo.FRIT_LAYERS}", f"DESTDIR={self.tree}"):
+            self.assertIn(want, args)
+
+    def test_the_x86_target_build_retargets_the_x86_64_build(self):
+        calls = self.build(BEFORE_ALPHA14)
+        args, env = self.install_tree(calls)
+        wrap = os.path.join(self.src, "tools", "arm")
+        self.assertIn(f"X86_TARGET={demo.TRIPLE}", args)
+        self.assertFalse([a for a in args if a.startswith("INSTALL_TARGET=")], args)
+        # The aarch64 build links through the aarch64 tools and sysroot.
+        self.assertEqual(env["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER"],
+                         f"{wrap}/aarch64-unknown-linux-gnu-cc")
+        self.assertEqual(env["PKG_CONFIG_aarch64_unknown_linux_gnu"],
+                         f"{wrap}/aarch64-unknown-linux-gnu-pkg-config")
+        self.assertEqual(env["PKG_CONFIG_SYSROOT_DIR_aarch64_unknown_linux_gnu"], "/sysroots/arm64")
+        # The build scripts keep the x86_64 tools and sysroot, on make's
+        # command line, where they outrank the Makefile's own exports.
+        self.assertIn(f"CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER={wrap}/x86_64-unknown-linux-gnu-cc", args)
+        self.assertIn(f"PKG_CONFIG_x86_64_unknown_linux_gnu={wrap}/x86_64-unknown-linux-gnu-pkg-config", args)
+        self.assertIn("PKG_CONFIG_SYSROOT_DIR_x86_64_unknown_linux_gnu=/sysroots/amd64", args)
+        for want in (f"FEATURES={demo.FEATURES}", f"FRITS={demo.FRITS}",
+                     f"FRIT_LAYERS={demo.FRIT_LAYERS}", f"DESTDIR={self.tree}"):
+            self.assertIn(want, args)
+        # The aarch64 sysroot is fetched before make install-tree runs.
+        self.assertIn("arm64", self.fetches(calls))
+        first_make = next(i for i, (a, _) in enumerate(calls) if "install-tree" in a)
+        first_fetch = next(i for i, (a, _) in enumerate(calls) if a[0].endswith("tools/arm/sysroot"))
+        self.assertLess(first_fetch, first_make)
+
+    def stage(self, rel, data):
+        path = os.path.join(self.tree, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+
+    def test_the_machine_check_passes_a_tree_of_aarch64_programs(self):
+        self.stage("usr/bin/vtium", elf_header(AARCH64))
+        self.stage("usr/lib/x/libfoo.so", elf_header(AARCH64))
+        self.stage("usr/bin/script", b"#!/bin/sh\n")
+        os.symlink("vtium", os.path.join(self.tree, "usr/bin/link"))
+        quiet(demo.check_machine, self.tree)
+
+    def test_the_machine_check_refuses_an_x86_64_program(self):
+        for rel in ("usr/bin/vtium-config", "usr/lib/x/libfoo.so"):
+            shutil.rmtree(self.tree, ignore_errors=True)
+            self.stage("usr/bin/vtium", elf_header(AARCH64))
+            self.stage(rel, elf_header(X86_64))
+            with self.assertRaises(SystemExit, msg=rel):
+                quiet(demo.check_machine, self.tree)
+
+    def test_the_machine_check_refuses_a_tree_with_no_program(self):
+        self.stage("usr/bin/script", b"#!/bin/sh\n")
+        with self.assertRaises(SystemExit):
+            quiet(demo.check_machine, self.tree)
