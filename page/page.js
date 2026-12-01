@@ -8,8 +8,12 @@
 
 const $ = (id) => document.getElementById(id);
 
-// The display the guest gets: vtium draws on it with its CPU path.
-const DISPLAY = { width: 1024, height: 768, dpi: 96 };
+// The display the guest gets: vtium draws on it with its CPU path. It is
+// 1024 pixels wide, so the page shows it at 1:1, and 912 tall, so the
+// welcome's 48 rows of 19-pixel cells (Noto Sans Mono at 14 points) fit.
+// unkernel falls back to 640x480 past about 4 MiB of framebuffer, and
+// 1024x912 is 3.7 MB.
+const DISPLAY = { width: 1024, height: 912, dpi: 96 };
 // How much of the console the page keeps.
 const LOG_CHARS = 64 * 1024;
 
