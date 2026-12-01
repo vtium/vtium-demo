@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""Builds vtium-demo-aarch64.cpio.gz, the demo image: vtium's install tree
+for aarch64 with what it needs to boot into vtium, packed as one gzip
+compressed newc cpio initramfs.
+
+    demo.py image --vtium DIR    build from the vtium checkout DIR
+    demo.py image --tag TAG      build from vtium's tag TAG, cloned once
+
+Options:
+    --out DIR     the folder for downloads, builds and the image
+                  (default: out/ beside build/)
+    --work DIR    the folder the image is staged in (default: OUT/work)
+    --image PATH  the image to write (default: OUT/vtium-demo-aarch64.cpio.gz)
+    --tree DIR    use the install tree already staged in DIR, and build none
+
+The steps:
+1. vtium's `make install-tree` stages the tree for aarch64-unknown-linux-gnu
+   with FEATURES='images bidi filters', and with the font sets of the locale
+   mode scripts beside the console's own.
+2. Each input pins.tsv names is fetched and checked (fetch.py).
+3. The image's root is staged: the tree, busybox as init, login and the
+   basic commands, bash, the C library and the other libraries the
+   binaries need, xkb's data, the locale data of the locale mode scripts'
+   locales, the Noto fonts those scripts' font sets name and a list that
+   activates them, the sample pictures, the locale mode scripts, guest/ (the
+   files of the guest system itself), and the licence list.
+4. The root is packed in path order, every entry owned by root unless
+   ATTRS says otherwise, every time SOURCE_DATE_EPOCH, and gzip -n
+   compresses it. SOURCE_DATE_EPOCH defaults to the time of vtium's commit.
+   Two builds from the same inputs give the same bytes.
+"""
+
+import argparse
+import fnmatch
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fetch  # noqa: E402
+import newc  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+IMAGE_NAME = "vtium-demo-aarch64.cpio.gz"
+TRIPLE = "aarch64-unknown-linux-gnu"
+LIBDIR = "usr/lib/aarch64-linux-gnu"
+VTIUM_URL = "https://github.com/vtium/vtium"
+
+# What vtium's make install-tree builds: the features the prototype showed,
+# and the console's font sets with those the locale mode scripts switch to.
+FEATURES = "images bidi filters"
+FRITS = "terminus cullet-mono jetbrains-mono unifont-icons unscii-icons noto-arabic noto-cjk-jp noto-hebrew noto-indic"
+FRIT_LAYERS = "nerd-symbols nerd-symbols-small noto-emoji noto-emoji-small unifont arabic cjk-jp hebrew indic"
+
+# The locales of vtium's locale mode scripts in tools/vt/locale/, as glibc
+# names their folders. Hindi has UTF-8 alone, so its folder carries no
+# codeset, and glibc finds it for hi_IN.UTF-8 too.
+LOCALES = ["ar_EG.utf8", "de_DE.utf8", "he_IL.utf8", "hi_IN", "ja_JP.utf8"]
+
+# The files the image takes from each Debian package: the path in the
+# package, then the path in the image. A link in the package is followed,
+# so the image holds the file it names.
+DEB_FILES = {
+    "libc6": [(f"lib/aarch64-linux-gnu/{f}", f"{LIBDIR}/{f}") for f in (
+        "ld-linux-aarch64.so.1", "libc.so.6", "libm.so.6",
+        "libpthread.so.0", "libdl.so.2", "librt.so.1",
+    )],
+    "libgcc-s1": [("lib/aarch64-linux-gnu/libgcc_s.so.1", f"{LIBDIR}/libgcc_s.so.1")],
+    "gcc-12-base": [],
+    "libtinfo6": [("lib/aarch64-linux-gnu/libtinfo.so.6", f"{LIBDIR}/libtinfo.so.6")],
+    "libudev1": [(f"{LIBDIR}/libudev.so.1", f"{LIBDIR}/libudev.so.1")],
+    "libxkbcommon0": [(f"{LIBDIR}/libxkbcommon.so.0", f"{LIBDIR}/libxkbcommon.so.0")],
+    "busybox-static": [("bin/busybox", "usr/bin/busybox")],
+    "bash": [("bin/bash", "usr/bin/bash")],
+    # C.UTF-8, the profile's default locale.
+    "libc-bin": [("usr/lib/locale/C.utf8", "usr/lib/locale/C.utf8")],
+    "locales-all": [(f"usr/lib/locale/{loc}", f"usr/lib/locale/{loc}") for loc in LOCALES],
+    "xkb-data": [("usr/share/X11/xkb", "usr/share/X11/xkb")],
+}
+
+# The fonts the image takes from each font release: the member of the
+# release's archive, then the file's name in the image's font folder. The
+# Regular and Bold faces of each family the locale mode scripts' font sets
+# name, Noto Sans CJK JP's Regular face alone, since each of its faces is
+# 16 MB, and the release's licence text.
+NOTO = "usr/share/fonts/noto"
+NOTO_CJK = "usr/share/fonts/noto-cjk"
+NOTO_FAMILIES = {
+    "noto-sans-mono": "NotoSansMono",
+    "noto-sans-arabic": "NotoSansArabic",
+    "noto-sans-hebrew": "NotoSansHebrew",
+    "noto-sans-devanagari": "NotoSansDevanagari",
+    "noto-sans-bengali": "NotoSansBengali",
+    "noto-sans-gurmukhi": "NotoSansGurmukhi",
+    "noto-sans-gujarati": "NotoSansGujarati",
+    "noto-sans-oriya": "NotoSansOriya",
+    "noto-sans-tamil": "NotoSansTamil",
+    "noto-sans-telugu": "NotoSansTelugu",
+    "noto-sans-kannada": "NotoSansKannada",
+    "noto-sans-malayalam": "NotoSansMalayalam",
+    "noto-sans-sinhala": "NotoSansSinhala",
+}
+# Three releases keep their licence one folder up, as ../OFL.txt.
+NOTO_LICENCE = {"noto-sans-gurmukhi": "../OFL.txt", "noto-sans-tamil": "../OFL.txt",
+                "noto-sans-malayalam": "../OFL.txt"}
+
+# The image's entries whose owner or mode differ from the default, which is
+# root's, 0755 for a folder and a file its owner may run, 0644 for any
+# other file: path -> (mode, uid, gid).
+ATTRS = {
+    "tmp": (0o1777, 0, 0),
+    "root": (0o700, 0, 0),
+    "etc/shadow": (0o600, 0, 0),
+    "home/demo": (0o755, 1000, 1000),
+}
+
+# The folders the guest mounts its file systems on, and the others it needs
+# from the start.
+EMPTY_DIRS = ["dev", "proc", "sys", "run", "tmp", "root", "home/demo", "var/log", "mnt"]
+
+LICENCE_LIST = "usr/share/vtium-demo/licences.tsv"
+BATCH_LIST = "usr/share/vtium/batch.d/vtium-demo.conf"
+PICTURES = "usr/share/vtium-demo/pictures"
+LOCALE_SCRIPTS = "usr/share/vtium-demo/locale"
+
+
+def die(msg):
+    print(f"demo: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def git(src, *args):
+    return subprocess.run(["git", "-C", src, *args], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def vtium_checkout(args, out):
+    """The vtium checkout to build from: --vtium, or a clone of --tag."""
+    if args.vtium:
+        return os.path.abspath(args.vtium)
+    src = os.path.join(out, "src", f"vtium-{args.tag}")
+    if not os.path.isdir(src):
+        os.makedirs(os.path.dirname(src), exist_ok=True)
+        subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", args.tag,
+                        f"{VTIUM_URL}.git", src], check=True)
+    return src
+
+
+def build_tree(src, out, tree):
+    """Stages vtium's install tree for aarch64 in tree, through vtium's own
+    Makefile, with the Rust builds in OUT/target."""
+    env = dict(os.environ, CARGO_TARGET_DIR=os.path.join(out, "target"))
+    make = ["make", "--no-print-directory", "-C", src]
+    # The font files every install tree carries: staged once, and checked
+    # against their pins on every build.
+    if subprocess.run(make + ["font-files-check"], env=env, capture_output=True).returncode:
+        subprocess.run(make + ["font-files", "cullet-mono"], env=env, check=True)
+    shutil.rmtree(tree, ignore_errors=True)
+    subprocess.run(make + [
+        "install-tree", f"INSTALL_TARGET={TRIPLE}", f"FEATURES={FEATURES}",
+        f"FRITS={FRITS}", f"FRIT_LAYERS={FRIT_LAYERS}", f"DESTDIR={tree}",
+    ], env=env, check=True)
+
+
+class Stage:
+    """The image's root as it is staged, with the component each file and
+    link comes from, which the licence list names."""
+
+    def __init__(self, root):
+        self.root = root
+        self.component = {}
+
+    def path(self, rel):
+        return os.path.join(self.root, rel)
+
+    def _claim(self, rel, component):
+        if rel in self.component:
+            die(f"{rel} is staged twice, from {self.component[rel]} and from {component}")
+        if os.path.lexists(self.path(rel)):
+            die(f"{rel} is already in the image's root")
+        self.component[rel] = component
+        os.makedirs(os.path.dirname(self.path(rel)) or self.root, exist_ok=True)
+
+    def file(self, src, rel, component, follow=True):
+        """Copies the file src to rel. A link is copied as a link unless
+        follow is set, in which case the file it names is copied."""
+        if os.path.isdir(src) and (follow or not os.path.islink(src)):
+            for name in sorted(os.listdir(src)):
+                self.file(os.path.join(src, name), f"{rel}/{name}", component, follow)
+            os.makedirs(self.path(rel), exist_ok=True)
+            return
+        self._claim(rel, component)
+        if os.path.islink(src) and not follow:
+            os.symlink(os.readlink(src), self.path(rel))
+        else:
+            shutil.copyfile(src, self.path(rel))
+            shutil.copymode(src, self.path(rel))
+
+    def data(self, rel, data, component, mode=0o644):
+        self._claim(rel, component)
+        with open(self.path(rel), "wb") as f:
+            f.write(data)
+        os.chmod(self.path(rel), mode)
+
+    def link(self, rel, target, component):
+        self._claim(rel, component)
+        os.symlink(target, self.path(rel))
+
+    def files(self):
+        return sorted(self.component)
+
+    def share_copies(self, prefix):
+        """Replaces each file under prefix that holds the same bytes as an
+        earlier one, in path order, with a link to that one. glibc's
+        locales share most of their data, as links between their folders
+        in the package."""
+        first = {}
+        for rel in self.files():
+            full = self.path(rel)
+            if not rel.startswith(prefix + "/") or os.path.islink(full):
+                continue
+            with open(full, "rb") as f:
+                digest = hashlib.sha256(f.read()).hexdigest()
+            if digest in first:
+                os.remove(full)
+                os.symlink(os.path.relpath(self.path(first[digest]), os.path.dirname(full)), full)
+            else:
+                first[digest] = rel
+
+
+def read_licences(path):
+    components, rules = {}, []
+    with open(path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            line = line.rstrip("\n")
+            if not line or line.startswith("#"):
+                continue
+            cols = line.split("\t")
+            if cols[0] == "component" and len(cols) == 4:
+                components[cols[1]] = (cols[2], cols[3])
+            elif cols[0] == "path" and len(cols) == 3:
+                rules.append((cols[1], cols[2]))
+            else:
+                die(f"{path}:{n}: a row is a component row of 4 columns or a path row of 3")
+    for pattern, component in rules:
+        if component not in components:
+            die(f"{path}: the path row {pattern} names {component}, which has no component row")
+    return components, rules
+
+
+def classify(rules, rel, catch_all=True):
+    for pattern, component in rules:
+        if pattern == "*" and not catch_all:
+            continue
+        if fnmatch.fnmatchcase(rel, pattern):
+            return component
+    die(f"build/licences.tsv gives {rel} to no component")
+
+
+def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules):
+    # vtium's install tree.
+    for dirpath, dirnames, filenames in os.walk(tree):
+        dirnames.sort()
+        for name in sorted(filenames + [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]):
+            full = os.path.join(dirpath, name)
+            rel = os.path.relpath(full, tree)
+            stage.file(full, rel, classify(licence_rules, rel), follow=False)
+
+    # The Debian packages: unpacked, and the files DEB_FILES names taken,
+    # with each package's copyright file.
+    for name, files in DEB_FILES.items():
+        pin = pins[name]
+        unpacked = os.path.join(inputs_dir, name)
+        shutil.rmtree(unpacked, ignore_errors=True)
+        fetch.unpack_deb(fetch.fetch(pin, downloads), unpacked)
+        for inner, rel in files:
+            path = os.path.join(unpacked, inner)
+            if not os.path.lexists(path):
+                die(f"{name} {pin.version} has no {inner}")
+            stage.file(path, rel, name, follow=True)
+        doc = os.path.join(unpacked, "usr/share/doc", name)
+        if os.path.islink(doc):
+            # libgcc-s1's folder is a link to gcc-12-base's, which the
+            # image takes too.
+            if os.readlink(doc) not in DEB_FILES:
+                die(f"{name}'s documentation is in {os.readlink(doc)}, which the image does not take")
+            stage.link(f"usr/share/doc/{name}", os.readlink(doc), name)
+        else:
+            stage.file(os.path.join(doc, "copyright"), f"usr/share/doc/{name}/copyright", name)
+
+    stage.share_copies("usr/lib/locale")
+
+    # The fonts, each release's licence text, and the list that activates
+    # the fonts, so that vtium's font helper may read them.
+    fonts = []
+    for name, family in NOTO_FAMILIES.items():
+        archive = fetch.fetch(pins[name], downloads)
+        for face in ("Regular", "Bold"):
+            rel = f"{NOTO}/{family}-{face}.ttf"
+            stage.data(rel, fetch.read_zip_member(archive, f"{family}/hinted/ttf/{family}-{face}.ttf"), name)
+            fonts.append(rel)
+        stage.data(f"usr/share/licenses/{name}/OFL.txt",
+                   fetch.read_zip_member(archive, NOTO_LICENCE.get(name, "OFL.txt")), name)
+    archive = fetch.fetch(pins["noto-sans-cjk-jp"], downloads)
+    rel = f"{NOTO_CJK}/NotoSansCJKjp-Regular.otf"
+    stage.data(rel, fetch.read_zip_member(archive, "NotoSansCJKjp-Regular.otf"), "noto-sans-cjk-jp")
+    fonts.append(rel)
+    stage.data("usr/share/licenses/noto-sans-cjk-jp/LICENSE",
+               fetch.read_zip_member(archive, "LICENSE"), "noto-sans-cjk-jp")
+    rel = f"{NOTO}/NotoColorEmoji.ttf"
+    stage.file(fetch.fetch(pins["noto-color-emoji"], downloads), rel, "noto-color-emoji")
+    fonts.append(rel)
+    stage.file(fetch.fetch(pins["noto-color-emoji-licence"], downloads),
+               "usr/share/licenses/noto-color-emoji/LICENSE", "noto-color-emoji-licence")
+    batch = (
+        "# The fonts the demo image carries for the font sets of vtium's locale mode\n"
+        "# scripts. vtium-demo's builder wrote this list, and vtium reads it beside\n"
+        "# /etc/vtium/batch.conf, so these fonts are active from the first start.\n\n"
+        + "".join(f"/{f}\n" for f in sorted(fonts))
+    )
+    stage.data(BATCH_LIST, batch.encode(), "vtium-demo")
+
+    # The sample pictures and the locale mode scripts, from vtium's source.
+    photos = os.path.join(src, "tools/tier3/showcase-photos")
+    for name in sorted(os.listdir(photos)):
+        rel = f"{PICTURES}/{name}"
+        stage.file(os.path.join(photos, name), rel, classify(licence_rules, rel, catch_all=False))
+    scripts = os.path.join(src, "tools/vt/locale")
+    for name in sorted(os.listdir(scripts)):
+        if name.endswith(".sh"):
+            stage.file(os.path.join(scripts, name), f"{LOCALE_SCRIPTS}/{name}", "vtium")
+
+    # The guest system's own files, then the links and folders it boots
+    # with. The kernel runs /init, which is busybox's init; /usr is merged,
+    # so the loader the binaries name, /lib/ld-linux-aarch64.so.1, is found
+    # through lib.
+    guest = os.path.join(REPO, "guest")
+    for dirpath, dirnames, filenames in os.walk(guest):
+        dirnames.sort()
+        for name in sorted(filenames):
+            full = os.path.join(dirpath, name)
+            stage.file(full, os.path.relpath(full, guest), "vtium-demo", follow=False)
+    for rel, target in [
+        ("bin", "usr/bin"), ("sbin", "usr/sbin"), ("lib", "usr/lib"),
+        ("init", "usr/bin/busybox"), ("usr/bin/sh", "busybox"),
+        ("usr/sbin/init", "../bin/busybox"),
+        ("usr/lib/ld-linux-aarch64.so.1", "aarch64-linux-gnu/ld-linux-aarch64.so.1"),
+    ]:
+        stage.link(rel, target, "vtium-demo")
+    for rel in EMPTY_DIRS:
+        os.makedirs(stage.path(rel), exist_ok=True)
+
+
+def licence_list(stage, pins, components, vtium_rev, demo_rev):
+    rows = []
+    for rel in stage.files() + [LICENCE_LIST]:
+        name = stage.component.get(rel, "vtium-demo")
+        if name in pins:
+            pin = pins[name]
+            version, licence, source = pin.version, pin.licence, pin.source
+        else:
+            licence, source = components[name]
+            version = {"vtium": vtium_rev, "vtium-demo": demo_rev}.get(name, "-")
+        source = source.replace("{vtium}", vtium_rev).replace("{demo}", demo_rev)
+        rows.append(f"/{rel}\t{name}\t{version}\t{licence}\t{source}\n")
+    head = (
+        "# The licence of every file in this image, and where its source is. vtium-demo's\n"
+        "# builder wrote this list. The columns: the file, the component it comes from,\n"
+        "# the component's version, its licence, and where the source of that version is.\n"
+        "# The licence texts are in /usr/share/licenses and /usr/share/doc.\n"
+    )
+    return (head + "".join(sorted(rows))).encode()
+
+
+def pack(root, image, mtime):
+    entries = newc.from_tree(root, ATTRS)
+    # The kernel opens /dev/console for init before init mounts /dev.
+    entries.append(newc.Entry("dev/console", "char", 0o600, rdev=(5, 1)))
+    raw = image + ".cpio"
+    with open(raw, "wb") as f:
+        size = newc.write(entries, f, mtime)
+    os.makedirs(os.path.dirname(image) or ".", exist_ok=True)
+    with open(raw, "rb") as f, open(image + ".part", "wb") as gz:
+        subprocess.run(["gzip", "-n", "-9", "-c"], stdin=f, stdout=gz, check=True)
+    os.rename(image + ".part", image)
+    os.remove(raw)
+    return size
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("image")
+    which = p.add_mutually_exclusive_group(required=True)
+    which.add_argument("--vtium")
+    which.add_argument("--tag")
+    p.add_argument("--out", default=os.path.join(REPO, "out"))
+    p.add_argument("--work")
+    p.add_argument("--image")
+    p.add_argument("--tree")
+    args = parser.parse_args()
+
+    out = os.path.abspath(args.out)
+    work = os.path.abspath(args.work or os.path.join(out, "work"))
+    image = os.path.abspath(args.image or os.path.join(out, IMAGE_NAME))
+    downloads = os.path.join(out, "downloads")
+    src = vtium_checkout(args, out)
+    vtium_rev = git(src, "rev-parse", "HEAD")
+    if git(src, "status", "--porcelain", "--untracked-files=no"):
+        print(f"demo: note: {src} has changes not committed, so the image is not {vtium_rev}'s",
+              file=sys.stderr)
+    demo_rev = git(REPO, "rev-parse", "HEAD")
+    mtime = int(os.environ.get("SOURCE_DATE_EPOCH") or git(src, "log", "-1", "--format=%ct"))
+
+    tree = os.path.abspath(args.tree) if args.tree else os.path.join(work, "tree")
+    if not args.tree:
+        build_tree(src, out, tree)
+    try:
+        pins = fetch.read_pins(os.path.join(HERE, "pins.tsv"), os.path.join(src, "tools/arm/pin.tsv"))
+    except fetch.PinError as e:
+        die(str(e))
+    components, rules = read_licences(os.path.join(HERE, "licences.tsv"))
+
+    root = os.path.join(work, "root")
+    shutil.rmtree(root, ignore_errors=True)
+    os.makedirs(root)
+    stage = Stage(root)
+    try:
+        stage_root(stage, src, tree, pins, os.path.join(work, "inputs"), downloads, rules)
+    except fetch.PinError as e:
+        die(str(e))
+    stage.data(LICENCE_LIST, licence_list(stage, pins, components, vtium_rev, demo_rev), "vtium-demo")
+
+    size = pack(root, image, mtime)
+    print(f"demo: {image}: {os.path.getsize(image)} bytes, {size} unpacked, "
+          f"vtium {vtium_rev[:12]}, SOURCE_DATE_EPOCH {mtime}")
+
+
+if __name__ == "__main__":
+    main()

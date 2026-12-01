@@ -1,0 +1,4 @@
+# The login shell's settings in the vtium demo image.
+export PATH=/usr/local/bin:/usr/bin:/usr/sbin
+export LANG=C.UTF-8
+PS1='\u@\h:\w\$ '

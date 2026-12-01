@@ -1,0 +1,39 @@
+# vtium-demo's task runner; `make help` lists the targets.
+#
+# The image is built from a vtium checkout, VTIUM=DIR, or from a vtium tag,
+# TAG=TAG, which the builder clones once into OUT/src. OUT holds the
+# downloads, the Rust builds and the image: on a machine with the build
+# volume /data/1/cargo, OUT is /data/1/cargo/vtium/vtium-demo, and elsewhere
+# out/ beside this file.
+
+.DEFAULT_GOAL := help
+
+BUILD_VOLUME := /data/1/cargo
+OUT ?= $(if $(wildcard $(BUILD_VOLUME)/.),$(BUILD_VOLUME)/vtium/vtium-demo,$(CURDIR)/out)
+VTIUM ?=
+TAG ?=
+PY := python3 -E -s
+
+ifneq ($(TAG),)
+SOURCE := --tag $(TAG)
+VTIUM_SRC := $(OUT)/src/vtium-$(TAG)
+else
+SOURCE := --vtium $(VTIUM)
+VTIUM_SRC := $(VTIUM)
+endif
+
+define need-source
+@[ -n '$(VTIUM)$(TAG)' ] || { echo "name the vtium to build: make $@ VTIUM=DIR or make $@ TAG=TAG" >&2; exit 1; }
+endef
+
+.PHONY: help image check
+help: ## List the targets
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-8s %s\n", $$1, $$2}'
+
+image: ## Build OUT/vtium-demo-aarch64.cpio.gz from VTIUM=DIR or TAG=TAG
+	$(need-source)
+	$(PY) build/demo.py image $(SOURCE) --out $(OUT)
+
+check: ## Build the image twice from VTIUM=DIR or TAG=TAG, check that both are the same bytes, and check the image's licence list, locale mode scripts and binaries
+	$(need-source)
+	tests/check $(OUT) $(VTIUM_SRC) $(SOURCE)

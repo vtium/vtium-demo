@@ -1,0 +1,56 @@
+# The inputs the builder adds to vtium's install tree, each pinned by the
+# SHA-256 of its download. build/fetch.py downloads each input into a folder
+# of its own and refuses one whose SHA-256 differs from its row.
+#
+# The settings rows name the Debian archive the deb rows come from:
+# `archive` is Debian's main archive, which a CDN serves, and `snapshot` a
+# dated copy of it that never changes. A deb is fetched from the main
+# archive while it still serves the pinned version, and from the snapshot
+# after. build/resolve reads the deb rows again from the snapshot's index,
+# which it verifies against `key`, the Debian archive key that signs the
+# suite's InRelease. vtium's tools/arm/pin.tsv names the same archive,
+# snapshot and key.
+#
+# The input rows have seven columns:
+#   kind     deb: a Debian package for arm64 or all architectures;
+#            vtium: a Debian package that vtium's tools/arm/pin.tsv pins
+#            for arm64, the version, URL and SHA-256 taken from there;
+#            file: a file fetched as it is, a release archive or a font.
+#   name     the input's name, which the licence list names too
+#   version  the version the row pins
+#   url      where the file is fetched from
+#   sha256   the SHA-256 of the file
+#   licence  the licence of what the image takes from the input, as an
+#            SPDX expression
+#   source   where the input's source is, at that version
+archive	https://deb.debian.org/debian
+snapshot	https://snapshot.debian.org/archive/debian/20261020T000000Z
+suite	bookworm
+key	04B54C3CDCA79751B16BC6B5225629DF75B188BD
+deb	busybox-static	1:1.35.0-4+deb12u1+b1	https://deb.debian.org/debian/pool/main/b/busybox/busybox-static_1.35.0-4+deb12u1+b1_arm64.deb	732c9135564fc71337e0e05fb4da4d11e6c28c1834bce3e405e575afef2a52f5	GPL-2.0-only	https://snapshot.debian.org/package/busybox/1:1.35.0-4+deb12u1/
+deb	bash	5.2.15-2+b13	https://deb.debian.org/debian/pool/main/b/bash/bash_5.2.15-2+b13_arm64.deb	fdb470b5ec1773b90014138bfc1deda4505c1c23e7f5731e8b527c636ac03385	GPL-3.0-or-later	https://snapshot.debian.org/package/bash/5.2.15-2/
+deb	xkb-data	2.35.1-1	https://deb.debian.org/debian/pool/main/x/xkeyboard-config/xkb-data_2.35.1-1_all.deb	28a79c61b785f403da93af58c39aed13c022032935e3e54362c6707169cfe982	MIT AND HPND	https://snapshot.debian.org/package/xkeyboard-config/2.35.1-1/
+deb	locales-all	2.36-9+deb12u14	https://deb.debian.org/debian/pool/main/g/glibc/locales-all_2.36-9+deb12u14_arm64.deb	da3c995c891ac5cceb84049774ddfb6041c25b82effd23e772a48f9d9b381c53	LGPL-2.1-or-later	https://snapshot.debian.org/package/glibc/2.36-9+deb12u14/
+deb	libc-bin	2.36-9+deb12u14	https://deb.debian.org/debian/pool/main/g/glibc/libc-bin_2.36-9+deb12u14_arm64.deb	65166ea54c05213c4f48d889138179f1b7345edd05031a9af276aa5fb4a45c05	LGPL-2.1-or-later	https://snapshot.debian.org/package/glibc/2.36-9+deb12u14/
+vtium	libc6	-	-	-	LGPL-2.1-or-later	https://snapshot.debian.org/package/glibc/
+vtium	libgcc-s1	-	-	-	GPL-3.0-or-later WITH GCC-exception-3.1	https://snapshot.debian.org/package/gcc-12/
+vtium	gcc-12-base	-	-	-	GPL-3.0-or-later WITH GCC-exception-3.1	https://snapshot.debian.org/package/gcc-12/
+vtium	libudev1	-	-	-	LGPL-2.1-or-later	https://snapshot.debian.org/package/systemd/
+vtium	libxkbcommon0	-	-	-	MIT	https://snapshot.debian.org/package/libxkbcommon/
+vtium	libtinfo6	-	-	-	X11-distribute-modifications-variant	https://snapshot.debian.org/package/ncurses/
+file	noto-sans-mono	2.014	https://github.com/notofonts/latin-greek-cyrillic/releases/download/NotoSansMono-v2.014/NotoSansMono-v2.014.zip	090cf6c5e03f337a755630ca888b1fef463e64ae7b33ee134e9309c05f978732	OFL-1.1	https://github.com/notofonts/latin-greek-cyrillic/releases/tag/NotoSansMono-v2.014
+file	noto-sans-arabic	2.013	https://github.com/notofonts/arabic/releases/download/NotoSansArabic-v2.013/NotoSansArabic-v2.013.zip	1301aceaea84c501cf2e6dcfb3182e2328c8eae5725817fcb239672bda7154f1	OFL-1.1	https://github.com/notofonts/arabic/releases/tag/NotoSansArabic-v2.013
+file	noto-sans-hebrew	3.001	https://github.com/notofonts/hebrew/releases/download/NotoSansHebrew-v3.001/NotoSansHebrew-v3.001.zip	df0a71814b4e63644cf40fcc4529111b61266b7a2dafbe95068b29a7520cc3cb	OFL-1.1	https://github.com/notofonts/hebrew/releases/tag/NotoSansHebrew-v3.001
+file	noto-sans-devanagari	2.007	https://github.com/notofonts/devanagari/releases/download/NotoSansDevanagari-v2.007/NotoSansDevanagari-v2.007.zip	820c7da45b1e63562cb41c0a8cac5d9a4202312043a3a040ed1325857ef469b1	OFL-1.1	https://github.com/notofonts/devanagari/releases/tag/NotoSansDevanagari-v2.007
+file	noto-sans-bengali	3.011	https://github.com/notofonts/bengali/releases/download/NotoSansBengali-v3.011/NotoSansBengali-v3.011.zip	2aca24bf71665e66c32e14862ee58857dd8b8b07b6321ec7c96f3121ad6683b1	OFL-1.1	https://github.com/notofonts/bengali/releases/tag/NotoSansBengali-v3.011
+file	noto-sans-gurmukhi	2.004	https://github.com/notofonts/gurmukhi/releases/download/NotoSansGurmukhi-v2.004/NotoSansGurmukhi-v2.004.zip	a55ee5ee831ce3a4bb73bdc46bd0a02db6eb9445c370a0afbc529379ed8cea52	OFL-1.1	https://github.com/notofonts/gurmukhi/releases/tag/NotoSansGurmukhi-v2.004
+file	noto-sans-gujarati	2.106	https://github.com/notofonts/gujarati/releases/download/NotoSansGujarati-v2.106/NotoSansGujarati-v2.106.zip	a4ff1dd03a4998ba08ee7ee43be2aca7594a884982049e48c25ccc48991474ed	OFL-1.1	https://github.com/notofonts/gujarati/releases/tag/NotoSansGujarati-v2.106
+file	noto-sans-oriya	2.007	https://github.com/notofonts/oriya/releases/download/NotoSansOriya-v2.007/NotoSansOriya-v2.007.zip	025b637e2d391f422ae12f4eb365876ce3b195283025ababb74ecf6baae35442	OFL-1.1	https://github.com/notofonts/oriya/releases/tag/NotoSansOriya-v2.007
+file	noto-sans-tamil	2.004	https://github.com/notofonts/tamil/releases/download/NotoSansTamil-v2.004/NotoSansTamil-v2.004.zip	f8284e0f200a7f29a439b4ec88280d864b2b31f8479111c5b658ba6da38b3005	OFL-1.1	https://github.com/notofonts/tamil/releases/tag/NotoSansTamil-v2.004
+file	noto-sans-telugu	2.005	https://github.com/notofonts/telugu/releases/download/NotoSansTelugu-v2.005/NotoSansTelugu-v2.005.zip	3553e00ca341dc06f4a143c604dd93a1342553169b5a06dc8b0ff50ab6eba0a2	OFL-1.1	https://github.com/notofonts/telugu/releases/tag/NotoSansTelugu-v2.005
+file	noto-sans-kannada	2.006	https://github.com/notofonts/kannada/releases/download/NotoSansKannada-v2.006/NotoSansKannada-v2.006.zip	902b1b92018f7c96862d68d0a39ef03b978203cd4c3f55d6760f597657b51c44	OFL-1.1	https://github.com/notofonts/kannada/releases/tag/NotoSansKannada-v2.006
+file	noto-sans-malayalam	2.104	https://github.com/notofonts/malayalam/releases/download/NotoSansMalayalam-v2.104/NotoSansMalayalam-v2.104.zip	2ebd31e79f2893025d659def7784e0ec3557e7ff9ac105adcc82d35782913bf2	OFL-1.1	https://github.com/notofonts/malayalam/releases/tag/NotoSansMalayalam-v2.104
+file	noto-sans-sinhala	3.000	https://github.com/notofonts/sinhala/releases/download/NotoSansSinhala-v3.000/NotoSansSinhala-v3.000.zip	25b2c787e0b34b82ccedce026e6519cc535394a6bd8520d5a1df45c233807d8a	OFL-1.1	https://github.com/notofonts/sinhala/releases/tag/NotoSansSinhala-v3.000
+file	noto-sans-cjk-jp	2.004	https://github.com/notofonts/noto-cjk/releases/download/Sans2.004/06_NotoSansCJKjp.zip	bf5b26feb83ee02533d4eb4a127bd90ed9d42bdd7ca7cb6e4030b2f21ef55cc5	OFL-1.1	https://github.com/notofonts/noto-cjk/releases/tag/Sans2.004
+file	noto-color-emoji	2.051	https://raw.githubusercontent.com/googlefonts/noto-emoji/v2.051/fonts/NotoColorEmoji.ttf	72a635cb3d2f3524c51620cdde406b217204e8a6a06c6a096ff8ed4b5fd6e27b	OFL-1.1	https://github.com/googlefonts/noto-emoji/releases/tag/v2.051
+file	noto-color-emoji-licence	2.051	https://raw.githubusercontent.com/googlefonts/noto-emoji/v2.051/fonts/LICENSE	6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2	OFL-1.1	https://github.com/googlefonts/noto-emoji/tree/v2.051/fonts

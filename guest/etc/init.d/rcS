@@ -1,0 +1,22 @@
+#!/bin/sh
+# The demo image's start script, which busybox's init runs once before it
+# starts vtium. It mounts the kernel's file systems, makes the links to
+# busybox's commands, and names the machine.
+
+# busybox's --install reads /proc/self/exe, so /proc comes first.
+/usr/bin/busybox mount -t proc proc /proc
+/usr/bin/busybox --install -s
+mount -t sysfs sysfs /sys
+# devtmpfs gives the device nodes; on a kernel without it, mdev makes them.
+mount -t devtmpfs devtmpfs /dev || mdev -s
+mkdir -p /dev/pts /dev/shm
+mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts /dev/pts
+mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+mount -t tmpfs -o mode=755 tmpfs /run
+# udev makes these links on other systems; bash's process substitution and
+# vtium-gallery need /dev/fd.
+[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
+[ -e /dev/stdin ] || ln -s fd/0 /dev/stdin
+[ -e /dev/stdout ] || ln -s fd/1 /dev/stdout
+[ -e /dev/stderr ] || ln -s fd/2 /dev/stderr
+hostname -F /etc/hostname
