@@ -23,8 +23,12 @@ vtium build.
                leaves out each it does not, on a pseudo-terminal that
                answers vtium's way or not at all; check_image.py's welcome
                check fails on an image without
-               the welcome's picture, or whose things to try leave out a
-               locale mode script
+               the welcome's picture, whose things to try leave out a
+               locale mode script, or without vtium-demo-help at mode 0755
+    help       vtium-demo-help runs the welcome with no arguments, as
+               /etc/profile does, the welcome's things to try name it, and
+               the builder stages it from guest/ so that the image holds it
+               at mode 0755
     review     vtium-review says which guides run in the image and what the
                others need, refuses to run one that cannot, and walks the
                pages that name vtium's acceptance font sets in the demo's;
@@ -66,6 +70,7 @@ VTIUM_CONF = os.path.join(GUEST, "etc/vtium/vtium.conf")
 WELCOME = os.path.join(GUEST, "usr/lib/vtium-demo/welcome")
 THINGS = os.path.join(GUEST, "usr/share/vtium-demo/things-to-try")
 REVIEW = os.path.join(GUEST, "usr/bin/vtium-review")
+HELP = os.path.join(GUEST, "usr/bin/vtium-demo-help")
 
 # What vtium's locale mode scripts in tools/vt/locale name: the language,
 # then the LANG the script sets and the keyboard layout it names. make check
@@ -95,9 +100,9 @@ def locale_script(lang, locale, layout):
 
 def image(scripts=None, **files):
     """The entries of an image with the guest's set-lang, vtium.conf,
-    welcome and things to try, the welcome's picture, the locale mode
-    scripts scripts (lang -> bytes), and files (path -> bytes) in place of
-    or beside those."""
+    welcome and things to try, the welcome's picture, vtium-demo-help at
+    mode 0755, the locale mode scripts scripts (lang -> bytes), and files
+    (path -> bytes) in place of or beside those."""
     if scripts is None:
         scripts = {lang: locale_script(lang, *v) for lang, v in LOCALES.items()}
     data = {check_image.SET_LANG: read(SET_LANG), check_image.VTIUM_CONF: read(VTIUM_CONF),
@@ -105,7 +110,8 @@ def image(scripts=None, **files):
             check_image.welcome_picture(read(WELCOME).decode()): png(4, 2)}
     data.update({f"{check_image.LOCALE_SCRIPTS}/{lang}.sh": text for lang, text in scripts.items()})
     data.update({path.replace("__", "/"): text for path, text in files.items()})
-    return [newc.Entry(path, "file", 0o644, data=text) for path, text in data.items()]
+    return [newc.Entry(path, "file", 0o644, data=text) for path, text in data.items()] + \
+        [newc.Entry(check_image.HELP, "file", 0o755, data=read(HELP))]
 
 
 class SetLangTest(unittest.TestCase):
@@ -575,10 +581,72 @@ class WelcomeCheckTest(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertIn("picture", failures[0])
 
+    def test_fails_without_the_help(self):
+        failures = check_image.check_welcome([e for e in image() if e.path != check_image.HELP], None)
+        self.assertEqual(failures, [f"the image has no /{check_image.HELP}"])
+
+    def test_fails_on_a_help_nobody_may_run(self):
+        entries = [e for e in image() if e.path != check_image.HELP] + \
+            [newc.Entry(check_image.HELP, "file", 0o644, data=read(HELP))]
+        failures = check_image.check_welcome(entries, None)
+        self.assertEqual(failures, [f"/{check_image.HELP} is mode 0644, not 0755"])
+
     def test_things_to_try_fit_an_80_column_console(self):
         with open(THINGS, encoding="utf-8") as f:
             for line in f:
                 self.assertLessEqual(len(line.rstrip("\n")), 80, line)
+
+
+class HelpTest(unittest.TestCase):
+    """vtium-demo-help, run by the image's own shell where the machine has
+    busybox, with the welcome's path pointed at a fake that prints its name
+    and each argument it is given on a line of its own."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        with open(HELP, encoding="utf-8") as f:
+            self.text = f.read()
+        fake = os.path.join(self.tmp, "welcome")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\necho welcome\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n")
+        os.chmod(fake, 0o755)
+        self.help = os.path.join(self.tmp, "vtium-demo-help")
+        with open(self.help, "w") as f:
+            f.write(self.text.replace("/" + check_image.WELCOME, fake))
+
+    def run_help(self, *args):
+        shell = ["busybox", "sh"] if shutil.which("busybox") else ["sh"]
+        done = subprocess.run(shell + [self.help, *args], capture_output=True, text=True, check=True)
+        self.assertEqual(done.stderr, "")
+        return done.stdout.splitlines()
+
+    def test_it_is_a_sh_script_that_runs_the_welcome(self):
+        self.assertTrue(self.text.startswith("#!/bin/sh\n"))
+        self.assertIn(f"\nexec /{check_image.WELCOME}\n", self.text)
+        self.assertTrue(os.access(HELP, os.X_OK))
+
+    def test_it_runs_the_welcome_as_profile_does(self):
+        self.assertEqual(self.run_help(), ["welcome"])
+        with open(os.path.join(GUEST, "etc/profile"), encoding="utf-8") as f:
+            self.assertIn(f"\t/{check_image.WELCOME}\n", f.read())
+
+    def test_it_gives_the_welcome_none_of_the_visitors_arguments(self):
+        self.assertEqual(self.run_help("--help", "/tmp/picture.png"), ["welcome"])
+
+    def test_the_welcome_names_it_in_the_things_to_try(self):
+        out = run_welcome("/nonexistent.png")
+        _, rows = screen(out)
+        self.assertIn("  vtium-demo-help      Shows this screen again.", [r["text"] for r in rows])
+
+    def test_the_image_holds_it_executable(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        stage = demo.Stage(os.path.join(tmp, "root"))
+        demo.stage_guest(stage)
+        self.assertEqual(stage.component.get(check_image.HELP), "vtium-demo")
+        entries = {e.path: e for e in newc.from_tree(stage.root, demo.ATTRS)}
+        self.assertEqual((entries[check_image.HELP].kind, entries[check_image.HELP].mode), ("file", 0o755))
 
 
 class ReviewTest(unittest.TestCase):

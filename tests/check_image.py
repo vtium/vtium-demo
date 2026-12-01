@@ -27,8 +27,9 @@ The checks, all of them unless CHECK names some:
               script, given the script's language as vtium.demo.lang=, writes
               the keyboard layout and the LANG the script names
     welcome   the image has the login's welcome and the picture it shows,
-              and its list of things to try names each locale mode script
-              in the image
+              its list of things to try names each locale mode script in
+              the image, and the image has /usr/bin/vtium-demo-help, which
+              shows the welcome again, at mode 0755
     config    vtium check-config exits 0 on the image's vtium.conf, run as
               root of a user namespace in a copy of the image's root, so that
               it finds the image's font sets and fonts and no others; it needs
@@ -62,6 +63,7 @@ SET_LANG = "usr/lib/vtium-demo/set-lang"
 VTIUM_CONF = "etc/vtium/vtium.conf"
 WELCOME = "usr/lib/vtium-demo/welcome"
 THINGS = "usr/share/vtium-demo/things-to-try"
+HELP = "usr/bin/vtium-demo-help"
 
 
 def check_licences(entries, _src):
@@ -287,6 +289,10 @@ def check_welcome(entries, _src):
         failures.append(f"/{WELCOME} names no picture as picture=${{1:-PATH}}")
     elif picture not in files:
         failures.append(f"the image has no /{picture}, the picture /{WELCOME} shows")
+    if HELP not in files:
+        failures.append(f"the image has no /{HELP}")
+    elif files[HELP].mode != 0o755:
+        failures.append(f"/{HELP} is mode {files[HELP].mode:04o}, not 0755")
     text = files[THINGS].data.decode("utf-8", "replace")
     return failures + [f"/{THINGS} does not name the locale mode script {lang}.sh"
                        for lang, _, _ in locale_scripts(entries)

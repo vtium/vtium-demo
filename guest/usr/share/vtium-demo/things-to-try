@@ -1,8 +1,7 @@
   vtium-gallery /usr/share/vtium-demo/pictures
       Shows two NASA photographs as images in the terminal.
   vtium-demo-video
-      Plays a short ray-traced loop in the terminal, because everyone loves
-      ray-traced chrome spheres. Any key stops it.
+      Plays ray-traced chrome spheres, which everyone loves. Any key stops it.
   vtium-demo-boing [--shell]
       Tribute to the Amiga Boing Ball demo by Dale Luck and R. J. Mical (1984).
       q stops it. --shell: why it works, and a shell below; type exit to leave.
@@ -20,3 +19,4 @@
       Starts the review vtium's maintainer runs before each release: answer
       each page with y if it looks right or n if not, and q stops.
       vtium-review guides lists the step-by-step checks that run here.
+  vtium-demo-help      Shows this screen again.
