@@ -45,6 +45,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fetch  # noqa: E402
+import frames  # noqa: E402
 import newc  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -440,6 +441,7 @@ def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules):
     stage_debs(stage, pins, inputs_dir, downloads)
     stage_fonts(stage, pins, downloads)
     stage_from_vtium_source(stage, src, licence_rules)
+    frames.stage_video(stage, lambda rel: classify(licence_rules, rel))
     stage_guest(stage)
 
 
