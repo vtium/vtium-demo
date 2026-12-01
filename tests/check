@@ -1,0 +1,26 @@
+#!/bin/sh
+# make check: builds the demo image twice, each in a folder of its own and
+# from the same inputs, checks that the two are the same bytes, and then
+# checks the image with check_image.py.
+#
+#   tests/check OUT VTIUM_SRC DEMO_ARGS...
+#
+# OUT is the build folder, VTIUM_SRC the vtium checkout the image is built
+# from, and DEMO_ARGS what build/demo.py image is given to name it.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+out=$1 src=$2
+shift 2
+py="python3 -E -s"
+for run in a b; do
+    rm -rf "$out/check/$run"
+    $py "$here/../build/demo.py" image "$@" --out "$out" --work "$out/check/$run" \
+        --image "$out/check/$run/vtium-demo-aarch64.cpio.gz"
+done
+if cmp "$out/check/a/vtium-demo-aarch64.cpio.gz" "$out/check/b/vtium-demo-aarch64.cpio.gz"; then
+    echo "ok: reproducible"
+else
+    echo "FAIL reproducible: two builds from the same inputs differ"
+    exit 1
+fi
+$py "$here/check_image.py" --vtium-src "$src" "$out/check/a/vtium-demo-aarch64.cpio.gz"
