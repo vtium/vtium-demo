@@ -3,9 +3,9 @@
   vtium-demo-video
       Plays a short ray-traced loop in the terminal, because everyone loves
       ray-traced chrome spheres. Any key stops it.
-  vtium-demo-boing --fill 0.5
+  vtium-demo-boing
       Tribute to the Amiga Boing Ball demo by Dale Luck and R. J. Mical
-      (1984). q stops it.
+      (1984), at half the screen. --fill 0.9 shows the big ball. q stops it.
   vtium-config tui
       Opens vtium's setup tool. Alt+L opens the Looks tab, and u uses the
       chosen look: the console shows its font for 10 seconds. q quits.

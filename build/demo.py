@@ -597,8 +597,9 @@ def stage_guest(stage):
 
 
 def stage_boing(stage, src, inputs_dir, licence_rules):
-    """vtium-demo-boing, the live Boing Ball, built from programs/boing for
-    aarch64 in a folder of inputs_dir (build/boing.py)."""
+    """The live Boing Ball, built from programs/boing for aarch64 in a
+    folder of inputs_dir (build/boing.py). The guest's vtium-demo-boing
+    runs it."""
     try:
         boing.stage(stage, src, os.path.join(inputs_dir, "vtium-demo-boing"),
                     lambda rel: classify(licence_rules, rel))

@@ -9,11 +9,15 @@
               the build before cargo runs
     machine   a binary that is not an aarch64 ELF file stops the build
     build     the sysroot is fetched, then cargo runs, and the binary it
-              leaves is checked and staged as /usr/bin/vtium-demo-boing with
+              leaves is checked and staged as /usr/lib/vtium-demo/boing with
               its licence text
+    wrapper   /usr/bin/vtium-demo-boing, a file of guest/, runs the staged
+              program with --fill 0.5 first and the visitor's arguments
+              after, each as it was given, so the ball fills half the
+              browser's window unless the visitor names a --fill
     licences  build/licences.tsv gives the program and its licence text to
               the component vtium-demo-boing, under MIT, whose source is
-              programs/boing
+              programs/boing, and the guest stages the wrapper as vtium-demo
     credit    the program's licence keeps its copyright line, and its README,
               doc comment and --help credit Dale Luck and R. J. Mical
 """
@@ -22,6 +26,7 @@ import io
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -190,7 +195,7 @@ class BuildTest(Fixture):
         with open(os.path.join(self.program, "LICENSE"), "rb") as f:
             licence = f.read()
         self.assertEqual(stage.files, [
-            ("usr/bin/vtium-demo-boing", "component of usr/bin/vtium-demo-boing", elf_header(183)),
+            ("usr/lib/vtium-demo/boing", "component of usr/lib/vtium-demo/boing", elf_header(183)),
             ("usr/share/licenses/vtium-demo-boing/LICENSE",
              "component of usr/share/licenses/vtium-demo-boing/LICENSE", licence),
         ])
@@ -204,11 +209,11 @@ class DemoTest(Fixture):
                 mock.patch.object(demo.frames, "stage_video"), mock.patch.object(demo, "stage_guest"), \
                 mock.patch.object(boing, "stage", lambda *a: calls.append(a)):
             demo.stage_root("STAGE", self.src, "TREE", {}, "/work/inputs", "/out/downloads",
-                            [("usr/bin/vtium-demo-boing", "vtium-demo-boing")])
+                            [("usr/lib/vtium-demo/boing", "vtium-demo-boing")])
         self.assertEqual(len(calls), 1)
         stage, src, build_dir, classify = calls[0]
         self.assertEqual((stage, src, build_dir), ("STAGE", self.src, "/work/inputs/vtium-demo-boing"))
-        self.assertEqual(classify("usr/bin/vtium-demo-boing"), "vtium-demo-boing")
+        self.assertEqual(classify("usr/lib/vtium-demo/boing"), "vtium-demo-boing")
 
     def test_a_build_error_stops_the_image(self):
         def fail(*_args):
@@ -217,6 +222,60 @@ class DemoTest(Fixture):
                 self.assertRaises(SystemExit):
             demo.stage_boing(FakeStage(), self.src, self.tmp, [])
         self.assertEqual(err.getvalue(), "demo: programs/boing/Cargo.lock is missing\n")
+
+
+WRAPPER = os.path.join(REPO, "guest", "usr", "bin", "vtium-demo-boing")
+
+
+class WrapperTest(unittest.TestCase):
+    """The wrapper, run by the image's own shell where the machine has
+    busybox, with the program's path pointed at a fake that prints each
+    argument it is given on a line of its own."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        with open(WRAPPER, encoding="utf-8") as f:
+            self.text = f.read()
+        fake = os.path.join(self.tmp, "boing")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n")
+        os.chmod(fake, 0o755)
+        self.wrapper = os.path.join(self.tmp, "vtium-demo-boing")
+        with open(self.wrapper, "w") as f:
+            f.write(self.text.replace("/" + boing.INSTALL, fake))
+
+    def run_wrapper(self, *args):
+        shell = ["busybox", "sh"] if shutil.which("busybox") else ["sh"]
+        done = subprocess.run(shell + [self.wrapper, *args], capture_output=True, text=True, check=True)
+        return done.stdout.splitlines()
+
+    def test_it_runs_the_staged_program(self):
+        self.assertTrue(self.text.startswith("#!/bin/sh\n"))
+        self.assertIn(f"exec /{boing.INSTALL} ", self.text)
+        self.assertTrue(os.access(WRAPPER, os.X_OK))
+
+    def test_it_passes_half_the_window_when_the_visitor_names_nothing(self):
+        self.assertEqual(self.run_wrapper(), ["--fill", "0.5"])
+
+    def test_the_visitors_arguments_come_after_as_given(self):
+        self.assertEqual(self.run_wrapper("--fill", "0.9", "--bell", "two words", ""),
+                         ["--fill", "0.5", "--fill", "0.9", "--bell", "two words", ""])
+
+
+class GuestStage:
+    def __init__(self):
+        self.files = {}
+        self.tmp = tempfile.mkdtemp()
+
+    def file(self, src, rel, component, follow=True):
+        self.files[rel] = component
+
+    def link(self, rel, target, component):
+        pass
+
+    def path(self, rel):
+        return os.path.join(self.tmp, rel)
 
 
 class LicencesTest(unittest.TestCase):
@@ -233,6 +292,17 @@ class LicencesTest(unittest.TestCase):
         self.assertEqual(self.classify(boing.LICENCE), "vtium-demo-boing")
         self.assertEqual(self.components["vtium-demo-boing"],
                          ("MIT", "https://github.com/vtium/vtium-demo/tree/{demo}/programs/boing"))
+
+    def test_the_program_is_staged_where_its_licence_row_names_it(self):
+        self.assertEqual(boing.INSTALL, "usr/lib/vtium-demo/boing")
+        self.assertIn((boing.INSTALL, "vtium-demo-boing"), self.rules)
+
+    def test_the_guest_stages_the_wrapper_as_vtium_demo(self):
+        stage = GuestStage()
+        self.addCleanup(shutil.rmtree, stage.tmp)
+        demo.stage_guest(stage)
+        self.assertEqual(stage.files.get("usr/bin/vtium-demo-boing"), "vtium-demo")
+        self.assertNotIn(boing.INSTALL, stage.files)
 
     def test_vtium_programs_stay_vtium(self):
         self.assertEqual(self.classify("usr/bin/vtium"), "vtium")

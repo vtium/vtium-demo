@@ -1,0 +1,14 @@
+#!/bin/sh
+# vtium-demo-boing: the Boing Ball, a tribute to the Amiga Boing Ball demo by
+# Dale Luck and R. J. Mical (1984), drawn live in this terminal.
+#
+#   vtium-demo-boing [OPTIONS]    vtium-demo-boing --help lists the options
+#
+# The program is /usr/lib/vtium-demo/boing, which the image's builder built
+# from vtium-demo's programs/boing. Its own default, --fill 0.9, fits the
+# 320x240 picture to 0.9 of the window. In the browser's 1024x912 window,
+# vtium then scales each frame about 2.9 times, a cost the slow guest pays
+# every frame. So the demo starts it with --fill 0.5, which scales a frame
+# 1.6 times, and then the visitor's arguments. The program takes the last
+# --fill it is given, so a visitor's own --fill wins.
+exec /usr/lib/vtium-demo/boing --fill 0.5 "$@"
