@@ -1,27 +1,40 @@
 #!/bin/sh
-# make check: builds the demo image twice, each in a folder of its own and
-# from the same vtium tree and pins, checks that the two are the same bytes,
-# and then checks the image with check_image.py. The two builds share
-# OUT/target, so vtium's binaries are built once.
+# make check: builds each flavour's demo image twice, each build in a folder
+# of its own and from the same vtium tree and pins, checks that the two are
+# the same bytes, disk included, and then checks the image with
+# check_image.py. The builds share OUT/target, so vtium's binaries are built
+# once for each flavour.
 #
-#   tests/check OUT VTIUM_SRC DEMO_ARGS...
+#   tests/check OUT VTIUM_SRC FLAVOURS DEMO_ARGS...
 #
 # OUT is the build folder, VTIUM_SRC the vtium checkout the image is built
-# from, and DEMO_ARGS what build/demo.py image is given to name it.
+# from, FLAVOURS the flavours to build, such as "cpu gpu", and DEMO_ARGS what
+# build/demo.py image is given to name the vtium. The CPU flavour's builds go
+# in OUT/check/a and OUT/check/b, and the GPU flavour's in OUT/check/gpu/a and
+# OUT/check/gpu/b, each under the file names make image gives them.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-out=$1 src=$2
-shift 2
+out=$1 src=$2 flavours=$3
+shift 3
 py="python3 -E -s"
-for run in a b; do
-    rm -rf "$out/check/$run"
-    $py "$here/../build/demo.py" image "$@" --out "$out" --work "$out/check/$run" \
-        --image "$out/check/$run/vtium-demo-aarch64.cpio.gz"
+for flavour in $flavours; do
+    case $flavour in
+    cpu) dir=$out/check image=vtium-demo-aarch64.cpio.gz disk= ;;
+    gpu) dir=$out/check/gpu image=vtium-demo-gpu-aarch64.cpio.gz disk=vtium-demo-gpu-mesa.erofs ;;
+    *) echo "tests/check: no flavour $flavour; the flavours are cpu and gpu" >&2; exit 1 ;;
+    esac
+    for run in a b; do
+        rm -rf "${dir:?}/$run"
+        $py "$here/../build/demo.py" image "$@" --flavour "$flavour" --out "$out" \
+            --work "$dir/$run" --image "$dir/$run/$image" ${disk:+--disk "$dir/$run/$disk"}
+    done
+    for file in $image $disk; do
+        if cmp "$dir/a/$file" "$dir/b/$file"; then
+            echo "ok: $file reproducible"
+        else
+            echo "FAIL reproducible: two builds of $file from the same vtium tree and pins differ"
+            exit 1
+        fi
+    done
+    $py "$here/check_image.py" --vtium-src "$src" ${disk:+--disk "$dir/a/$disk"} "$dir/a/$image"
 done
-if cmp "$out/check/a/vtium-demo-aarch64.cpio.gz" "$out/check/b/vtium-demo-aarch64.cpio.gz"; then
-    echo "ok: reproducible"
-else
-    echo "FAIL reproducible: two builds from the same vtium tree and pins differ"
-    exit 1
-fi
-$py "$here/check_image.py" --vtium-src "$src" "$out/check/a/vtium-demo-aarch64.cpio.gz"

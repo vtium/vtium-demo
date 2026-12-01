@@ -14,6 +14,11 @@ OUT ?= $(if $(wildcard $(BUILD_VOLUME)/.),$(BUILD_VOLUME)/vtium/vtium-demo,$(CUR
 VTIUM ?=
 TAG ?=
 COMMIT ?=
+# The image make image builds: cpu, the image that draws with vtium's CPU
+# path, or gpu, the image that draws with its GPU path, with its Mesa disk
+# (build/flavours.py). make check builds and checks each of FLAVOURS.
+FLAVOUR ?= cpu
+FLAVOURS ?= cpu gpu
 PY := python3 -E -s
 
 ifneq ($(TAG),)
@@ -38,19 +43,20 @@ endef
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-13s %s\n", $$1, $$2}'
 
-image: ## Build OUT/vtium-demo-aarch64.cpio.gz from VTIUM=DIR, TAG=TAG or COMMIT=SHA
+image: ## Build OUT/vtium-demo-aarch64.cpio.gz from VTIUM=DIR, TAG=TAG or COMMIT=SHA, or with FLAVOUR=gpu the GPU image OUT/vtium-demo-gpu-aarch64.cpio.gz and its disk OUT/vtium-demo-gpu-mesa.erofs (needs mkfs.erofs)
 	$(need-source)
-	$(PY) build/demo.py image $(SOURCE) --out $(OUT)
+	$(PY) build/demo.py image $(SOURCE) --out $(OUT) --flavour $(FLAVOUR)
 
 test: ## Test the builder's format and safety code, with no network and no vtium build
 	$(PY) -m unittest discover -s tests -p 'test_*.py'
 
-check: ## Build the image twice from VTIUM=DIR, TAG=TAG or COMMIT=SHA, check that both are the same bytes, and check the image's licence list and texts, locale mode scripts, binaries, owners and modes
+check: ## Build each image of FLAVOURS (cpu gpu) twice from VTIUM=DIR, TAG=TAG or COMMIT=SHA, check that both builds are the same bytes, and check each image's licence list and texts, locale mode scripts, binaries, owners and modes
 	$(need-source)
-	tests/check $(OUT) $(VTIUM_SRC) $(SOURCE)
+	tests/check $(OUT) $(VTIUM_SRC) '$(FLAVOURS)' $(SOURCE)
 
-# The launch page's site. IMAGE is a folder that holds the three files of a
-# vtium-demo release: the image, licences.tsv and SHA256SUMS. SITE is the
+# The launch page's site. IMAGE is a folder that holds the files of a
+# vtium-demo release: the CPU image and licences.tsv, the GPU image, its disk
+# and licences-gpu.tsv when the release has them, and SHA256SUMS. SITE is the
 # folder the site is written to, which actions/upload-pages-artifact uploads.
 # VTIUM_TAG is the vtium release the image was built from, which the page
 # shows.
@@ -60,13 +66,16 @@ VTIUM_TAG ?=
 PORT ?= 8000
 
 .PHONY: release-files site serve
-release-files: ## Write OUT/release from OUT's last make image: the image, licences.tsv and SHA256SUMS, as a release carries them
+release-files: ## Write OUT/release from OUT's last make image of each flavour: the CPU image and licences.tsv, the GPU image, its disk and licences-gpu.tsv when OUT holds them, and SHA256SUMS, as a release carries them
 	rm -rf $(OUT)/release && mkdir -p $(OUT)/release
 	cp $(OUT)/vtium-demo-aarch64.cpio.gz $(OUT)/work/root/usr/share/vtium-demo/licences.tsv $(OUT)/release/
-	cd $(OUT)/release && sha256sum vtium-demo-aarch64.cpio.gz licences.tsv > SHA256SUMS
+	if [ -f $(OUT)/vtium-demo-gpu-aarch64.cpio.gz ]; then \
+		cp $(OUT)/vtium-demo-gpu-aarch64.cpio.gz $(OUT)/vtium-demo-gpu-mesa.erofs $(OUT)/release/ && \
+		cp $(OUT)/work-gpu/root/usr/share/vtium-demo/licences.tsv $(OUT)/release/licences-gpu.tsv; fi
+	cd $(OUT)/release && sha256sum * > SHA256SUMS
 
 site: ## Assemble the launch page's site in SITE from page/, the pinned unkernel files and the release files in IMAGE
 	$(PY) build/pages.py --image $(IMAGE) --site $(SITE) --out $(OUT) --tag '$(VTIUM_TAG)'
 
-serve: ## Serve SITE at http://localhost:PORT/ (8000)
-	python3 -m http.server $(PORT) --bind 127.0.0.1 --directory $(SITE)
+serve: ## Serve SITE at http://localhost:PORT/ (8000), answering Range requests as GitHub Pages does
+	$(PY) build/serve.py --port $(PORT) --directory $(SITE)

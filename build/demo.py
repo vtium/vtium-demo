@@ -49,6 +49,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fetch  # noqa: E402
+import flavours  # noqa: E402
+import gpu  # noqa: E402
 import newc  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -331,9 +333,12 @@ def check_machine(tree):
         die(f"{tree} stages no program under usr/bin or usr/lib")
 
 
-def build_tree(src, out, tree):
+def build_tree(src, out, tree, flavour=None):
     """Stages vtium's install tree for aarch64 in tree, through vtium's own
-    Makefile, with the Rust builds in OUT/target."""
+    Makefile, with the Rust builds in OUT/target, for flavour (the CPU
+    flavour when it is None): with its features, and with its HWACCEL when
+    it names one."""
+    flavour = flavour or flavours.CPU
     env = dict(os.environ, CARGO_TARGET_DIR=os.path.join(out, "target"))
     make = ["make", "--no-print-directory", "-C", src]
     # The font files every install tree carries: staged once, and checked
@@ -348,7 +353,8 @@ def build_tree(src, out, tree):
                        env=env, check=True)
     env.update(build.env)
     shutil.rmtree(tree, ignore_errors=True)
-    subprocess.run(make + ["install-tree", *build.args, f"FEATURES={FEATURES}",
+    settings = [f"HWACCEL={flavour.hwaccel}"] if flavour.hwaccel else []
+    subprocess.run(make + ["install-tree", *build.args, f"FEATURES={flavour.features}", *settings,
                            f"FRITS={FRITS}", f"FRIT_LAYERS={FRIT_LAYERS}", f"DESTDIR={tree}"],
                    env=env, check=True)
     check_machine(tree)
@@ -548,11 +554,11 @@ def stage_from_vtium_source(stage, src, licence_rules):
             stage.file(os.path.join(scripts, name), f"{LOCALE_SCRIPTS}/{name}", "vtium")
 
 
-def stage_guest(stage):
+def stage_guest(stage, init="usr/bin/busybox"):
     """The guest system's own files, then the links and folders it boots
-    with. The kernel runs /init, which is busybox's init; /usr is merged,
-    so the loader the binaries name, /lib/ld-linux-aarch64.so.1, is found
-    through lib."""
+    with. The kernel runs /init, which is init, busybox's init unless the
+    flavour names another; /usr is merged, so the loader the binaries name,
+    /lib/ld-linux-aarch64.so.1, is found through lib."""
     guest = os.path.join(REPO, "guest")
     for dirpath, dirnames, filenames in os.walk(guest):
         dirnames.sort()
@@ -561,7 +567,7 @@ def stage_guest(stage):
             stage.file(full, os.path.relpath(full, guest), "vtium-demo", follow=False)
     for rel, target in [
         ("bin", "usr/bin"), ("sbin", "usr/sbin"), ("lib", "usr/lib"),
-        ("init", "usr/bin/busybox"), ("usr/bin/sh", "busybox"),
+        ("init", init), ("usr/bin/sh", "busybox"),
         ("usr/sbin/init", "../bin/busybox"),
         ("usr/lib/ld-linux-aarch64.so.1", "aarch64-linux-gnu/ld-linux-aarch64.so.1"),
     ]:
@@ -570,19 +576,29 @@ def stage_guest(stage):
         os.makedirs(stage.path(rel), exist_ok=True)
 
 
-def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules):
-    """Stages the image's root, each part in turn."""
+def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules, disk=None):
+    """Stages the image's root, each part in turn, and with disk, a Stage,
+    the GPU flavour's disk and the files in the image that go with it."""
     stage_tree(stage, tree, licence_rules)
     stage_debs(stage, pins, inputs_dir, downloads)
     stage_fonts(stage, pins, downloads)
     stage_from_vtium_source(stage, src, licence_rules)
-    stage_guest(stage)
+    if disk is None:
+        stage_guest(stage)
+    else:
+        gpu.stage_disk(disk, stage, pins, inputs_dir, downloads, die)
+        stage_guest(stage, init=gpu.INIT)
 
 
-def licence_list(stage, pins, components, vtium_rev, demo_rev):
+def licence_list(stage, pins, components, vtium_rev, demo_rev, disk_rows=()):
+    """The image's licence list: a row for each file and link of stage, and
+    for each of disk_rows, (path, component), the files of the GPU
+    flavour's disk at the paths they have once it is mounted."""
     rows = []
-    for rel in stage.files() + [LICENCE_LIST]:
-        name = stage.component.get(rel, "vtium-demo")
+    named = dict(stage.component)
+    named.update(disk_rows)
+    for rel in sorted(named) + [LICENCE_LIST]:
+        name = named.get(rel, "vtium-demo")
         if name in pins:
             pin = pins[name]
             version, licence, source = pin.version, pin.licence, pin.source
@@ -598,6 +614,9 @@ def licence_list(stage, pins, components, vtium_rev, demo_rev):
         "# The licence texts are in /usr/share/licenses, /usr/share/doc and\n"
         "# /usr/share/common-licenses.\n"
     )
+    if disk_rows:
+        head += (f"# The files under /{gpu.MESA_MOUNT} are on the disk {flavours.GPU.disk},\n"
+                 "# which /init mounts there.\n")
     return (head + "".join(sorted(rows))).encode()
 
 
@@ -634,7 +653,9 @@ def parse_args(argv=None):
     p.add_argument("--out", default=os.path.join(REPO, "out"))
     p.add_argument("--work")
     p.add_argument("--image")
+    p.add_argument("--disk")
     p.add_argument("--tree")
+    p.add_argument("--flavour", default=flavours.CPU.name, choices=sorted(flavours.FLAVOURS))
     args = parser.parse_args(argv)
     if args.commit is not None and not re.fullmatch(r"[0-9a-f]{40}", args.commit):
         p.error(f"--commit {args.commit} is not a full commit SHA, 40 lowercase hex digits")
@@ -643,10 +664,13 @@ def parse_args(argv=None):
 
 def main():
     args = parse_args()
+    flavour = flavours.named(args.flavour)
 
     out = os.path.abspath(args.out)
-    work = os.path.abspath(args.work or os.path.join(out, "work"))
-    image = os.path.abspath(args.image or os.path.join(out, IMAGE_NAME))
+    work = os.path.abspath(args.work or os.path.join(out, flavour.work))
+    image = os.path.abspath(args.image or os.path.join(out, flavour.image))
+    disk_image = os.path.abspath(args.disk or os.path.join(os.path.dirname(image), flavour.disk)) \
+        if flavour.disk else None
     downloads = os.path.join(out, "downloads")
     src = vtium_checkout(args, out, fetch.read_settings(os.path.join(HERE, "pins.tsv"))["vtium-key"])
     vtium_rev = git(src, "rev-parse", "HEAD")
@@ -658,7 +682,7 @@ def main():
 
     tree = os.path.abspath(args.tree) if args.tree else os.path.join(work, "tree")
     if not args.tree:
-        build_tree(src, out, tree)
+        build_tree(src, out, tree, flavour)
     try:
         pins = fetch.read_pins(os.path.join(HERE, "pins.tsv"), os.path.join(src, "tools/arm/pin.tsv"))
     except fetch.PinError as e:
@@ -669,15 +693,26 @@ def main():
     shutil.rmtree(root, ignore_errors=True)
     os.makedirs(root)
     stage = Stage(root)
+    disk = None
+    if disk_image:
+        disk_root = os.path.join(work, "disk")
+        shutil.rmtree(disk_root, ignore_errors=True)
+        os.makedirs(disk_root)
+        disk = Stage(disk_root)
     try:
-        stage_root(stage, src, tree, pins, os.path.join(work, "inputs"), downloads, rules)
+        stage_root(stage, src, tree, pins, os.path.join(work, "inputs"), downloads, rules, disk)
     except fetch.PinError as e:
         die(str(e))
-    stage.data(LICENCE_LIST, licence_list(stage, pins, components, vtium_rev, demo_rev), "vtium-demo")
+    extra = gpu.disk_rows(disk) if disk else ()
+    stage.data(LICENCE_LIST, licence_list(stage, pins, components, vtium_rev, demo_rev, extra),
+               "vtium-demo")
 
     size = pack(root, image, mtime)
     print(f"demo: {image}: {os.path.getsize(image)} bytes, {size} unpacked, "
           f"vtium {vtium_rev[:12]}, SOURCE_DATE_EPOCH {mtime}")
+    if disk:
+        gpu.pack_disk(disk.root, disk_image, mtime)
+        print(f"demo: {disk_image}: {os.path.getsize(disk_image)} bytes")
 
 
 if __name__ == "__main__":
