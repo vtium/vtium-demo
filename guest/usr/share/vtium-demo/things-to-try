@@ -1,21 +1,21 @@
-Things to try:
-
   vtium-gallery /usr/share/vtium-demo/pictures
       Shows two NASA photographs as images in the terminal.
-
+  vtium-demo-video
+      Plays a short ray-traced loop in the terminal, because everyone loves
+      ray-traced chrome spheres. Any key stops it.
+  vtium-demo-boing --fill 0.5
+      Tribute to the Amiga Boing Ball demo by Dale Luck and R. J. Mical
+      (1984). q stops it.
   vtium-config tui
       Opens vtium's setup tool. Alt+L opens the Looks tab, and u uses the
       chosen look: the console shows its font for 10 seconds. q quits.
-
   vtium-config use-frit cullet-scripts
       Switches the console to a font set until you log out. The demo's font
       sets are cullet-scripts, noto-scripts, terminus and terminus-large.
-
   . /usr/share/vtium-demo/locale/ja.sh
       Switches this console's font and LANG to Japanese. ar.sh, de.sh, he.sh
       and hi.sh switch to Arabic, German, Hebrew and Hindi. The keyboard
       layout follows your browser's language.
-
   vtium-review
       Starts the review vtium's maintainer runs before each release: answer
       each page with y if it looks right or n if not, and q stops.
