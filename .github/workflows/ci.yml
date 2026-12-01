@@ -2,7 +2,7 @@ name: ci
 
 # The check that main's branch rule can require: the job ci lints the
 # builder, runs its tests, and builds the demo image twice from a pinned vtium
-# release with make check.
+# commit with make check.
 #
 # release.yml calls this workflow too, with the tag of the vtium release it
 # publishes. Then the job also builds the image once more with make image,
@@ -33,11 +33,16 @@ permissions:
   contents: read
 
 env:
-  # The vtium release that pull requests and pushes to main build against,
-  # named in this one place: the newest vtium release when it was last moved.
-  # Moving it is a pull request of its own, which this check then builds. A
-  # call from release.yml names its own tag instead.
-  VTIUM_TAG: ${{ inputs.tag || 'v0.1.0-alpha.13' }}
+  # A call from release.yml names the vtium release tag it builds.
+  VTIUM_TAG: ${{ inputs.tag }}
+  # The vtium commit that pull requests and pushes to main build against,
+  # by its full SHA, named in this one place. No vtium release builds the
+  # image yet, because make install-tree builds for aarch64 only from
+  # alpha.14 on, so this is a commit on vtium's integration branch that
+  # does. At the first release whose Makefile names INSTALL_TARGET
+  # (alpha.14), this pin moves back to a VTIUM_TAG of that release. Moving
+  # it is a pull request of its own, which this check then builds.
+  VTIUM_COMMIT: ${{ !inputs.tag && '6a6922d73122de29d4c16c96ebacdaa5e1f60452' || '' }}
   # The builder's folder for downloads, builds and the image. The Makefile
   # takes OUT from the environment; it is named here so that every step,
   # cache and hashFiles below reads the same path, inside the workspace.
@@ -103,52 +108,58 @@ jobs:
 
       # The clone sits where build/demo.py would put it, so make image and
       # make check use it; each build checks it again, the tag's signature
-      # included. vtium's make install-tree builds for aarch64 only from the
-      # release that adds INSTALL_TARGET to vtium's Makefile on. On a tag
-      # before that, a pull request's run says so and skips the build, and a
-      # release's run fails.
-      - name: Clone vtium's tag
+      # included. A tag is cloned at its commit alone; a commit is cloned
+      # whole, as build/demo.py clones it, so that any commit on a branch of
+      # vtium's is in it. vtium's make install-tree builds for aarch64 only
+      # from the release that adds INSTALL_TARGET to vtium's Makefile on, so
+      # the run fails on a tag or commit whose Makefile lacks it.
+      - name: Clone vtium
         id: src
         run: |
-          case $VTIUM_TAG in
-            *[!A-Za-z0-9.+-]*) echo "::error::$VTIUM_TAG is not a vtium release tag, which reads vVERSION."; exit 1 ;;
-            v[0-9]*) ;;
-            *) echo "::error::$VTIUM_TAG is not a vtium release tag, which reads vVERSION."; exit 1 ;;
-          esac
-          src="$OUT/src/vtium-$VTIUM_TAG"
-          git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$VTIUM_TAG" https://github.com/vtium/vtium.git "$src"
-          echo "dir=$src" >> "$GITHUB_OUTPUT"
-          if grep -Eq '^INSTALL_TARGET[[:space:]]*:?=' "$src/Makefile"; then
-            echo "build=true" >> "$GITHUB_OUTPUT"
-          elif [ "$RELEASE" = true ]; then
-            echo "::error::vtium $VTIUM_TAG's make install-tree cannot build for aarch64, so it cannot build the demo image."
-            exit 1
+          if [ -n "$VTIUM_TAG" ]; then
+            case $VTIUM_TAG in
+              *[!A-Za-z0-9.+-]*) echo "::error::$VTIUM_TAG is not a vtium release tag, which reads vVERSION."; exit 1 ;;
+              v[0-9]*) ;;
+              *) echo "::error::$VTIUM_TAG is not a vtium release tag, which reads vVERSION."; exit 1 ;;
+            esac
+            name=vtium-$VTIUM_TAG
+            git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$VTIUM_TAG" https://github.com/vtium/vtium.git "$OUT/src/$name"
           else
-            echo "::warning::vtium $VTIUM_TAG's make install-tree cannot build for aarch64, so this run skips make check. Move VTIUM_TAG in ci.yml to the first vtium release whose Makefile names INSTALL_TARGET."
+            if ! printf '%s\n' "$VTIUM_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then
+              echo "::error::VTIUM_COMMIT $VTIUM_COMMIT is not a full commit SHA, 40 lowercase hex digits."
+              exit 1
+            fi
+            name=vtium-$VTIUM_COMMIT
+            git clone --quiet --no-checkout https://github.com/vtium/vtium.git "$OUT/src/$name"
+            git -C "$OUT/src/$name" checkout --quiet --detach "$VTIUM_COMMIT^{commit}"
+          fi
+          src="$OUT/src/$name"
+          echo "dir=$src" >> "$GITHUB_OUTPUT"
+          echo "rel=out/src/$name" >> "$GITHUB_OUTPUT"
+          if ! grep -Eq '^INSTALL_TARGET[[:space:]]*:?=' "$src/Makefile"; then
+            echo "::error::vtium ${VTIUM_TAG:-$VTIUM_COMMIT}'s make install-tree cannot build for aarch64, so it cannot build the demo image."
+            exit 1
           fi
 
-      # The toolchain the tag's rust-toolchain.toml pins, with the aarch64
+      # The toolchain vtium's rust-toolchain.toml pins, with the aarch64
       # target the image's binaries are built for.
-      - name: Read the tag's toolchain
+      - name: Read vtium's toolchain
         id: toolchain
-        if: steps.src.outputs.build
         env:
           SRC: ${{ steps.src.outputs.dir }}
         run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$SRC/rust-toolchain.toml")" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
-        if: steps.src.outputs.build
         with:
           toolchain: ${{ steps.toolchain.outputs.channel }}
           targets: aarch64-unknown-linux-gnu
 
       # The cargo registry and the Rust builds in OUT/target, as vtium's CI
-      # caches them. The key follows the tag's Cargo.lock and the toolchain,
+      # caches them. The key follows vtium's Cargo.lock and the toolchain,
       # and one shared key serves this job wherever it runs, so a release's
       # run starts from the build that main's last run left.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: steps.src.outputs.build
         with:
-          workspaces: out/src/vtium-${{ env.VTIUM_TAG }} -> ../../target
+          workspaces: ${{ steps.src.outputs.rel }} -> ../../target
           shared-key: demo-aarch64
 
       # The downloads, each of which is checked against its pin on every
@@ -161,10 +172,8 @@ jobs:
       # stopped answering are kept for the next run.
       - name: Name the downloads' cache
         id: inputs-key
-        if: steps.src.outputs.build
-        run: echo "prefix=demo-inputs-${{ hashFiles(format('out/src/vtium-{0}/tools/arm/pin.tsv', env.VTIUM_TAG), format('out/src/vtium-{0}/tools/fonts/pins.tsv', env.VTIUM_TAG), format('out/src/vtium-{0}/tools/cullet-mono/pins.tsv', env.VTIUM_TAG), 'build/pins.tsv') }}-" >> "$GITHUB_OUTPUT"
+        run: echo "prefix=demo-inputs-${{ hashFiles(format('{0}/tools/arm/pin.tsv', steps.src.outputs.rel), format('{0}/tools/fonts/pins.tsv', steps.src.outputs.rel), format('{0}/tools/cullet-mono/pins.tsv', steps.src.outputs.rel), 'build/pins.tsv') }}-" >> "$GITHUB_OUTPUT"
       - id: inputs
-        if: steps.src.outputs.build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -182,10 +191,9 @@ jobs:
       # that follows those pins; vtium's make font-files-check below checks
       # them against the pins whichever way they came.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.src.outputs.build
         with:
           path: out/target/cullet-mono
-          key: cullet-mono-${{ hashFiles(format('out/src/vtium-{0}/tools/cullet-mono/pins.tsv', env.VTIUM_TAG)) }}
+          key: cullet-mono-${{ hashFiles(format('{0}/tools/cullet-mono/pins.tsv', steps.src.outputs.rel)) }}
 
       # build/demo.py stages vtium's font files when vtium's make
       # font-files-check fails, and its make cullet-mono would build the
@@ -196,7 +204,6 @@ jobs:
       # container runs as root, so the step gives the folders it wrote back
       # to the runner's user.
       - name: Stage vtium's font files and Cullet Mono
-        if: steps.src.outputs.build
         env:
           SRC: ${{ steps.src.outputs.dir }}
           CARGO_TARGET_DIR: ${{ github.workspace }}/out/target
@@ -217,21 +224,23 @@ jobs:
 
       # A build from a tag checks that the tag carries a good signature by
       # the key build/pins.tsv pins as vtium-key, so gpg must hold that key.
+      # A build from a commit has no signature to check.
       # vtium-arch ships its public half, named for its fingerprint, as every
       # vtium recipe does. The fingerprint in pins.tsv is what the build
       # trusts: the step fails unless the keyring then holds a key with that
       # fingerprint, wherever the file came from.
       - name: Import vtium's tag-signing key
-        if: steps.src.outputs.build
+        if: env.VTIUM_TAG != ''
         run: |
           key=$(awk -F '\t' '$1 == "vtium-key" { print $2 }' build/pins.tsv)
           curl -fsSL -o "$RUNNER_TEMP/vtium-key.asc" "https://raw.githubusercontent.com/vtium/vtium-arch/main/vtium/keys/pgp/$key.asc"
           gpg --batch --import "$RUNNER_TEMP/vtium-key.asc"
           gpg --batch --with-colons --fingerprint "$key" | grep -q "^fpr:::::::::$key:"
 
+      # One of VTIUM_TAG and VTIUM_COMMIT is set, and make takes an empty
+      # one as unset.
       - name: make check
-        if: steps.src.outputs.build
-        run: make check TAG="$VTIUM_TAG"
+        run: make check TAG="$VTIUM_TAG" COMMIT="$VTIUM_COMMIT"
 
       # For a release, make image builds the image the release carries. The
       # step fails unless it is the same bytes as the image make check built
@@ -239,7 +248,7 @@ jobs:
       # list goes beside it, as the image holds it, and SHA256SUMS names
       # both.
       - name: make image
-        if: steps.src.outputs.build && env.RELEASE == 'true'
+        if: env.RELEASE == 'true'
         run: |
           make image TAG="$VTIUM_TAG"
           cmp "$OUT/vtium-demo-aarch64.cpio.gz" "$OUT/check/a/vtium-demo-aarch64.cpio.gz"
@@ -250,7 +259,7 @@ jobs:
           sha256sum vtium-demo-aarch64.cpio.gz licences.tsv > SHA256SUMS
           cat SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.src.outputs.build && env.RELEASE == 'true'
+        if: env.RELEASE == 'true'
         with:
           name: vtium-demo-${{ env.VTIUM_TAG }}
           path: ${{ runner.temp }}/release/
