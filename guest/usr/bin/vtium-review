@@ -1,0 +1,167 @@
+#!/bin/bash
+# vtium-review: runs vtium's VT review inside the demo image, as vtium's
+# make vt-accept and make vt-check run it on a machine with VTs.
+#
+#   vtium-review [PAGE...]     walk the acceptance pages, all of them or the
+#                              ones named, and answer each with one key
+#   vtium-review show          print the newest pass's answers
+#   vtium-review guides        list the guides, and why a guide cannot run here
+#   vtium-review guide NAME    run the guide NAME's checks one step at a time
+#   vtium-review --check|--frits [PAGE...]
+#                              print the pages, or the font sets they use, and
+#                              draw nothing, as accept.sh does
+#   vtium-review --help        print this
+#
+# The acceptance pass is vtium's tools/vt/accept.sh with vtium's pages, which
+# the builder copies into /usr/share/vtium-demo/review. The pass needs no VT,
+# so it runs here as it runs in a vtium console anywhere. Three of the font
+# sets the pages switch to name fonts that the image does not carry, so
+# vtium-review walks those pages in the demo's own font sets instead:
+# acceptance-outline in noto-scripts, acceptance-bitmap in terminus and
+# acceptance-large in terminus-large. A page that needs another font set the
+# image lacks is a skip, and the pass says why. The pass is recorded in
+# ~/.local/state/vtium/acceptance, which lasts until the page reloads.
+#
+# A guide is a list of steps that say what to do and what to expect. A guide
+# that needs sudo, systemd, Python, a VT or a vtium checkout cannot run in the
+# image, and vtium-review guides says which of these each one needs.
+#
+# VTIUM_REVIEW_DIR, VTIUM_REVIEW_FONTS and VTIUM_REVIEW_CONF name another
+# review folder, font set folder and vtium.conf, for the tests.
+set -u
+
+review=${VTIUM_REVIEW_DIR:-/usr/share/vtium-demo/review}
+fonts=${VTIUM_REVIEW_FONTS:-/etc/vtium/fonts}
+conf=${VTIUM_REVIEW_CONF:-/etc/vtium/vtium.conf}
+
+# vtium's acceptance font sets that the demo walks in a set of its own.
+declare -A swap=(
+	[acceptance-outline]=noto-scripts
+	[acceptance-bitmap]=terminus
+	[acceptance-large]=terminus-large
+)
+
+usage() {
+	sed -n '5,13s/^# \{0,1\}//p' "$0"
+}
+
+die() {
+	printf 'vtium-review: %s\n' "$*" >&2
+	exit 2
+}
+
+# The file of the font set NAME in the font set folder: the folder's own, or
+# the first category folder's, as vtium looks it up.
+frit_file() {
+	local d
+	for d in "$fonts" "$fonts"/console "$fonts"/classic "$fonts"/code "$fonts"/nerd "$fonts"/scripts "$fonts"/small; do
+		[ -f "$d/$1.vtfrit" ] && { printf '%s\n' "$d/$1.vtfrit"; return 0; }
+	done
+	return 1
+}
+
+# Why the guide FILE cannot run in the image, as words, or nothing when it
+# can. A guide's run: and cleanup: lines are commands for a machine with VTs
+# and a vtium checkout, so this reads them for the programs the image lacks,
+# and every step for a VT.
+guide_needs() {
+	local line need=() word
+	local -A seen=()
+	while IFS= read -r line || [ -n "$line" ]; do
+		[[ $line =~ ^[[:space:]]*# ]] && continue
+		if [[ $line =~ ^(run|cleanup): ]]; then
+			for word in sudo systemctl journalctl loginctl make cargo python3 setterm tput htop; do
+				[[ $line =~ (^|[^[:alnum:]_.-])$word([^[:alnum:]_-]|$) ]] && seen[$word]=1
+			done
+		fi
+		[[ $line == *'{vt}'* || $line == *'{desktop}'* || $line == *'/dev/tty'* || $line == *'/sys/class/tty'* ]] && seen[a VT]=1
+		[[ $line =~ ^probe:[[:space:]]*(.*)$ ]] && [ "${BASH_REMATCH[1]}" != shell ] && seen[python3]=1
+		[[ $line == *tools/vt/* ]] && seen[a vtium checkout]=1
+	done <"$1"
+	for word in "${!seen[@]}"; do need+=("$word"); done
+	[ ${#need[@]} -eq 0 ] || printf '%s\n' "${need[@]}" | sort | paste -sd, - | sed 's/,/, /g'
+}
+
+guides() {
+	local g name needs
+	for g in "$review"/checks/*.guide; do
+		name=${g##*/} name=${name%.guide}
+		needs=$(guide_needs "$g")
+		if [ -z "$needs" ]; then
+			printf '  %-14s runs here: %s\n' "$name" "$(sed -n 's/^title:[[:space:]]*//p' "$g")"
+		else
+			printf '  %-14s needs %s\n' "$name" "$needs"
+		fi
+	done
+}
+
+guide() {
+	local g=$review/checks/$1.guide needs
+	[ -f "$g" ] || die "no guide $1; vtium-review guides lists them"
+	needs=$(guide_needs "$g")
+	[ -z "$needs" ] || die "the guide $1 needs $needs, which the demo image does not have"
+	cd "$review" || exit 2
+	exec /bin/bash "$review/checks/guide.sh" "$g"
+}
+
+# Copies the pages into WORK, with each page that names a swapped font set
+# naming the demo's set in its place, and stages what the pages that open
+# vtium-config's TUI need: vtium, vtium-config, the font sets and vtium.conf.
+stage_pages() {
+	local work=$1 from to file
+	{ cp "$review/blink.inc" "$review/mode.inc" "$work/" && cp -R "$review/sections" "$work/sections"; } ||
+		die "cannot copy the pages into $work"
+	for from in "${!swap[@]}"; do
+		to=${swap[$from]}
+		file=$(frit_file "$to") || die "the demo's font set $to is not in $fonts"
+		cp "$file" "$work/sections/frits/$to.vtfrit"
+		# For the TUI's pages: the demo's set under the name the page writes.
+		mkdir -p "$work/stage/frits"
+		sed "s/^name=.*/name=$from/" "$file" >"$work/stage/frits/$from.vtfrit"
+	done
+	# Each page names its font sets on a "# frits:" or "# font-switch:" line.
+	for file in "$work"/sections/*.sh; do
+		awk -v map="$(for from in "${!swap[@]}"; do printf '%s=%s ' "$from" "${swap[$from]}"; done)" '
+			BEGIN { n = split(map, pairs, " "); for (i = 1; i <= n; i++) { split(pairs[i], kv, "="); to[kv[1]] = kv[2] } }
+			/^# (frits|font-switch):/ { for (i = 3; i <= NF; i++) if ($i in to) $i = to[$i] }
+			{ print }' "$file" >"$file.new" && cat "$file.new" >"$file"
+		rm -f "$file.new"
+	done
+	mkdir -p "$work/stage/config"
+	cp -R "$fonts"/. "$work/stage/frits/"
+	cp "$conf" "$work/stage/config/vtium.conf"
+	ln -s /usr/bin/vtium "$work/stage/vtium"
+	ln -s /usr/bin/vtium-config "$work/stage/vtium-config"
+}
+
+accept() {
+	local work version features status
+	# Not /tmp: vtium refuses a font set in a folder that other users can write.
+	work=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME}/vtium-review.XXXXXX") || die "cannot make a folder for the pages"
+	# shellcheck disable=SC2064 # the folder's name is fixed now
+	trap "rm -rf -- $(printf %q "$work")" EXIT
+	stage_pages "$work"
+	version=$(vtium --version 2>/dev/null | sed -n '1s/^vtium //p')
+	features=$(vtium --version 2>/dev/null | sed -n 's/^features //p')
+	ACCEPT_LABEL="vtium-demo, vtium ${version:-unknown}" \
+		ACCEPT_BINARY=/usr/bin/vtium ACCEPT_FEATURES="${features:-none}" \
+		ACCEPT_RENDER_PATH=cpu ACCEPT_PAGES="$work/sections" \
+		ACCEPT_VTIUM_CONF="$work/stage/config/vtium.conf" \
+		/bin/bash "$review/accept.sh" "$@"
+	status=$?
+	case ${1:-} in --check | --frits) ;; *) [ "$status" -ne 0 ] || /bin/bash "$review/feedback.sh" ;; esac
+	return "$status"
+}
+
+case ${1:-} in
+-h | --help) usage ;;
+show) /bin/bash "$review/feedback.sh" ;;
+guides) guides ;;
+guide)
+	[ $# -eq 2 ] || die "name one guide: vtium-review guide NAME"
+	guide "$2"
+	;;
+--check | --frits) accept "$@" ;;
+-*) die "no option $1; vtium-review --help lists the commands" ;;
+*) accept "$@" ;;
+esac

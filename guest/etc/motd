@@ -1,0 +1,37 @@
+
+Welcome to the vtium demo.
+
+vtium is a terminal that runs on the Linux console, in place of the login
+prompt. This demo is a small Linux system that runs in your browser and
+starts vtium as its console. vtium renders on the CPU here, with one console.
+The keyboard layout follows your browser's language.
+
+Things to try:
+
+  vtium-gallery /usr/share/vtium-demo/pictures
+      Shows two NASA photographs as images in the terminal.
+
+  vtium-config tui
+      Opens vtium's setup tool. Press Alt+L for the Looks tab, choose a look,
+      and press u to use it. The console shows the look's font for 10
+      seconds, then goes back. Press q to quit the tool.
+
+  vtium-config use-frit noto-scripts
+      Switches the console to a font set until you log out. The demo's font
+      sets are cullet-scripts, noto-scripts, terminus and terminus-large.
+
+  . /usr/share/vtium-demo/locale/ja.sh
+      Switches this console to Japanese: its font and its LANG. Each locale
+      script in that folder switches to one language:
+        ar.sh  Arabic, which is written right to left
+        de.sh  German
+        he.sh  Hebrew, which is written right to left
+        hi.sh  Hindi
+        ja.sh  Japanese
+
+  vtium-review
+      Starts the review that vtium's maintainer runs before each release.
+      It shows vtium's test pages one at a time, and you answer each with
+      a key: y if it looks right, n if it looks wrong. q stops the review.
+      vtium-review guides lists the step-by-step checks that run here.
+

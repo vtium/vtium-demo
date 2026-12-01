@@ -1,0 +1,36 @@
+# cullet-scripts: the demo's main font set. Cullet Mono, vtium's own outline
+# version of Terminus, draws Latin, Greek and Cyrillic text and sets the
+# character cell. Noto's fonts draw Arabic, Hebrew, Devanagari and Japanese
+# at Cullet Mono's size, Noto Color Emoji draws emoji, and GNU Unifont draws
+# every other character.
+#
+# A font set holds 16 fonts at most, and vtium's indic layer alone holds ten,
+# so this set names Noto Sans Devanagari, the font of Hindi, in its place.
+# The noto-scripts set has the whole layer.
+#
+# vtium's own cullet-mono set adds Nerd Fonts' icons too, and the demo image
+# carries no Nerd Fonts file, so this set leaves that layer out. Every font it
+# names is in the image, and vtium check-config finds none missing.
+#
+# Licenses: Cullet Mono is under the SIL OFL 1.1, with icons under MIT,
+# Apache-2.0 and CC-BY-4.0. The Noto fonts are under the SIL OFL 1.1. The
+# layers name their own licenses.
+
+name=cullet-scripts
+license=OFL-1.1 AND MIT AND Apache-2.0 AND CC-BY-4.0
+
+source=outline:/usr/share/vtium/fonts/CulletMono-Regular.ttf
+url=https://github.com/vtium/vtium/tree/main/tools/cullet-mono
+source=outline:/usr/share/vtium/fonts/CulletMono-Bold.ttf
+style=bold
+url=https://github.com/vtium/vtium/tree/main/tools/cullet-mono
+
+layer=arabic
+layer=hebrew
+source=font:Noto Sans Devanagari
+version=2.007
+url=https://github.com/notofonts/devanagari/releases/tag/NotoSansDevanagari-v2.007
+fit=room
+layer=cjk-jp
+layer=noto-emoji
+layer=unifont

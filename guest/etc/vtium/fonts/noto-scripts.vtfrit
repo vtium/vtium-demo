@@ -1,0 +1,33 @@
+# noto-scripts: every script the demo image has a font for, in one font set.
+# Noto Sans Mono draws Latin text and sets the character cell. Noto's fonts
+# draw Arabic, Hebrew, the scripts of India and Japanese at Noto Sans Mono's
+# size, Noto Color Emoji draws emoji, and GNU Unifont draws every other
+# character.
+#
+# The rows are taller than the text, as in vtium's noto-arabic set, so that
+# the marks above and below Arabic, Hebrew and Indian letters stay clear of
+# the rows above and below. The demo's vtium-review walks the acceptance
+# pages that name vtium's acceptance-outline set in this set instead, since
+# the image has no DejaVu Sans Mono.
+#
+# vtium's own script sets add Nerd Fonts' icons too, and the demo image
+# carries no Nerd Fonts file, so this set leaves that layer out.
+#
+# Licenses: Noto Sans Mono and the script fonts are under the SIL OFL 1.1.
+# The layers name their own licenses.
+
+name=noto-scripts
+license=OFL-1.1 AND MIT AND Apache-2.0 AND CC-BY-4.0
+
+source=font:Noto Sans Mono
+version=2.014
+url=https://github.com/notofonts/latin-greek-cyrillic/releases/tag/NotoSansMono-v2.014
+
+layer=arabic
+layer=hebrew
+layer=indic
+layer=cjk-jp
+layer=noto-emoji
+layer=unifont
+
+line-spacing=30

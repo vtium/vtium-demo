@@ -2,7 +2,9 @@
 # make check: builds the demo image twice, each in a folder of its own and
 # from the same vtium tree and pins, checks that the two are the same bytes,
 # and then checks the image with check_image.py. The two builds share
-# OUT/target, so vtium's binaries are built once.
+# OUT/target, so vtium's binaries are built once. vtium and its font helper
+# are also built for this machine, in OUT/target-host, for check_image.py's
+# config check, which runs vtium check-config on the image's vtium.conf.
 #
 #   tests/check OUT VTIUM_SRC DEMO_ARGS...
 #
@@ -24,4 +26,9 @@ else
     echo "FAIL reproducible: two builds from the same vtium tree and pins differ"
     exit 1
 fi
-$py "$here/check_image.py" --vtium-src "$src" "$out/check/a/vtium-demo-aarch64.cpio.gz"
+# The image's features, as build/demo.py names them.
+features=$(cd "$here/../build" && $py -c 'import demo; print(" ".join("vtium/" + f for f in demo.FEATURES.split()))')
+CARGO_TARGET_DIR="$out/target-host" cargo build --quiet --manifest-path "$src/Cargo.toml" \
+    -p vtium -p vtium-font-helper --features "$features"
+$py "$here/check_image.py" --vtium-src "$src" --vtium-bin "$out/target-host/debug" \
+    "$out/check/a/vtium-demo-aarch64.cpio.gz"

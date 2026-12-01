@@ -1,0 +1,60 @@
+#!/bin/sh
+# Sets the demo's keyboard layout and locale from the browser's language. The
+# start script, /etc/init.d/rcS, runs it at each boot, before init starts
+# vtium, because vtium reads the keyboard layout only when it starts.
+#
+#   set-lang [CMDLINE [VTIUM_CONF [LOCALE_CONF]]]
+#
+# The launch page puts the browser's language on the kernel command line as
+# vtium.demo.lang=TAG, such as vtium.demo.lang=de-AT. set-lang reads CMDLINE
+# (default /proc/cmdline) and takes the language from the tag, de here. When
+# one of vtium's locale mode scripts is for that language, set-lang writes
+# the script's keyboard layout into VTIUM_CONF's xkb-layout= line (default
+# /etc/vtium/vtium.conf) and the script's locale into LOCALE_CONF (default
+# /etc/locale.conf) as LANG=, which /etc/profile reads at login. For any other
+# language, or with no tag, it writes the layout us and the locale C.UTF-8.
+#
+# The table below repeats what each locale mode script in
+# /usr/share/vtium-demo/locale names: the LANG it sets and the layout it
+# tells you to set. make check checks the two against each other. The values
+# written come only from this table, never from the command line.
+
+cmdline=${1:-/proc/cmdline}
+conf=${2:-/etc/vtium/vtium.conf}
+out=${3:-/etc/locale.conf}
+
+tag=
+if [ -r "$cmdline" ]; then
+	# The command line is words separated by blanks; no word is expanded.
+	set -f
+	# shellcheck disable=SC2013 # the command line is one line of words
+	for word in $(cat "$cmdline"); do
+		case $word in
+		vtium.demo.lang=*) tag=${word#vtium.demo.lang=} ;;
+		esac
+	done
+	set +f
+fi
+
+# The language is the tag's first part, before - or _, in lower case.
+lang=$(printf '%s' "$tag" | tr 'A-Z_' 'a-z-')
+lang=${lang%%-*}
+
+case $lang in
+ar) locale=ar_EG.UTF-8 layout=ara ;;
+de) locale=de_DE.UTF-8 layout=de ;;
+# iw is Hebrew's code before 1989, which some browsers still send.
+he | iw) locale=he_IL.UTF-8 layout=il ;;
+hi) locale=hi_IN.UTF-8 layout=in ;;
+ja) locale=ja_JP.UTF-8 layout=jp ;;
+*) locale=C.UTF-8 layout=us ;;
+esac
+
+# The line is rewritten in place, so the file keeps its owner and mode.
+if [ -f "$conf" ]; then
+	sed "s/^xkb-layout=.*/xkb-layout=$layout/" "$conf" >"$conf.new" &&
+		cat "$conf.new" >"$conf"
+	rm -f "$conf.new"
+fi
+printf 'LANG=%s\n' "$locale" >"$out"
+echo "vtium-demo: the keyboard layout is $layout and LANG is $locale"

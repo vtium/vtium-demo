@@ -1,4 +1,9 @@
 # The login shell's settings in the vtium demo image.
 export PATH=/usr/local/bin:/usr/bin:/usr/sbin
-export LANG=C.UTF-8
+# The locale that the start script chose from the browser's language, else
+# C.UTF-8. /usr/lib/vtium-demo/set-lang writes /etc/locale.conf at boot.
+LANG=C.UTF-8
+# shellcheck disable=SC1091 # written at boot
+[ -r /etc/locale.conf ] && . /etc/locale.conf
+export LANG
 PS1='\u@\h:\w\$ '

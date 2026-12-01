@@ -1,7 +1,8 @@
 #!/bin/sh
 # The demo image's start script, which busybox's init runs once before it
 # starts vtium. It mounts the kernel's file systems, makes the links to
-# busybox's commands, and names the machine.
+# busybox's commands, names the machine, and sets the keyboard layout and the
+# locale.
 
 # busybox's --install reads /proc/self/exe, so /proc comes first.
 /usr/bin/busybox mount -t proc proc /proc
@@ -20,3 +21,7 @@ mount -t tmpfs -o mode=755 tmpfs /run
 [ -e /dev/stdout ] || ln -s fd/1 /dev/stdout
 [ -e /dev/stderr ] || ln -s fd/2 /dev/stderr
 hostname -F /etc/hostname
+# The keyboard layout and the locale, from the browser's language on the
+# kernel command line. vtium reads the layout when it starts, so this runs
+# before init starts vtium.
+/usr/lib/vtium-demo/set-lang
