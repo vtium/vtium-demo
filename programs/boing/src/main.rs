@@ -203,7 +203,12 @@ impl BallTable {
                 }
             }
         }
-        BallTable { half, side, lon, band }
+        BallTable {
+            half,
+            side,
+            lon,
+            band,
+        }
     }
 
     fn draw(&self, img: &mut Image, cx: i64, cy: i64, phase: f64) {
@@ -348,7 +353,13 @@ impl Scene {
             let z = 1.0 - i as f64 * (1.0 - 1.0 / widen) / floor_rows as f64;
             let y = rd(vy + depth / z).min(h as i64 - t);
             let s = (y as f64 - vy) / depth;
-            room.fill(rd(cx + (x0 - cx) * s), rd(cx + (x1 - cx) * s) + t, y, y + t, GRID);
+            room.fill(
+                rd(cx + (x0 - cx) * s),
+                rd(cx + (x1 - cx) * s) + t,
+                y,
+                y + t,
+                GRID,
+            );
         }
 
         // Bounce limits: the ball touches down halfway across the floor and
@@ -388,7 +399,8 @@ impl Scene {
     fn render(&self, frame: &mut Image, cx: f64, cy: f64, phase: f64) {
         frame.px.copy_from_slice(&self.room.px);
         let (x, y) = (cx.round() as i64, cy.round() as i64);
-        self.shadow.draw(frame, (cx + self.shadow_dx).round() as i64, y);
+        self.shadow
+            .draw(frame, (cx + self.shadow_dx).round() as i64, y);
         self.ball.draw(frame, x, y, phase);
     }
 }
@@ -396,8 +408,8 @@ impl Scene {
 // ---------------------------------------------------------------- zlib
 
 const LEN_BASE: [u32; 29] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
-    131, 163, 195, 227, 258,
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
 ];
 const LEN_EXTRA: [u32; 29] = [
     0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
@@ -529,8 +541,16 @@ fn base64(data: &[u8], out: &mut Vec<u8>) {
         let v = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
         out.push(B64[(v >> 18) as usize & 63]);
         out.push(B64[(v >> 12) as usize & 63]);
-        out.push(if c.len() > 1 { B64[(v >> 6) as usize & 63] } else { b'=' });
-        out.push(if c.len() > 2 { B64[v as usize & 63] } else { b'=' });
+        out.push(if c.len() > 1 {
+            B64[(v >> 6) as usize & 63]
+        } else {
+            b'='
+        });
+        out.push(if c.len() > 2 {
+            B64[v as usize & 63]
+        } else {
+            b'='
+        });
     }
 }
 
@@ -548,7 +568,12 @@ fn placement(rows: u32, cols: u32, xpix: u32, ypix: u32, fill: f64) -> Placement
     let w = (xpix as f64 * fill).min(ypix as f64 * fill * 4.0 / 3.0);
     let c = ((w / cw).round() as u32).clamp(4.min(cols), cols);
     let r = ((c as f64 * cw * 0.75 / ch).round() as u32).clamp(3.min(rows), rows);
-    Placement { top: (rows - r) / 2, left: (cols - c) / 2, rows: r, cols: c }
+    Placement {
+        top: (rows - r) / 2,
+        left: (cols - c) / 2,
+        rows: r,
+        cols: c,
+    }
 }
 
 /// Reusable buffers for turning a frame into kitty graphics escapes.
@@ -560,7 +585,11 @@ struct Encoder {
 
 impl Encoder {
     fn new() -> Encoder {
-        Encoder { zbuf: Vec::new(), b64: Vec::new(), out: Vec::new() }
+        Encoder {
+            zbuf: Vec::new(),
+            b64: Vec::new(),
+            out: Vec::new(),
+        }
     }
 
     /// Escapes that replace image IMAGE_ID with `img`, scaled into `p`.
@@ -686,7 +715,12 @@ mod term {
 
     /// (rows, cols, xpixels, ypixels); pixel size is guessed when unreported.
     pub fn size() -> (u32, u32, u32, u32) {
-        let mut ws = Winsize { row: 0, col: 0, xpix: 0, ypix: 0 };
+        let mut ws = Winsize {
+            row: 0,
+            col: 0,
+            xpix: 0,
+            ypix: 0,
+        };
         let ok = unsafe { ioctl(1, TIOCGWINSZ, &mut ws as *mut Winsize) } == 0;
         let (rows, cols) = if ok && ws.row > 0 && ws.col > 0 {
             (ws.row as u32, ws.col as u32)
@@ -702,7 +736,11 @@ mod term {
 
     /// Wait up to `ms` for input on stdin and return what arrived.
     pub fn keys(ms: i32, buf: &mut [u8]) -> &[u8] {
-        let mut p = PollFd { fd: 0, events: POLLIN, revents: 0 };
+        let mut p = PollFd {
+            fd: 0,
+            events: POLLIN,
+            revents: 0,
+        };
         unsafe {
             if poll(&mut p, 1, ms) > 0 && p.revents & POLLIN != 0 {
                 let n = read(0, buf.as_mut_ptr() as *mut c_void, buf.len());
@@ -721,7 +759,10 @@ struct Restore(term::Termios);
 impl Drop for Restore {
     fn drop(&mut self) {
         let mut out = io::stdout().lock();
-        let _ = write!(out, "\x1b_Ga=d,d=I,i={IMAGE_ID},q=2\x1b\\\x1b[?25h\x1b[?1049l");
+        let _ = write!(
+            out,
+            "\x1b_Ga=d,d=I,i={IMAGE_ID},q=2\x1b\\\x1b[?25h\x1b[?1049l"
+        );
         let _ = out.flush();
         term::restore(&self.0);
     }
@@ -745,7 +786,7 @@ fn animate(o: &Options) -> io::Result<()> {
     let mut last_bounce = 0i64;
     let mut n = 0u64;
     loop {
-        if n % 8 == 0 {
+        if n.is_multiple_of(8) {
             let (rows, cols, xpix, ypix) = term::size();
             let p = placement(rows, cols, xpix, ypix, o.fill);
             if place != Some(p) {
@@ -786,7 +827,12 @@ fn bench(o: &Options, count: usize) {
     let setup = t0.elapsed();
     let mut frame = Image::new(o.width, h, BACKGROUND);
     let mut enc = Encoder::new();
-    let place = Placement { top: 0, left: 0, rows: 30, cols: 80 };
+    let place = Placement {
+        top: 0,
+        left: 0,
+        rows: 30,
+        cols: 80,
+    };
     let (mut render, mut encode, mut bytes) = (Duration::ZERO, Duration::ZERO, 0usize);
     for i in 0..count {
         let (cx, cy, phase) = scene.state(i as f64 / o.fps * o.speed, o);
