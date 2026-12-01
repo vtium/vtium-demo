@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vtium demo</title>
+<meta name="description" content="Try vtium, a terminal for the Linux console, in your browser.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="page.css">
+<script type="module" src="page.js"></script>
+</head>
+<body>
+<main>
+<header>
+<h1>vtium demo</h1>
+<p><a href="https://github.com/vtium/vtium">vtium</a> is a terminal for the Linux console. It runs on a virtual terminal in place of the login prompt, and draws its text, fonts and pictures straight to the display.</p>
+<p>This page boots a small Linux system that starts vtium, here in your browser. The system runs on <a href="https://github.com/pithings/unkernel">unkernel</a>, a tool that runs Linux compiled to WebAssembly.</p>
+</header>
+
+<section id="start">
+<button id="boot" type="button" disabled>Start the demo</button>
+<p id="size">Reading the size of the download...</p>
+</section>
+
+<section id="unsupported" hidden>
+<p>This browser cannot run the demo. unkernel needs JSPI, which Chrome and Edge 137 and later, Firefox 153 and later, and Safari 27 and later have.</p>
+<ul id="problems"></ul>
+</section>
+<noscript><p>The demo needs JavaScript.</p></noscript>
+<script nomodule>document.getElementById("unsupported").hidden = false; document.getElementById("start").hidden = true;</script>
+
+<p id="status" role="status" aria-live="polite"></p>
+<div id="screen" hidden><canvas id="display" tabindex="0" aria-label="vtium's screen"></canvas></div>
+<p id="hint" hidden>Click the screen and type. Log in as <kbd>demo</kbd>, with no password. The login message says what to try.</p>
+<details id="log-box"><summary>Console</summary><pre id="log"></pre></details>
+
+<footer>
+<p><a href="sources.html">Licences and sources</a> · <a href="image/licences.tsv">The image's licence list</a> · <a href="https://github.com/vtium/vtium-demo">vtium-demo</a> builds this page.</p>
+<p id="versions"></p>
+</footer>
+</main>
+</body>
+</html>
