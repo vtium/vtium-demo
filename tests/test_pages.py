@@ -1,0 +1,280 @@
+"""make test: the site assembly, build/pages.py, with no network.
+
+Each test makes the pinned unkernel files, a release's three files and a
+page in a folder of its own. unkernel's files are fetched from file: URLs
+through build/fetch.py, so a pin whose SHA-256 differs goes through the
+same check as a download.
+
+    good        a site from good inputs holds the page, unkernel's files,
+                the image and a site.json that gives the download's size
+    pins        a file whose SHA-256 differs from its pin stops the
+                assembly, and so does a page.json that names another tag,
+                abi or kernel, or a package of another version or without
+                its page code
+    image       a missing image or licence list, a file that differs from
+                SHA256SUMS, and a SHA256SUMS that names another set of
+                files each stop the assembly
+    site        a stopped assembly leaves the site as it was, and a folder
+                that is not a site is never replaced
+"""
+
+import gzip
+import hashlib
+import io
+import json
+import os
+import sys
+import tarfile
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "build"))
+import fetch  # noqa: E402
+import pages as site_py  # noqa: E402
+
+RELEASE = "v0.9.0-test"
+LICENCES = (
+    "# The licence of every file in this image.\n"
+    "/usr/bin/vtium\tvtium\t" + "a" * 40 + "\tGPL-3.0-or-later\thttps://example.org/vtium/tree/" + "a" * 40 + "\n"
+    "/etc/inittab\tvtium-demo\t" + "b" * 40 + "\tMIT\thttps://example.org/vtium-demo/tree/" + "b" * 40 + "\n"
+    "/usr/bin/busybox\tbusybox-static\t1:1.35\tGPL-2.0-only\thttps://example.org/busybox/1.35/\n"
+)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def tgz(members):
+    """A gzipped tar of members: name -> bytes."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+class Inputs:
+    """The inputs of one assembly, in tmp: the release files on a file: URL,
+    their pin file, a release folder and a page."""
+
+    def __init__(self, tmp):
+        self.tmp = tmp
+        self.kernel = gzip.compress(b"\0asm kernel", mtime=0)
+        self.package = {
+            "package/package.json": json.dumps({"version": RELEASE[1:]}).encode(),
+            "package/dist/web.mjs": b'import "./_chunks/core.mjs";\n',
+            "package/dist/_chunks/core.mjs": b"export const core = 1;\n",
+            "package/LICENSE": b"GPL-2.0\n",
+            "package/LICENSE-MIT": b"MIT\n",
+            "package/THIRD-PARTY.md": b"# Third party\n",
+        }
+        self.page_json = {"tag": RELEASE, "abi": 4,
+                          "kernel": {"gz": {"file": "unkernel-up.wasm.gz", "sha256": sha(self.kernel)}}}
+        self.image = gzip.compress(b"070701 cpio", mtime=0)
+        self.licences = LICENCES.encode()
+        self.page = {"index.html": b"<!doctype html>\n", "page.css": b"body{}\n", "page.js": b"// page\n"}
+        self.release = os.path.join(tmp, "release")
+        self.site = os.path.join(tmp, "site")
+        self.out = os.path.join(tmp, "out")
+        self.pins = os.path.join(tmp, "unkernel.tsv")
+        self.page_dir = os.path.join(tmp, "page")
+        self.pin_overrides = {}
+
+    def write(self, path, data):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+
+    def make(self, sums=None):
+        served = os.path.join(self.tmp, "served")
+        files = {
+            "unkernel-up.wasm.gz": self.kernel,
+            "unkernel.tgz": tgz(self.package),
+            "page.json": json.dumps(self.page_json).encode(),
+        }
+        rows = [f"release\t{RELEASE}", "abi\t4"]
+        for (name, data), url_name in zip(
+                [("unkernel-up.wasm.gz", files["unkernel-up.wasm.gz"]),
+                 ("unkernel.tgz", files["unkernel.tgz"]),
+                 ("unkernel-page.json", files["page.json"])],
+                ["unkernel-up.wasm.gz", "unkernel.tgz", "page.json"]):
+            path = os.path.join(served, url_name)
+            self.write(path, data)
+            pinned = self.pin_overrides.get(name, sha(data))
+            rows.append("\t".join(["file", name, RELEASE, "file://" + path, pinned, "MIT",
+                                   "https://example.org/unkernel/" + RELEASE]))
+        self.write(self.pins, ("\n".join(rows) + "\n").encode())
+        if self.image is not None:
+            self.write(os.path.join(self.release, site_py.IMAGE), self.image)
+        if self.licences is not None:
+            self.write(os.path.join(self.release, site_py.LICENCES), self.licences)
+        if sums is None:
+            sums = (f"{sha(self.image or b'')}  {site_py.IMAGE}\n"
+                    f"{sha(self.licences or b'')}  {site_py.LICENCES}\n")
+        self.write(os.path.join(self.release, site_py.SUMS), sums.encode())
+        for name, data in self.page.items():
+            self.write(os.path.join(self.page_dir, name), data)
+
+    def assemble(self):
+        return site_py.assemble(self.release, self.site, self.out, "v1.0",
+                                pins_path=self.pins, page_dir=self.page_dir)
+
+
+class SiteTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.inputs = Inputs(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def stops(self, *errors):
+        self.inputs.make()
+        with self.assertRaises(errors or (site_py.SiteError,)):
+            self.inputs.assemble()
+        self.assertFalse(os.path.exists(self.inputs.site))
+
+
+class GoodTest(SiteTest):
+    def test_a_site_from_good_inputs(self):
+        self.inputs.make()
+        m = self.inputs.assemble()
+        site = self.inputs.site
+        for name in ("index.html", "page.css", "page.js", "site.json", "sources.html",
+                     "unkernel/unkernel-up.wasm.gz", "unkernel/web.mjs", "unkernel/_chunks/core.mjs",
+                     "unkernel/LICENSE", "unkernel/LICENSE-MIT", "unkernel/THIRD-PARTY.md",
+                     "image/vtium-demo-aarch64.cpio.gz", "image/licences.tsv", "image/SHA256SUMS"):
+            self.assertTrue(os.path.isfile(os.path.join(site, name)), name)
+        with open(os.path.join(site, "site.json")) as f:
+            on_disk = json.load(f)
+        self.assertEqual(on_disk, m)
+        self.assertEqual(m["vtium"], {"tag": "v1.0", "commit": "a" * 40})
+        self.assertEqual(m["unkernel"]["release"], RELEASE)
+        self.assertEqual(m["image"]["bytes"], len(self.inputs.image))
+        self.assertGreater(m["download"]["bytes"], len(self.inputs.image) + len(self.inputs.kernel))
+        with open(os.path.join(site, "unkernel/_chunks/core.mjs"), "rb") as f:
+            self.assertEqual(f.read(), self.inputs.package["package/dist/_chunks/core.mjs"])
+
+    def test_sources_name_each_gpl_program_and_unkernel(self):
+        self.inputs.make()
+        self.inputs.assemble()
+        with open(os.path.join(self.inputs.site, "sources.html")) as f:
+            page = f.read()
+        self.assertIn("https://example.org/busybox/1.35/", page)
+        self.assertIn("https://example.org/vtium/tree/", page)
+        self.assertIn("https://example.org/unkernel/" + RELEASE, page)
+        # vtium-demo's own MIT files are not a row of the GPL table.
+        self.assertNotIn("<td>vtium-demo</td>", page)
+
+    def test_a_second_assembly_replaces_the_first(self):
+        self.inputs.make()
+        self.inputs.assemble()
+        self.inputs.page["page.js"] = b"// page 2\n"
+        self.inputs.make()
+        self.inputs.assemble()
+        with open(os.path.join(self.inputs.site, "page.js"), "rb") as f:
+            self.assertEqual(f.read(), b"// page 2\n")
+
+
+class PinsTest(SiteTest):
+    def test_stops_on_a_kernel_that_differs_from_its_pin(self):
+        self.inputs.pin_overrides["unkernel-up.wasm.gz"] = "0" * 64
+        self.stops(fetch.PinError)
+
+    def test_stops_on_a_package_that_differs_from_its_pin(self):
+        self.inputs.pin_overrides["unkernel.tgz"] = "0" * 64
+        self.stops(fetch.PinError)
+
+    def test_stops_on_a_page_json_that_differs_from_its_pin(self):
+        self.inputs.pin_overrides["unkernel-page.json"] = "0" * 64
+        self.stops(fetch.PinError)
+
+    def test_stops_on_a_page_json_of_another_abi(self):
+        self.inputs.page_json["abi"] = 5
+        self.stops()
+
+    def test_stops_on_a_page_json_of_another_release(self):
+        self.inputs.page_json["tag"] = "v0.9.1-test"
+        self.stops()
+
+    def test_stops_on_a_page_json_that_names_another_kernel(self):
+        self.inputs.page_json["kernel"]["gz"]["sha256"] = "1" * 64
+        self.stops()
+
+    def test_stops_on_a_package_of_another_version(self):
+        self.inputs.package["package/package.json"] = b'{"version": "0.8.0"}'
+        self.stops()
+
+    def test_stops_on_a_package_without_its_page_code(self):
+        del self.inputs.package["package/dist/_chunks/core.mjs"]
+        self.stops()
+
+
+class ImageTest(SiteTest):
+    def test_stops_on_a_missing_image(self):
+        self.inputs.image = None
+        self.stops()
+
+    def test_stops_on_a_missing_licence_list(self):
+        self.inputs.licences = None
+        self.stops()
+
+    def test_stops_on_an_image_that_differs_from_sha256sums(self):
+        self.inputs.make()
+        with open(os.path.join(self.inputs.release, site_py.IMAGE), "ab") as f:
+            f.write(b"x")
+        with self.assertRaises(site_py.SiteError):
+            self.inputs.assemble()
+
+    def test_stops_on_sha256sums_that_lack_a_file(self):
+        self.inputs.make(sums=f"{sha(self.inputs.image)}  {site_py.IMAGE}\n")
+        with self.assertRaises(site_py.SiteError):
+            self.inputs.assemble()
+
+    def test_stops_on_sha256sums_that_name_another_file(self):
+        self.inputs.make(sums=f"{sha(self.inputs.image)}  {site_py.IMAGE}\n"
+                         f"{sha(self.inputs.licences)}  {site_py.LICENCES}\n"
+                         f"{sha(b'')}  extra.txt\n")
+        with self.assertRaises(site_py.SiteError):
+            self.inputs.assemble()
+
+    def test_stops_on_a_missing_sha256sums(self):
+        self.inputs.make()
+        os.remove(os.path.join(self.inputs.release, site_py.SUMS))
+        with self.assertRaises(site_py.SiteError):
+            self.inputs.assemble()
+
+
+class SiteFolderTest(SiteTest):
+    def test_a_stopped_assembly_leaves_the_site_as_it_was(self):
+        self.inputs.make()
+        self.inputs.assemble()
+        with open(os.path.join(self.inputs.site, "site.json"), "rb") as f:
+            before = f.read()
+        self.inputs.page_json["abi"] = 5
+        self.inputs.page["page.js"] = b"// page 2\n"
+        self.inputs.make()
+        with self.assertRaises(site_py.SiteError):
+            self.inputs.assemble()
+        with open(os.path.join(self.inputs.site, "site.json"), "rb") as f:
+            self.assertEqual(f.read(), before)
+        with open(os.path.join(self.inputs.site, "page.js"), "rb") as f:
+            self.assertEqual(f.read(), b"// page\n")
+
+    def test_never_replaces_a_folder_that_is_not_a_site(self):
+        self.inputs.make()
+        os.makedirs(self.inputs.site)
+        keep = os.path.join(self.inputs.site, "keep.txt")
+        with open(keep, "w") as f:
+            f.write("mine")
+        with self.assertRaises(site_py.SiteError):
+            self.inputs.assemble()
+        self.assertTrue(os.path.isfile(keep))
+
+
+if __name__ == "__main__":
+    unittest.main()

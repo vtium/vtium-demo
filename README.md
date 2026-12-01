@@ -73,7 +73,30 @@ GitHub Actions builds and publishes the image with two workflows in `.github/wor
 
 A build from a tag needs vtium's tag-signing key in gpg. Both workflows import the copy that vtium's Arch Linux recipes carry and check its fingerprint against `vtium-key` in `build/pins.tsv`.
 
-The page that boots the image in a browser will be published to GitHub Pages at <https://vtium.github.io/vtium-demo/>. `release.yml` will then boot-check each image before it publishes the release, and deploy the page with the image.
+After the release, `release.yml`'s job `pages` runs `make site` with the release's files and deploys the launch page to GitHub Pages, at <https://vtium.github.io/vtium-demo/>, with `actions/upload-pages-artifact` and `actions/deploy-pages`. The deploy runs in the same workflow run as the release, because a release that the workflow's own token publishes starts no other workflow. `release.yml` does not boot the image before the release yet; the boot check joins before the release job, and so before the deploy.
+
+## The launch page
+
+`page/` holds the page that boots the image in a browser: `index.html`, `page.css` and the module `page.js`. It uses no framework and loads nothing from another site. The page first runs unkernel's own support check. A browser without JSPI gets a message that names the browsers that work: Chrome and Edge 137 and later, Firefox 153 and later, and Safari 27 and later. In a browser that passes, the page shows how much a first visit downloads, and a click boots the image. unkernel runs the image with one CPU on the page's own thread, so the page needs no cross-origin isolation and no special headers. vtium draws its screen with its CPU path, and the keys typed on the screen go to the guest's keyboard.
+
+`build/unkernel.tsv` pins the unkernel release the page runs on: its kernel for one CPU, its npm package, which holds the page code and unkernel's licence texts, and the release's `page.json`, each by its SHA-256. `make site` assembles the site in one folder:
+
+- it fetches unkernel's files through `build/fetch.py`, which refuses a file whose SHA-256 differs from its pin, and stops unless `page.json` names the pinned release, the pinned `abi` and the pinned kernel;
+- it checks the image and `licences.tsv` in `IMAGE` against `SHA256SUMS`, which must name both files and no other;
+- it writes the page, unkernel's kernel, page code and licence texts, the image with its licence list and `SHA256SUMS`, `site.json`, which tells the page where the files are and how much a first visit downloads, and `sources.html`, which names the source of each GPL program in the image and of unkernel's kernel.
+
+A missing or mismatched file stops `make site`, and the site folder stays as it was. `make test` covers each of these checks.
+
+To run the page on your own machine, build an image, collect its release files, assemble the site and serve it:
+
+```sh
+make image VTIUM=../vtium
+make release-files   # OUT/release: the image, licences.tsv and SHA256SUMS
+make site            # OUT/site
+make serve           # http://localhost:8000/
+```
+
+`make site IMAGE=DIR` takes the files of a published release instead, such as those that `gh release download TAG -R vtium/vtium-demo -D DIR` fetches. `make serve` runs `python3 -m http.server` on 127.0.0.1, and any static file server works as well.
 
 ## License
 

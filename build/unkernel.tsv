@@ -1,0 +1,21 @@
+# The files of the unkernel release that the launch page runs the image on,
+# each pinned by the SHA-256 of its download. build/pages.py fetches them
+# through build/fetch.py, which refuses a file whose SHA-256 differs from
+# its row, and copies them into the site.
+#
+# The settings rows name the release: `release` is its tag, and `abi` the
+# version of the interface between the page code and the kernel, which the
+# release's page.json names. build/pages.py stops when page.json names
+# another tag or another abi, or another SHA-256 for the gzipped kernel.
+# vtium-demo moves the pin only once the image boots on the new release.
+#
+# The input rows have the seven columns of build/pins.tsv; kind is always
+# file. unkernel-up.wasm.gz is the kernel for one CPU, which the page runs
+# on its own thread. unkernel.tgz is the SDK's npm package, which holds the
+# page code, dist/web.mjs and dist/_chunks/core.mjs, and unkernel's licence
+# texts. page.json is the release's index of its files.
+release	v0.3.0-261130-3ef745b
+abi	4
+file	unkernel-up.wasm.gz	v0.3.0-261130-3ef745b	https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef745b/unkernel-up.wasm.gz	3661cb394c788052985eb3c0b0798634a3aab89ff113734cfacbd61be8839852	GPL-2.0-only	https://github.com/pithings/unkernel/tree/v0.3.0-261130-3ef745b
+file	unkernel.tgz	v0.3.0-261130-3ef745b	https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef745b/unkernel.tgz	5c1c7de2663a6ef5a66ac527c8e5eb6cbc2b815f0f5d8d08a0f6275dab77ee90	MIT	https://github.com/pithings/unkernel/tree/v0.3.0-261130-3ef745b
+file	unkernel-page.json	v0.3.0-261130-3ef745b	https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef745b/page.json	2810ea6b33a2633bfe7f045425a1cb70926d6863d2427173ff084ab260b43d2f	MIT	https://github.com/pithings/unkernel/tree/v0.3.0-261130-3ef745b
