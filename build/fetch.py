@@ -178,35 +178,61 @@ def unpack_deb(deb, dest):
     data = _deb_member(deb, "data.tar")
     os.makedirs(dest)
     with tarfile.open(fileobj=io.BytesIO(data[1]), mode=f"r:{data[0]}") as tar:
-        members = tar.getmembers()
-        for m in members:
-            rel = _safe_member(m.name, deb)
-            if not rel:
-                continue
-            out = os.path.join(dest, rel)
-            if not inside(os.path.dirname(out), dest):
-                raise PinError(f"{deb}: the member {m.name} would be written outside the package's folder")
-            if os.path.lexists(out) and not (m.isdir() and os.path.isdir(out) and not os.path.islink(out)):
-                raise PinError(f"{deb}: the member {m.name} names an entry an earlier member made")
-            if m.isdir():
-                os.makedirs(out, exist_ok=True)
-            elif m.issym():
-                os.makedirs(os.path.dirname(out), exist_ok=True)
-                os.symlink(m.linkname, out)
-            elif m.islnk():
-                target = os.path.join(dest, _safe_member(m.linkname, deb))
-                if os.path.islink(target) or not os.path.isfile(target) or not inside(target, dest):
-                    raise PinError(f"{deb}: the hard link {m.name} names {m.linkname}, "
-                                   "which is not a file of the package")
-                os.makedirs(os.path.dirname(out), exist_ok=True)
-                shutil.copyfile(target, out)
-                os.chmod(out, m.mode & 0o777)
-            elif m.isreg():
-                os.makedirs(os.path.dirname(out), exist_ok=True)
-                with tar.extractfile(m) as src, open(out, "xb") as f:
-                    shutil.copyfileobj(src, f)
-                os.chmod(out, m.mode & 0o777)
+        unpack_members(tar, dest, deb)
+
+
+def unpack_members(tar, dest, where, owners=None, strict=False):
+    """Unpacks the members of the open tar archive tar into the folder
+    dest, as unpack_deb does, where names the archive in messages. A
+    device node or fifo is left out, unless strict is set, when it stops
+    the unpacking.
+
+    With owners, a dict, each member's owner and mode are recorded in it as
+    path -> (mode, uid, gid), and the files on disk are left writable by
+    their owner, so that the root's packer, not the file system, gives the
+    owners and modes. With strict, every folder of a member must be a
+    folder of dest and not a link, so that dest may already hold a tree
+    with links of its own, such as the Debian root's bin -> usr/bin, and no
+    member is written through one."""
+    top = os.path.realpath(dest)
+    for m in tar.getmembers():
+        rel = _safe_member(m.name, where)
+        if not rel:
+            if owners is not None and m.isdir():
+                owners["."] = (m.mode & 0o7777, m.uid, m.gid)
+            continue
+        out = os.path.join(dest, rel)
+        if not inside(os.path.dirname(out), dest):
+            raise PinError(f"{where}: the member {m.name} would be written outside the package's folder")
+        if strict and os.path.realpath(os.path.dirname(out)) != os.path.join(top, os.path.dirname(rel)).rstrip("/"):
+            raise PinError(f"{where}: the member {m.name} would be written through a link")
+        if os.path.lexists(out) and not (m.isdir() and os.path.isdir(out) and not os.path.islink(out)):
+            raise PinError(f"{where}: the member {m.name} names an entry that is already there")
+        if m.isdir():
+            os.makedirs(out, exist_ok=True)
+        elif m.issym():
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            os.symlink(m.linkname, out)
+        elif m.islnk():
+            target = os.path.join(dest, _safe_member(m.linkname, where))
+            if os.path.islink(target) or not os.path.isfile(target) or not inside(target, dest):
+                raise PinError(f"{where}: the hard link {m.name} names {m.linkname}, "
+                               "which is not a file of the package")
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            shutil.copyfile(target, out)
+            os.chmod(out, m.mode & 0o777 | (0o600 if owners is not None else 0))
+        elif m.isreg():
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            with tar.extractfile(m) as src, open(out, "xb") as f:
+                shutil.copyfileobj(src, f)
+            os.chmod(out, m.mode & 0o777 | (0o600 if owners is not None else 0))
+        elif strict:
+            raise PinError(f"{where}: the member {m.name} is a device or a fifo, which the builder does not unpack")
+        else:
             # Device nodes and fifos are left out; no package here has one.
+            continue
+        if owners is not None:
+            owners[rel] = (m.mode & 0o7777, m.uid, m.gid)
 
 
 def _deb_member(deb, prefix):
