@@ -113,6 +113,16 @@ jobs:
       - name: make test
         run: make test
 
+      # programs/boing is plain Rust with no crates; its own tests cover the
+      # picture's size and placement and the --shell layout, and the format
+      # and lints keep it as the program's README says.
+      - name: Boing's tests
+        working-directory: programs/boing
+        run: |
+          cargo fmt --check
+          cargo clippy --locked -- -D warnings
+          cargo test --locked
+
       # The clone sits where build/demo.py would put it, so make image and
       # make check use it; each build checks it again, the tag's signature
       # included. A tag is cloned at its commit alone; a commit is cloned
