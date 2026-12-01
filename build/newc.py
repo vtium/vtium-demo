@@ -18,8 +18,10 @@ TRAILER = "TRAILER!!!"
 
 
 def _header(ino, mode, uid, gid, nlink, mtime, size, rdev_major, rdev_minor, name):
-    fields = (ino, mode, uid, gid, nlink, mtime, size, 0, 0, rdev_major, rdev_minor, len(name) + 1, 0)
-    return b"070701" + b"".join(b"%08X" % v for v in fields) + name.encode() + b"\0"
+    # namesize counts the name's bytes in UTF-8 and its closing NUL.
+    raw = name.encode()
+    fields = (ino, mode, uid, gid, nlink, mtime, size, 0, 0, rdev_major, rdev_minor, len(raw) + 1, 0)
+    return b"070701" + b"".join(b"%08X" % v for v in fields) + raw + b"\0"
 
 
 def _pad(n):
