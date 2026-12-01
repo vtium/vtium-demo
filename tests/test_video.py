@@ -107,7 +107,11 @@ class FakeTerminal:
             # sent, for a second, and prints it: what the login shell would
             # take as typed input.
             then = 'read -r -t 1 rest; printf "LEFT[%s]" "$rest"; exit $s'
-            os.execvp(shell()[0], shell() + ["-c", f'"$@"; s=$?; {then}', "-", *shell(), player, *args])
+            # The wrapper shell gets Ctrl-C's SIGINT too, as the whole
+            # foreground group does; a no-op handler keeps it alive to report
+            # the player's status. A handler, unlike an ignored signal, goes
+            # back to the default in the player, which sets its own trap.
+            os.execvp(shell()[0], shell() + ["-c", f'trap : INT; "$@"; s=$?; {then}', "-", *shell(), player, *args])
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 48, 128, 0, 0))
         self.before = None
 
