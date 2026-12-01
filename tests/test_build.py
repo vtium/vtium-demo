@@ -14,7 +14,9 @@ vtium build.
                unpacked package, and a link inside a folder it copies stays
                a link
     checks     check_image.py's checks of the licence texts and of owners
-               and modes fail on an image that lacks them
+               and modes fail on an image that lacks them; the GPU image's
+               Mesa disk joins the image's entries at the path the image
+               mounts it at, so the licence check finds each of its files
     tag        a clone of vtium's tag is used only at the tag's commit,
                with no change, and with a tag the pinned key signed
     commit     a clone of a vtium commit is used only at that commit, with
@@ -415,6 +417,43 @@ class CheckImageTest(unittest.TestCase):
         ]:
             entries = self.changed(path, **fields)
             self.assertTrue(self.failures(check_image.check_modes, entries), (path, fields))
+
+
+@unittest.skipUnless(shutil.which("mkfs.erofs") and shutil.which("fsck.erofs"),
+                     "the disk's check needs erofs-utils")
+class DiskTest(unittest.TestCase):
+    """check_image.py reads the GPU image's disk with fsck.erofs, and its
+    files join the image's entries under gpu.MESA_MOUNT."""
+
+    def disk(self, tmp, files):
+        root = os.path.join(tmp, "root")
+        for rel, data in files.items():
+            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+            with open(os.path.join(root, rel), "wb") as f:
+                f.write(data)
+        path = os.path.join(tmp, "mesa.erofs")
+        subprocess.run(["mkfs.erofs", "--quiet", "--all-root", path, root], check=True)
+        return path
+
+    def licences(self, rows):
+        text = "".join(f"{p}\tc\t1\tMIT\thttps://example.org/\n" for p in rows)
+        return [newc.Entry("usr", "dir", 0o755),
+                newc.Entry(check_image.LICENCE_LIST, "file", 0o644, data=text.encode())]
+
+    def test_the_disk_files_join_the_image_at_the_mount(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            got = check_image.disk_entries(self.disk(tmp, {"libEGL.so.1": b"egl",
+                                                           "dri/virtio_gpu_dri.so": b"dri"}))
+        files = {e.path: e.data for e in got if e.kind == "file"}
+        self.assertEqual(files, {"usr/lib/vtium-demo/gpu/libEGL.so.1": b"egl",
+                                 "usr/lib/vtium-demo/gpu/dri/virtio_gpu_dri.so": b"dri"})
+
+    def test_the_licence_check_names_a_disk_file_with_no_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            disk = check_image.disk_entries(self.disk(tmp, {"libEGL.so.1": b"egl", "libgbm.so.1": b"gbm"}))
+        listed = [check_image.LICENCE_LIST, "usr/lib/vtium-demo/gpu/libEGL.so.1"]
+        failures = check_image.check_licences(self.licences(listed) + disk, None)
+        self.assertEqual(failures, ["/usr/lib/vtium-demo/gpu/libgbm.so.1 has no row in the licence list"])
 
 
 class TagTest(unittest.TestCase):

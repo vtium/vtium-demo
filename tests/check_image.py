@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Checks a built demo image, as make check runs it.
 
-    check_image.py --vtium-src DIR [--vtium-bin DIR] IMAGE [CHECK...]
+    check_image.py --vtium-src DIR [--vtium-bin DIR] [--disk DISK] IMAGE [CHECK...]
+
+With --disk, the GPU image's Mesa disk, the disk's files join the image's
+at the path the image's /init mounts the disk at, as the guest sees them,
+so the checks read them too. fsck.erofs, from erofs-utils, checks the disk
+and unpacks it.
 
 The checks, all of them unless CHECK names some:
     licences  every file and link in the image has one row in its licence
@@ -49,6 +54,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "build"))
 import demo  # noqa: E402
+import gpu  # noqa: E402
 import newc  # noqa: E402
 
 LICENCE_LIST = "usr/share/vtium-demo/licences.tsv"
@@ -339,6 +345,21 @@ def check_config(entries, _src, vtium_bin=None):
     return []
 
 
+def disk_entries(disk):
+    """The entries of the GPU image's Mesa disk at the path DISK, each at
+    the path it has once the image's /init mounts the disk at
+    gpu.MESA_MOUNT. fsck.erofs checks the disk as it unpacks it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = os.path.join(tmp, "disk")
+        run = subprocess.run(["fsck.erofs", f"--extract={root}", disk], capture_output=True, text=True)
+        if run.returncode != 0:
+            sys.exit(f"check_image.py: fsck.erofs exits {run.returncode} on {disk}: {run.stderr.strip()}")
+        entries = newc.from_tree(root, {})
+    for e in entries:
+        e.path = f"{gpu.MESA_MOUNT}/{e.path}"
+    return entries
+
+
 CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_machine,
           "texts": check_texts, "modes": check_modes, "review": check_review, "lang": check_lang,
           "welcome": check_welcome, "config": check_config}
@@ -348,6 +369,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--vtium-src", required=True)
     parser.add_argument("--vtium-bin")
+    parser.add_argument("--disk")
     parser.add_argument("image")
     parser.add_argument("checks", nargs="*")
     args = parser.parse_args()
@@ -356,6 +378,8 @@ def main():
             parser.error(f"no check {name}; the checks are {', '.join(CHECKS)}")
     with gzip.open(args.image) as f:
         entries = newc.read(f.read())
+    if args.disk:
+        entries += disk_entries(args.disk)
     checks = dict(CHECKS, config=functools.partial(check_config, vtium_bin=args.vtium_bin))
     failed = False
     for name in args.checks or list(CHECKS):

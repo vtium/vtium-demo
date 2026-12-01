@@ -1,21 +1,42 @@
 // The launch page. It reads site.json, checks that the browser can run
-// unkernel, shows how much a first visit downloads, and on a click boots
-// the demo image on unkernel and draws vtium's screen on the canvas.
+// unkernel, chooses the image to boot (choose.js), shows how much a first
+// visit downloads, and on a click boots the image on unkernel and draws
+// vtium's screen on the canvas.
 //
-// The kernel runs on the page's own thread with one CPU, which needs no
-// cross-origin isolation. window.vtiumDemo holds the page's state, for
-// whoever checks that the page boots.
+// The CPU image draws with vtium's CPU path on unkernel's framebuffer. The
+// GPU image draws with vtium's GPU path: unkernel gives the guest a
+// virtio-gpu card whose 3D commands its GL renderer runs on a WebGL2
+// context of the page, and attaches the image's Mesa disk, which it reads
+// over HTTP Range requests as the guest reads it.
+//
+// The page boots as unkernel.dev boots (choose.js chooseCpus()): where the
+// page is cross-origin isolated, the kernel runs in a Web Worker, with
+// input and frames through shared memory, and the SMP kernel on several
+// CPUs, each on a thread of its own; elsewhere the kernel for one CPU on
+// the page's own thread. A server that sends no COOP and COEP headers,
+// such as GitHub Pages, gets them from the page's service worker
+// (coi-sw.js), which the page registers and which reloads the page once
+// when it first takes control. window.vtiumDemo holds the page's state,
+// for whoever checks that the page boots.
+
+import { chooseCpus, chooseFlavour, fallBack, flavourFiles } from "./choose.js";
 
 const $ = (id) => document.getElementById(id);
 
-// The display the guest gets: vtium draws on it with its CPU path. It is
-// 1024 pixels wide, so the page shows it at 1:1, and 912 tall, so the
-// welcome's 48 rows of 19-pixel cells (Noto Sans Mono at 14 points) fit.
-// unkernel falls back to 640x480 past about 4 MiB of framebuffer, and
-// 1024x912 is 3.7 MB.
+// The display the guest gets, the framebuffer and the virtio-gpu card's.
+// vtium draws on it with its CPU or GPU path. It is 1024 pixels wide, so
+// the page shows it at 1:1, and 912 tall, so the welcome's 48 rows of
+// 19-pixel cells (Noto Sans Mono at 14 points) fit. unkernel falls back
+// to 640x480 past about 4 MiB of framebuffer, and 1024x912 is 3.7 MB.
 const DISPLAY = { width: 1024, height: 912, dpi: 96 };
 // How much of the console the page keeps.
 const LOG_CHARS = 64 * 1024;
+// How long a worker may take to report back before the page counts it as
+// one that did not start, as unkernel.dev's page does.
+const WORKER_WATCHDOG_MS = 20000;
+// sessionStorage: the page reloaded once for its service worker to take
+// control, so a page still not isolated after it does not reload again.
+const COI_RELOAD_KEY = "vtium-demo-coi-reload";
 
 const state = {
   phase: "loading",
@@ -24,6 +45,22 @@ const state = {
   firstFrameMs: null,
   mode: null,
   exit: null,
+  flavour: null,
+  why: null,
+  // Which of unkernel's outputs the page draws: "gpu" (the virtio-gpu
+  // card's scanout) or "display" (the framebuffer); null before a frame.
+  drawn: null,
+  // Whether the page is cross-origin isolated, and how: "headers" (the
+  // server sent them), "service-worker", or null.
+  isolated: null,
+  // The plan the page boots with (choose.js chooseCpus()), the CPUs the
+  // kernel got (its stats()), and how input and frames travel in a worker.
+  plan: null,
+  cpus: null,
+  transport: null,
+  // Why the page fell back from its first plan, or null.
+  fellBack: null,
+  memoryMiB: null,
 };
 window.vtiumDemo = state;
 
@@ -60,7 +97,40 @@ function fail(message) {
   $("log-box").open = true;
 }
 
+// Makes the page cross-origin isolated where the server sends no COOP and
+// COEP headers: registers the service worker that adds them, and reloads
+// once when it first takes control. True when the page reloads. A page in
+// a frame never reloads for it: only the top page's own headers can make a
+// frame isolated, and a frame whose top page is not isolated stays as it
+// is, on one CPU on its own thread.
+async function isolate() {
+  let reloaded = false;
+  try {
+    reloaded = sessionStorage.getItem(COI_RELOAD_KEY) !== null;
+    sessionStorage.removeItem(COI_RELOAD_KEY);
+  } catch {
+    // No sessionStorage: no guard against a reload loop, so no reload.
+    return false;
+  }
+  if (window.crossOriginIsolated) {
+    state.isolated = navigator.serviceWorker?.controller ? "service-worker" : "headers";
+    return false;
+  }
+  if (reloaded || window.top !== window || !window.isSecureContext || !("serviceWorker" in navigator)) return false;
+  try {
+    await navigator.serviceWorker.register("coi-sw.js");
+    await navigator.serviceWorker.ready;
+    sessionStorage.setItem(COI_RELOAD_KEY, "1");
+  } catch (err) {
+    log(`The page's service worker did not start: ${err.message}\n`);
+    return false;
+  }
+  location.reload();
+  return true;
+}
+
 async function main() {
+  if (await isolate()) return;
   let site;
   try {
     const r = await fetch("site.json", { cache: "no-cache" });
@@ -71,8 +141,11 @@ async function main() {
     return;
   }
   state.site = site;
-  $("size").textContent = `A first visit downloads about ${megabytes(site.download.bytes)}, `
-    + "and a later visit takes the files from the browser's cache.";
+  const choice = chooseFlavour(site, location.search, hasWebGL2());
+  state.flavour = choice.flavour;
+  state.why = choice.why;
+  const files = flavourFiles(site, choice.flavour);
+  describe(site, choice, files);
   const vtium = site.vtium.tag ? `vtium ${site.vtium.tag}` : `vtium at ${site.vtium.commit.slice(0, 12)}`;
   $("versions").textContent = `${vtium}, on unkernel ${site.unkernel.release}.`;
 
@@ -88,32 +161,200 @@ async function main() {
     unsupported(support.problems);
     return;
   }
+  const plan = chooseCpus({
+    threads: navigator.hardwareConcurrency || 1,
+    mobile: sdk.isMobile(),
+    firefox: /Firefox\//.test(navigator.userAgent),
+    isolated: typeof SharedArrayBuffer === "function" && window.crossOriginIsolated === true && typeof Worker === "function",
+    smpBlocker: sdk.webCpuBlocker({ worker: true }) ?? null,
+    smpKernel: Boolean(site.unkernel.kernelSmp),
+  }, location.search);
+  state.plan = plan;
+  describeCpus(plan, null);
+  // On several CPUs the page downloads the SMP kernel in place of the one
+  // for one CPU.
+  if (plan.cpus > 1) {
+    files.download += site.unkernel.kernelSmpBytes - site.unkernel.kernelBytes;
+    describeSize(files);
+  }
   state.phase = "ready";
   const button = $("boot");
   button.disabled = false;
-  button.addEventListener("click", () => boot(site, sdk), { once: true });
+  button.addEventListener("click", () => boot(site, sdk, files, plan), { once: true });
 }
 
-async function boot(site, sdk) {
+// A link to this page with the query parameters of set changed, those set
+// to null left out, and the rest kept.
+function linkWith(text, set) {
+  const query = new URLSearchParams(location.search);
+  for (const [k, v] of Object.entries(set)) {
+    if (v === null) query.delete(k);
+    else query.set(k, v);
+  }
+  const a = document.createElement("a");
+  a.href = `${location.pathname}?${query.toString().replace(/=(?=&|$)/g, "")}`;
+  a.textContent = text;
+  return a;
+}
+
+const cpusText = (n) => (n === 1 ? "one CPU" : `${n} CPUs`);
+
+// Says how many CPUs the page boots, or booted, with and where the kernel
+// runs, with links to compare: before the boot from the plan, after it
+// (running set) from what the kernel got.
+function describeCpus(plan, running) {
+  const p = $("cpus");
+  p.replaceChildren();
+  const cpus = running ? running.cpus : plan.cpus;
+  const where = plan.worker ? "with the kernel in a Web Worker" : "on the page's own thread";
+  p.append(running ? `It runs on ${cpusText(cpus)}, ${where}` : `It boots on ${cpusText(cpus)}, ${where}`);
+  if (running && running.cpus < plan.cpus) p.append(` (${plan.cpus} asked for; the other CPUs' threads did not start)`);
+  if (plan.worker && running?.transport) p.append(`, input and frames through ${running.transport === "shared" ? "shared memory" : "messages"}`);
+  p.append(". ");
+  if (plan.fellBack) {
+    p.append(`It fell back from the first try, because ${plan.fellBack}. `);
+  } else if (plan.smpWhy) {
+    p.append(`It boots on one CPU although ${plan.cpusAsked ? "the address asks" : "the page would ask"} for more, because ${plan.smpWhy}. `);
+  } else if (!window.crossOriginIsolated && !plan.worker) {
+    p.append("Several CPUs need a cross-origin isolated page, which this one is not. ");
+  }
+  if (running) return;
+  if (plan.cpus > 1) {
+    p.append(linkWith("Boot on one CPU", { cpus: "1" }), " or ",
+      linkWith("on the page's thread", { worker: "0" }), " to compare.");
+  } else if (plan.worker) {
+    p.append(linkWith("Boot on the page's thread", { worker: "0" }), " to compare.");
+  } else if (plan.suggested && window.crossOriginIsolated) {
+    p.append(linkWith(`Boot on ${plan.suggested} CPUs in a worker`, { cpus: String(plan.suggested), worker: null }), " to compare.");
+  }
+}
+
+// Whether the browser gives a WebGL2 context, which unkernel's GL renderer
+// draws on.
+function hasWebGL2() {
+  try {
+    return Boolean(document.createElement("canvas").getContext("webgl2"));
+  } catch {
+    return false;
+  }
+}
+
+// Says which image the page boots, with a link that boots the other, and
+// how much a first visit downloads.
+function describe(site, choice, files) {
+  const other = (text, query) => {
+    const a = document.createElement("a");
+    a.href = `${location.pathname}${query}`;
+    a.textContent = text;
+    return a;
+  };
+  const p = $("flavour");
+  if (choice.flavour === "gpu") {
+    p.append("This page boots the GPU image: vtium draws with its GPU path, through Mesa's virgl driver on your browser's WebGL2. ",
+      other("Boot the CPU image instead.", "?cpu"));
+  } else if (choice.why === "no-webgl2") {
+    p.append("This page boots the CPU image, because this browser gives no WebGL2 context for the GPU image: vtium draws with its CPU path.");
+  } else if (site.gpu) {
+    p.append("This page boots the CPU image: vtium draws with its CPU path. ",
+      other("Boot the GPU image instead.", "?gpu"));
+  } else {
+    p.append("This page boots the demo image: vtium draws with its CPU path.");
+  }
+  describeSize(files);
+}
+
+// Says how much a first visit downloads.
+function describeSize(files) {
+  $("size").textContent = files.disk
+    ? `A first visit downloads about ${megabytes(files.download)}, and then the parts of Mesa's `
+      + `${megabytes(files.diskBytes)} disk that the guest reads, as it reads them. `
+      + "A later visit takes the files from the browser's cache."
+    : `A first visit downloads about ${megabytes(files.download)}, `
+      + "and a later visit takes the files from the browser's cache.";
+}
+
+// Boots the image on plan, and on a failure falls back as unkernel.dev
+// does (choose.js fallBack()).
+async function boot(site, sdk, files, plan) {
   state.phase = "booting";
   state.bootStarted = performance.now();
   $("boot").disabled = true;
   setStatus("Downloading...");
-  const loads = new Map();
-  const decoder = new TextDecoder();
+  // The SDK's memory for this device (2048 MiB on desktops, 512 on
+  // phones), and at least what the GPU image needs.
+  state.memoryMiB = Math.max(sdk.autoMemoryMiB({ mobile: sdk.isMobile() }).mib, files.memoryMiB ?? 0);
 
   let vm;
+  for (;;) {
+    state.plan = plan;
+    try {
+      vm = await start(site, sdk, files, plan);
+      break;
+    } catch (err) {
+      const next = fallBack(plan, err.failure ?? { why: err.message, workerStart: false });
+      if (!next) {
+        fail(`The demo did not start: ${err.message}`);
+        return;
+      }
+      log(`[page] ${err.message}; booting on ${cpusText(next.cpus)} ${next.worker ? "in a worker" : "on the page's thread"} instead\n`);
+      state.fellBack = next.fellBack;
+      plan = next;
+      describeCpus(plan, null);
+    }
+  }
+  state.phase = "running";
+  window.vtiumDemoKernel = vm;
+  state.cpus = vm.stats().cpus;
+  state.transport = plan.worker ? vm.transport : null;
+  describeCpus(plan, { cpus: state.cpus, transport: state.transport });
+  vm.exited.then((exit) => {
+    state.exit = exit;
+    state.phase = "exited";
+    setStatus(`The demo stopped (${exit.kind ?? "exit"} ${exit.code}). Reload the page to start it again.`);
+  });
+  show(vm, sdk);
+}
+
+// One try at booting the image on plan. A failure carries .failure, which
+// choose.js fallBack() reads: { why, workerStart }.
+async function start(site, sdk, files, plan) {
+  const loads = new Map();
+  const decoder = new TextDecoder();
+  const url = (path) => new URL(path, location.href).href;
+  const smp = plan.cpus > 1;
+  // A worker that never reports back must not leave the page waiting.
+  const abort = new AbortController();
+  let silent = false;
+  let watchdog;
+  if (plan.worker) {
+    watchdog = setTimeout(() => {
+      silent = true;
+      abort.abort(new Error("the kernel worker did not report back within 20 s"));
+    }, WORKER_WATCHDOG_MS);
+  }
+  const gpu = files.disk ? {
+    gl: true,
+    gpu: true,
+    disks: [{ kind: "http", url: url(files.disk), readOnly: true }],
+  } : {};
   try {
-    vm = await sdk.createKernel({
-      kernel: site.unkernel.kernel,
-      initrd: site.image.file,
+    return await sdk.createKernel({
+      // Absolute, because a worker has no base of its own.
+      kernel: url(smp ? site.unkernel.kernelSmp : site.unkernel.kernel),
+      initrd: url(files.image),
       cmdline: "console=hvc0 rdinit=/init",
       display: DISPLAY,
+      memoryMiB: state.memoryMiB,
+      ...(plan.worker ? { worker: true, cpus: smp ? plan.cpus : undefined } : {}),
+      ...gpu,
+      signal: abort.signal,
       onOutput: (bytes) => log(decoder.decode(bytes, { stream: true })),
       log: (line) => log(`${line}\n`),
       onDisplay: (mode) => { state.mode = mode; },
       onProgress: (p) => {
-        if (p.stage === "download") {
+        if (p.stage === "worker") {
+          clearTimeout(watchdog);
+        } else if (p.stage === "download") {
           loads.set(p.what, p);
           let loaded = 0;
           let total = 0;
@@ -132,17 +373,13 @@ async function boot(site, sdk) {
       },
     });
   } catch (err) {
-    fail(`The demo did not start: ${err.message}`);
-    return;
+    const why = silent ? "the kernel worker did not report back within 20 s" : err.message;
+    const e = new Error(smp ? `booting on ${plan.cpus} CPUs failed (${why})` : why);
+    e.failure = { why, workerStart: silent || (err instanceof sdk.BootError && err.stage === "support") };
+    throw e;
+  } finally {
+    clearTimeout(watchdog);
   }
-  state.phase = "running";
-  window.vtiumDemoKernel = vm;
-  vm.exited.then((exit) => {
-    state.exit = exit;
-    state.phase = "exited";
-    setStatus(`The demo stopped (${exit.kind ?? "exit"} ${exit.code}). Reload the page to start it again.`);
-  });
-  show(vm, sdk);
 }
 
 // Draws each frame on the canvas and sends the keys typed on it to the
@@ -155,10 +392,31 @@ function show(vm, sdk) {
   $("hint").hidden = false;
   let buffer;
 
+  const firstFrame = () => {
+    if (state.firstFrameMs !== null) return;
+    state.firstFrameMs = Math.round(performance.now() - state.bootStarted);
+    setStatus(`vtium drew its first frame ${(state.firstFrameMs / 1000).toFixed(1)} s after the start.`);
+    canvas.focus();
+  };
+
   const draw = () => {
     if (state.phase !== "running") return;
-    const mode = vm.display?.mode;
-    if (mode) {
+    // The GPU image: the virtio-gpu card's scanout, while a 3D resource is
+    // on it; null means none is, and the framebuffer shows instead.
+    const scanout = vm.gl?.gpu?.scanout;
+    let resized = false;
+    if (scanout && scanout.width && (canvas.width !== scanout.width || canvas.height !== scanout.height)) {
+      canvas.width = scanout.width;
+      canvas.height = scanout.height;
+      resized = true;
+    }
+    // A resize clears the canvas, so the frame is drawn again.
+    const drew = vm.gl?.gpu ? vm.gl.gpu.drawFrame(ctx, resized) : null;
+    if (drew !== null) {
+      state.drawn = "gpu";
+      if (drew) firstFrame();
+    } else if (vm.display?.mode) {
+      const mode = vm.display.mode;
       if (!buffer || buffer.length !== mode.width * mode.height * 4) {
         buffer = new Uint8ClampedArray(mode.width * mode.height * 4);
       }
@@ -169,11 +427,8 @@ function show(vm, sdk) {
           canvas.height = frame.height;
         }
         ctx.putImageData(new ImageData(frame.data, frame.width, frame.height), 0, 0);
-        if (state.firstFrameMs === null) {
-          state.firstFrameMs = Math.round(performance.now() - state.bootStarted);
-          setStatus(`vtium drew its first frame ${(state.firstFrameMs / 1000).toFixed(1)} s after the start.`);
-          canvas.focus();
-        }
+        state.drawn = "display";
+        firstFrame();
       }
     }
     requestAnimationFrame(draw);

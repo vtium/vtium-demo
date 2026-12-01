@@ -8,7 +8,9 @@ vtium build.
     conf       the demo's vtium.conf has the one top-level xkb-layout= line
                that set-lang rewrites, each look names a font set the image
                carries, and the image carries the locale data of each LANG
-               that set-lang writes
+               that set-lang writes; its rules light Virtual-1 and the CPU
+               image's framebuffer, and the GPU image's copy turns the
+               framebuffer off
     lang       check_image.py's lang check passes on locale mode scripts
                that agree with set-lang, and fails on one that does not
     welcome    the welcome at login: each greeting's script has a font in
@@ -60,6 +62,7 @@ sys.path.insert(0, os.path.join(REPO, "build"))
 sys.path.insert(0, HERE)
 import check_image  # noqa: E402
 import demo  # noqa: E402
+import gpu  # noqa: E402
 import newc  # noqa: E402
 
 SET_LANG = os.path.join(GUEST, "usr/lib/vtium-demo/set-lang")
@@ -171,6 +174,26 @@ class ConfTest(unittest.TestCase):
         ours = {n[:-7] for n in os.listdir(os.path.join(GUEST, "etc/vtium/fonts")) if n.endswith(".vtfrit")}
         for name in names:
             self.assertIn(name, ours | set(demo.FRITS.split()), name)
+
+    def test_each_image_routes_the_head_to_one_display(self):
+        # The CPU image keeps the guest's rules, whose last display rule
+        # lights its framebuffer; the GPU image's copy turns that display
+        # off, so only Virtual-1 is lit.
+        with open(VTIUM_CONF, "rb") as f:
+            data = f.read()
+        rules = lambda text: re.findall(r"(?m)^display .*$", text.decode())
+        self.assertEqual(rules(data), ["display connector:platform-kwvirtio.0/Virtual-1 -> demo",
+                                       "display * -> demo"])
+        self.assertEqual(rules(gpu.vtium_conf(data, self.fail)),
+                         ["display connector:platform-kwvirtio.0/Virtual-1 -> demo",
+                          "display * -> off"])
+
+    def test_the_gpu_copy_needs_the_cpu_rule_once(self):
+        def die(message):
+            raise RuntimeError(message)
+        for data in (b"[rules]\n", b"display * -> demo\ndisplay * -> demo\n"):
+            with self.assertRaises(RuntimeError):
+                gpu.vtium_conf(data, die)
 
     def test_the_image_has_each_locale(self):
         # glibc names a locale's folder with the codeset in lower case and

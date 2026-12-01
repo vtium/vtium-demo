@@ -1,18 +1,30 @@
 name: release
 
 # The release watcher. When vtium publishes a release, prereleases included,
-# that vtium-demo has no release for yet, the watcher builds the demo image
-# from vtium's tag and publishes it as a vtium-demo release of the same name.
-# The build runs through ci.yml, so the image passed make test and make check
-# before it is published.
+# that vtium-demo has no release for yet, the watcher builds the demo images
+# from vtium's tag and publishes them as a vtium-demo release of the same
+# name, and deploys the launch page with them. The build runs through ci.yml,
+# so the images passed make test and make check before they are published.
+#
+# A run by hand may instead name a vtium commit, which no release holds yet.
+# The watcher then builds the images from that commit in the same steps and
+# deploys the launch page with them, and publishes no release. The page
+# names that vtium by its git describe, such as
+# v0.1.0-alpha.13-322-g9318fef4b.
 on:
   schedule:
     - cron: '41 5 * * *'
-  # A run by hand builds the newest vtium release, or the one tag names.
+  # A run by hand builds the newest vtium release, the one tag names, or the
+  # commit that commit names.
   workflow_dispatch:
     inputs:
       tag:
-        description: The vtium release tag to build, such as v0.1.0-alpha.14. Empty builds the newest release.
+        description: The vtium release tag to build, such as v0.1.0-alpha.14. Empty builds the newest release, unless commit names a commit.
+        type: string
+        required: false
+        default: ''
+      commit:
+        description: A vtium commit to build and deploy to the launch page, by its full 40-character SHA, in place of a release. It publishes no release.
         type: string
         required: false
         default: ''
@@ -25,9 +37,9 @@ on:
   repository_dispatch:
     types: [vtium-release]
 
-# One run at a time, so two runs never build and publish the same release.
-# A run that waits is kept, not cancelled: it finds the release already
-# published and stops.
+# One run at a time, so two runs never build and publish the same release,
+# or deploy the launch page at once. A run that waits is kept, not
+# cancelled: it finds the release already published and stops.
 concurrency:
   group: vtium-demo-release
   cancel-in-progress: false
@@ -36,28 +48,67 @@ permissions:
   contents: read
 
 jobs:
-  # Which vtium release to build, and whether to build it at all.
+  # Which vtium to build, whether to build it at all, and whether to deploy
+  # the launch page with it.
   find:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.find.outputs.tag }}
+      commit: ${{ steps.find.outputs.commit }}
       prerelease: ${{ steps.find.outputs.prerelease }}
       url: ${{ steps.find.outputs.url }}
       build: ${{ steps.find.outputs.build }}
+      deploy: ${{ steps.find.outputs.deploy }}
     steps:
-      # gh release list lists the newest release first, prereleases
-      # included, which gh release view without a tag would skip; every
-      # vtium alpha is a prerelease. The watcher stops without building when
-      # vtium-demo already has a release of that name. A tag named by hand or
-      # by the event must be a published vtium release. build/demo.py builds
-      # a release's aarch64 tree through INSTALL_TARGET from alpha.14 on,
-      # and through X86_TARGET before that.
-      - name: Find the vtium release
+      # build/versions.py checks the commit and compares versions.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      # A commit named by hand must be a full SHA; ci.yml's clone then fails
+      # unless vtium holds it. The run builds it and deploys the page with
+      # it, and publishes no release.
+      #
+      # Otherwise: gh release list lists the newest release first,
+      # prereleases included, which gh release view without a tag would
+      # skip; every vtium alpha is a prerelease. The watcher stops without
+      # building when vtium-demo already has a release of that name. A tag
+      # named by hand or by the event must be a published vtium release.
+      # build/demo.py builds a release's aarch64 tree through INSTALL_TARGET
+      # from alpha.14 on, and through X86_TARGET before that.
+      #
+      # The daily run and the event deploy the page only when the release
+      # is newer than the vtium the live page runs, which the page's
+      # site.json names, so they never replace a newer commit's page with
+      # an older release: build/versions.py newer says alpha.13 is not newer
+      # than v0.1.0-alpha.13-322-g9318fef4b, and alpha.14 is. A site that
+      # answers 404, or names no vtium, takes any release. A run by hand
+      # with a tag always deploys it.
+      - name: Find the vtium to build
         id: find
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
           WANT: ${{ inputs.tag || github.event.client_payload.tag || '' }}
+          COMMIT: ${{ inputs.commit || '' }}
         run: |
+          if [ -n "$COMMIT" ]; then
+            if [ -n "$WANT" ]; then
+              echo "::error::Name a vtium tag or a vtium commit, not both."
+              exit 1
+            fi
+            if ! python3 -E -s build/versions.py commit "$COMMIT" >/dev/null; then
+              echo "::error::'$COMMIT' is not a full commit SHA, 40 lowercase hex digits."
+              exit 1
+            fi
+            {
+              echo "commit=$COMMIT"
+              echo "build=true"
+              echo "deploy=true"
+            } >> "$GITHUB_OUTPUT"
+            echo "The watcher builds the demo images of vtium $COMMIT and deploys the launch page with them."
+            exit 0
+          fi
           if [ -n "$WANT" ]; then
             tag=$WANT
           else
@@ -83,11 +134,36 @@ jobs:
             exit 0
           fi
           echo "build=true" >> "$GITHUB_OUTPUT"
-          echo "The watcher builds the demo image of vtium $tag."
+          echo "The watcher builds the demo images of vtium $tag."
+          if [ "$EVENT" = workflow_dispatch ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The launch page's address on GitHub Pages; curl follows a
+          # redirect to a custom domain. The query keeps a cached copy out.
+          owner=$(tr '[:upper:]' '[:lower:]' <<<"$GITHUB_REPOSITORY_OWNER")
+          site="https://$owner.github.io/${GITHUB_REPOSITORY#*/}/site.json"
+          code=$(curl -sSL -o "$RUNNER_TEMP/site.json" -w '%{http_code}' "$site?run=$GITHUB_RUN_ID") || true
+          case $code in
+            200) live=$(python3 -E -s build/versions.py live "$RUNNER_TEMP/site.json") ;;
+            404) live= ;;
+            *) echo "::error::$site answered $code, so the watcher cannot tell which vtium the launch page runs."; exit 1 ;;
+          esac
+          deploy=$(python3 -E -s build/versions.py newer "$tag" "$live")
+          echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
+          if [ -z "$live" ]; then
+            echo "The launch page names no vtium, so the watcher deploys it with $tag."
+          elif [ "$deploy" = true ]; then
+            echo "The launch page runs vtium $live, and $tag is newer, so the watcher deploys it with $tag."
+          else
+            echo "::notice::The launch page runs vtium $live, and $tag is not newer, so the watcher publishes the release and leaves the page as it is."
+          fi
 
-  # ci.yml's job with the tag: make test, make check, and make image, whose
-  # image must be the same bytes as make check's. It hands the image, the
-  # licence list and SHA256SUMS on as the artifact vtium-demo-TAG.
+  # ci.yml's job with the tag or the commit: make test, make check, and make
+  # image for each flavour, whose images must be the same bytes as make
+  # check's. It hands the images, their licence lists and SHA256SUMS on as
+  # the artifact vtium-demo-TAG or vtium-demo-COMMIT, and names the vtium it
+  # built by its git describe.
   build:
     needs: find
     if: needs.find.outputs.build == 'true'
@@ -96,17 +172,21 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       tag: ${{ needs.find.outputs.tag }}
+      commit: ${{ needs.find.outputs.commit }}
+      artifact: true
 
   # The boot check joins here (ADR-1511 D1, D4): a job that needs build, boots
-  # the artifact's image on the pinned unkernel and fails unless vtium draws
-  # its first frame. The release job below then needs it as well as build,
-  # so no image that fails to boot is published.
+  # the artifact's images on the pinned unkernel and fails unless vtium draws
+  # its first frame. The release and pages jobs below then need it as well
+  # as build, so no image that fails to boot is published or deployed.
 
   # The vtium-demo release, named for vtium's tag and a prerelease when
-  # vtium's is. Its tag names the vtium-demo commit that built the image.
-  # This job alone may write, and it runs none of the build's code.
+  # vtium's is. Its tag names the vtium-demo commit that built the images.
+  # A run that builds a commit publishes no release. This job alone may
+  # write, and it runs none of the build's code.
   release:
     needs: [find, build]
+    if: needs.find.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -131,30 +211,38 @@ jobs:
         working-directory: release
         run: |
           cat > "$RUNNER_TEMP/notes.md" <<EOF
-          The demo image of [vtium $TAG]($VTIUM_URL): an initramfs for 64-bit ARM that boots into vtium, built by vtium-demo at $GITHUB_SHA from vtium's signed tag $TAG.
+          The demo images of [vtium $TAG]($VTIUM_URL): initramfs images for 64-bit ARM that boot into vtium, built by vtium-demo at $GITHUB_SHA from vtium's signed tag $TAG. make check built each image twice, found both builds the same bytes, and checked its licence list, licence texts, locale mode scripts, binaries, owners and modes.
 
-          - \`vtium-demo-aarch64.cpio.gz\`: the image. make check built it twice, found both builds the same bytes, and checked its licence list, licence texts, locale mode scripts, binaries, owners and modes.
-          - \`licences.tsv\`: the image's licence list, which names every file's licence and where its source is. The image carries it as \`/usr/share/vtium-demo/licences.tsv\`.
-          - \`SHA256SUMS\`: the SHA-256 of both files.
+          - \`vtium-demo-aarch64.cpio.gz\`: the CPU image, in which vtium draws with its CPU path.
+          - \`licences.tsv\`: the CPU image's licence list, which names every file's licence and where its source is. The image carries it as \`/usr/share/vtium-demo/licences.tsv\`.
+          - \`vtium-demo-gpu-aarch64.cpio.gz\`: the GPU image, in which vtium draws with its GPU path through Mesa's virgl driver.
+          - \`vtium-demo-gpu-mesa.erofs\`: the GPU image's disk, which holds Mesa and the libraries it loads.
+          - \`licences-gpu.tsv\`: the GPU image's licence list, its disk's files included. The GPU image carries it as \`/usr/share/vtium-demo/licences.tsv\`.
+          - \`SHA256SUMS\`: the SHA-256 of each file.
 
-          The run that built it: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          The run that built them: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
           EOF
           flags=()
           if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "vtium-demo for vtium $TAG" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" \
-            vtium-demo-aarch64.cpio.gz licences.tsv SHA256SUMS
+            vtium-demo-aarch64.cpio.gz licences.tsv \
+            vtium-demo-gpu-aarch64.cpio.gz vtium-demo-gpu-mesa.erofs licences-gpu.tsv SHA256SUMS
 
   # The launch page on GitHub Pages (ADR-1511 D4, D5, D6): make site
-  # assembles page/ at this commit, unkernel's pinned kernel and page code,
-  # and the image, licence list and SHA256SUMS of the artifact the release
-  # published, and the job deploys the site. It deploys in this run, because
-  # a release that a workflow's own token publishes starts no other
-  # workflow. It needs release, so the boot check that release will need
-  # also comes before the deploy. It runs vtium-demo's site assembly and
-  # none of the image build's code.
+  # assembles page/ at this commit, unkernel's pinned kernels and page code,
+  # and the images, licence lists and SHA256SUMS of the build's artifact, and
+  # the job deploys the site. It deploys in this run, because a release that
+  # a workflow's own token publishes starts no other workflow. After a tag's
+  # build it needs the release, so the boot check that release will need
+  # also comes before the deploy; after a commit's build, which publishes no
+  # release, it needs the build alone. It deploys only when find says to.
+  # It runs vtium-demo's site assembly and none of the image build's code.
   pages:
-    needs: [find, release]
+    needs: [find, build, release]
+    if: >-
+      !cancelled() && needs.build.result == 'success' && needs.find.outputs.deploy == 'true' &&
+      (needs.release.result == 'success' || (needs.release.result == 'skipped' && needs.find.outputs.commit != ''))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -170,15 +258,19 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: vtium-demo-${{ needs.find.outputs.tag }}
+          name: vtium-demo-${{ needs.find.outputs.tag || needs.find.outputs.commit }}
           path: ${{ runner.temp }}/release
 
       # make site checks the files against SHA256SUMS and unkernel's files
-      # against build/unkernel.tsv, and stops on any that differ.
+      # against build/unkernel.tsv, and stops on any that differ. The page
+      # names the vtium it runs: the release's tag, or the commit's git
+      # describe, which the guard of a later daily run reads back.
       - name: Assemble the site
         env:
-          TAG: ${{ needs.find.outputs.tag }}
-        run: make site IMAGE="$RUNNER_TEMP/release" SITE="$RUNNER_TEMP/site" OUT="$RUNNER_TEMP/out" VTIUM_TAG="$TAG"
+          VTIUM: ${{ needs.find.outputs.tag || needs.build.outputs.describe }}
+        run: |
+          test -n "$VTIUM"
+          make site IMAGE="$RUNNER_TEMP/release" SITE="$RUNNER_TEMP/site" OUT="$RUNNER_TEMP/out" VTIUM_TAG="$VTIUM"
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

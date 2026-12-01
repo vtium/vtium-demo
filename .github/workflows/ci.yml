@@ -5,10 +5,11 @@ name: ci
 # release tag with make check.
 #
 # release.yml calls this workflow too, with the tag of the vtium release it
-# publishes. Then the job also builds the image once more with make image,
-# checks that it is the same bytes as make check's, and hands it to
-# release.yml as an artifact. So the image a release carries passed the same
-# checks as a pull request, in the same steps.
+# publishes or the vtium commit whose site it deploys. Then the job also
+# builds each image once more with make image, checks that it is the same
+# bytes as make check's, and hands the images to release.yml as an artifact.
+# So the images a release or a deploy carries passed the same checks as a
+# pull request, in the same steps.
 on:
   # The pull_request trigger has no path filter. A filter that skipped this
   # workflow would leave a pull request with no ci check at all, which a rule
@@ -28,9 +29,24 @@ on:
   workflow_call:
     inputs:
       tag:
-        description: The vtium release tag to build and hand on as an artifact.
+        description: The vtium release tag to build. Empty builds the commit.
         type: string
-        required: true
+        required: false
+        default: ''
+      commit:
+        description: The vtium commit to build, by its full SHA, in place of a tag.
+        type: string
+        required: false
+        default: ''
+      artifact:
+        description: Whether to build each image with make image and hand the images on as an artifact.
+        type: boolean
+        required: false
+        default: false
+    outputs:
+      describe:
+        description: The vtium the run built, as git describe names it, such as v0.1.0-alpha.13-322-g9318fef4b.
+        value: ${{ jobs.ci.outputs.describe }}
 
 # A newer push to a pull request cancels the run on the older one. Runs on
 # main, and runs that release.yml calls, never cancel each other.
@@ -54,20 +70,22 @@ env:
   # takes OUT from the environment; it is named here so that every step,
   # cache and hashFiles below reads the same path, inside the workspace.
   OUT: ${{ github.workspace }}/out
-  # The release.yml call: a tag that cannot build the image is then an
-  # error, and the job builds and hands on the image.
-  RELEASE: ${{ inputs.tag != '' }}
+  # The release.yml call: the job builds each image with make image and
+  # hands the images on.
+  RELEASE: ${{ inputs.artifact == true }}
 
 jobs:
   ci:
     name: ci
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    outputs:
+      describe: ${{ steps.src.outputs.describe }}
     steps:
-      # vtium's aarch64 build, three image builds and the cargo caches fill
-      # much of the runner's disk. The runner's preinstalled .NET, Android,
-      # Haskell and CodeQL toolchains, which the build never uses, are
-      # removed to make room, as vtium's own CI does.
+      # vtium's aarch64 builds, each flavour's image builds, Mesa's packages
+      # and the cargo caches fill much of the runner's disk. The runner's
+      # preinstalled .NET, Android, Haskell and CodeQL toolchains, which the
+      # build never uses, are removed to make room, as vtium's own CI does.
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
@@ -81,11 +99,12 @@ jobs:
       # readelf) and tic for vtium's make install-tree for aarch64, which
       # links through vtium's tools/arm wrappers against the arm64 sysroot
       # (vtium's tools/arm/README.md lists them); gpg for the tag's
-      # signature. Python 3 and git come with the runner.
+      # signature; erofs-utils for the GPU image's Mesa disk. Python 3 and
+      # git come with the runner.
       - name: Install the tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck clang pkg-config curl xz-utils binutils ncurses-bin gpg libudev-dev libxkbcommon-dev libsystemd-dev libseat-dev ffmpeg busybox
+          sudo apt-get install -y shellcheck clang pkg-config curl xz-utils binutils ncurses-bin gpg libudev-dev libxkbcommon-dev libsystemd-dev libseat-dev ffmpeg busybox erofs-utils
 
       # Every shell script, found by its #! line so that a new one is linted
       # without a change here, and guest/etc/profile, which the login shell
@@ -142,7 +161,7 @@ jobs:
             name=vtium-$VTIUM_TAG
             git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$VTIUM_TAG" https://github.com/vtium/vtium.git "$OUT/src/$name"
           else
-            if ! printf '%s\n' "$VTIUM_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then
+            if ! python3 -E -s build/versions.py commit "$VTIUM_COMMIT" >/dev/null; then
               echo "::error::VTIUM_COMMIT $VTIUM_COMMIT is not a full commit SHA, 40 lowercase hex digits."
               exit 1
             fi
@@ -153,6 +172,12 @@ jobs:
           src="$OUT/src/$name"
           echo "dir=$src" >> "$GITHUB_OUTPUT"
           echo "rel=out/src/$name" >> "$GITHUB_OUTPUT"
+          # The vtium the run builds, as the site names it: a tag, or a
+          # commit's place after the newest tag before it, such as
+          # v0.1.0-alpha.13-322-g9318fef4b.
+          describe=$(git -C "$src" describe)
+          echo "describe=$describe" >> "$GITHUB_OUTPUT"
+          echo "The run builds vtium $describe."
 
       # The toolchain vtium's rust-toolchain.toml pins, with the aarch64
       # target the image's binaries are built for.
@@ -262,26 +287,28 @@ jobs:
       - name: make check
         run: make check TAG="$VTIUM_TAG" COMMIT="$VTIUM_COMMIT"
 
-      # For a release, make image builds the image the release carries. The
-      # step fails unless it is the same bytes as the image make check built
-      # and checked, so the release carries exactly what passed. The licence
-      # list goes beside it, as the image holds it, and SHA256SUMS names
-      # both.
+      # For release.yml, make image builds the images it publishes: the CPU
+      # image, and the GPU image with its Mesa disk. The step fails unless
+      # each file is the same bytes as the one make check built and checked,
+      # so what is published is exactly what passed. make release-files puts
+      # each image's licence list beside it, as the image holds it, and
+      # SHA256SUMS names every file. The artifact is named for the tag or
+      # the commit.
       - name: make image
         if: env.RELEASE == 'true'
         run: |
-          make image TAG="$VTIUM_TAG"
+          make image TAG="$VTIUM_TAG" COMMIT="$VTIUM_COMMIT" FLAVOUR=cpu
+          make image TAG="$VTIUM_TAG" COMMIT="$VTIUM_COMMIT" FLAVOUR=gpu
           cmp "$OUT/vtium-demo-aarch64.cpio.gz" "$OUT/check/a/vtium-demo-aarch64.cpio.gz"
-          mkdir "$RUNNER_TEMP/release"
-          cp "$OUT/vtium-demo-aarch64.cpio.gz" "$RUNNER_TEMP/release/"
-          cp "$OUT/work/root/usr/share/vtium-demo/licences.tsv" "$RUNNER_TEMP/release/"
-          cd "$RUNNER_TEMP/release"
-          sha256sum vtium-demo-aarch64.cpio.gz licences.tsv > SHA256SUMS
-          cat SHA256SUMS
+          cmp "$OUT/vtium-demo-gpu-aarch64.cpio.gz" "$OUT/check/gpu/a/vtium-demo-gpu-aarch64.cpio.gz"
+          cmp "$OUT/vtium-demo-gpu-mesa.erofs" "$OUT/check/gpu/a/vtium-demo-gpu-mesa.erofs"
+          make release-files
+          cp -R "$OUT/release" "$RUNNER_TEMP/release"
+          cat "$RUNNER_TEMP/release/SHA256SUMS"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.RELEASE == 'true'
         with:
-          name: vtium-demo-${{ env.VTIUM_TAG }}
+          name: vtium-demo-${{ env.VTIUM_TAG || env.VTIUM_COMMIT }}
           path: ${{ runner.temp }}/release/
           if-no-files-found: error
 
