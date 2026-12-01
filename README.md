@@ -1,11 +1,60 @@
-# vtium-demo
+# VTium demo
 
-vtium-demo builds the demo of [vtium](https://github.com/vtium/vtium), a terminal that runs on a Linux virtual terminal in place of the login prompt. The demo is a small Linux system that boots straight into vtium, so you can try vtium without installing it.
+vtium-demo builds the demo of [vtium](https://github.com/vtium/vtium), a terminal that runs on a Linux virtual terminal (VT) in place of the login prompt. The demo is a small Linux system that boots straight into vtium, so you can try vtium without installing it.
 
-The demo runs in your browser on [unkernel](https://github.com/pithings/unkernel), a tool that runs Linux compiled to WebAssembly. vtium-demo uses unkernel as that tool, and vtium does not depend on it.
+The demo runs in your browser on [unkernel](https://github.com/pithings/unkernel), a tool that runs Linux compiled to WebAssembly. vtium-demo uses unkernel as that tool, and vtium does not depend on it. unkernel runs programs built for 64-bit ARM (aarch64), so the demo carries vtium's aarch64 build.
 
-vtium's decision record [ADR-1511](https://github.com/vtium/vtium/tree/main/docs/architecture/project) describes the demo: what the image carries, how each vtium release rebuilds it, and how the page runs it.
+vtium's decision record ADR-1511, in vtium's `docs/architecture/project/`, describes the demo: what the image carries, how each vtium release rebuilds it, and how the page runs it.
+
+## What the image holds
+
+The builder makes one file, `vtium-demo-aarch64.cpio.gz`. It is an initramfs: a gzip-compressed cpio archive that the kernel unpacks into memory at boot, so the demo needs no disk image. unkernel's kernel unpacks gzip only. The image holds:
+
+- vtium's install tree for aarch64, as vtium's `make install-tree` stages it, with the features `images`, `bidi` and `filters`;
+- busybox, which serves as init, login and the basic commands, and bash;
+- the C library and the other shared libraries vtium and bash need, from Debian 12 (bookworm);
+- xkb's keyboard layouts, and the locale data of `C.UTF-8` and of the locales vtium's locale mode scripts switch to;
+- the Noto fonts those scripts' font sets name, for Arabic, Hebrew, Japanese and the scripts of India, with Noto Sans Mono and Noto Color Emoji, and a list that makes the fonts active for vtium;
+- two NASA photographs to show as images, and vtium's locale mode scripts, in `/usr/share/vtium-demo`;
+- `guest/`, the files of the guest system itself: busybox init's table, which starts one vtium, the start script `rcS`, and a user `demo` with no password;
+- a licence list, `/usr/share/vtium-demo/licences.tsv`, which names every file's licence and where its source is.
+
+unkernel's kernel has no VTs, so init starts one vtium without a VT, and vtium runs on a VT of its own making.
+
+## Building it
+
+```sh
+make image VTIUM=../vtium   # from a vtium checkout
+make image TAG=TAG          # from a vtium tag, which the builder clones once
+make check VTIUM=../vtium   # build the image twice and check it
+```
+
+The build needs what vtium's `make install-tree` needs for an aarch64 build: Rust with the `aarch64-unknown-linux-gnu` target, clang, `tic`, FontForge for vtium's Cullet Mono font, and the tools vtium's `tools/arm/README.md` lists. vtium's own Makefile fetches the aarch64 sysroot it links against. The builder itself needs Python 3, `curl`, `gzip` and `readelf`, and no root.
+
+`OUT` is the folder that holds the downloads, the Rust builds and the image. It is `out/` beside the Makefile, or `/data/1/cargo/vtium/vtium-demo` on a machine with that build volume, and `make image OUT=DIR` names another.
+
+## How the builder works
+
+`build/demo.py` runs vtium's `make install-tree INSTALL_TARGET=aarch64-unknown-linux-gnu`, adds the inputs, stages the image's root and packs it. Every input is pinned by the SHA-256 of its download in `build/pins.tsv`:
+
+- Debian packages come from Debian's main archive, or from a dated snapshot of it once the main archive drops the pinned version. `build/resolve` reads their versions and SHA-256s again from the snapshot's index, which it checks against Debian's archive key.
+- The shared libraries vtium links against take their pins from vtium's own `tools/arm/pin.tsv`, so the image carries the libraries vtium was built and tested with.
+- The fonts come from the Noto projects' own releases.
+
+`build/fetch.py` downloads each input into a folder of its own and refuses one whose SHA-256 differs from its pin. It unpacks the packages and font archives with Python's own readers, so nothing downloaded runs on the build machine.
+
+`build/newc.py` writes the cpio archive. It sets each entry's owner and mode itself, so the build needs no root. The entries are in path order, every timestamp is `SOURCE_DATE_EPOCH`, and `gzip -n` leaves out the name and time, so two builds from the same inputs give the same bytes. `SOURCE_DATE_EPOCH` is the time of vtium's commit unless you set it.
+
+`build/licences.tsv` gives the licence and source of the files from vtium's tree and of the builder's own files. `pins.tsv` gives them for each pinned input.
+
+## The checks
+
+`make check` builds the image twice, each time in a folder of its own, and fails unless the two images are the same bytes. It then reads the image and checks that:
+
+- every file in the image has a row in the licence list;
+- the locale mode scripts in the image are vtium's `tools/vt/locale/*.sh`, byte for byte;
+- every program and library in the image is built for AArch64, as `readelf -h` reads its header.
 
 ## License
 
-vtium-demo is under the MIT License; see [LICENSE](LICENSE). The image it builds holds programs, fonts and data under their own licenses, which the image lists.
+vtium-demo is under the MIT License; see [LICENSE](LICENSE). The image it builds holds programs, fonts and data under their own licences, which the image's licence list names.
