@@ -1,0 +1,338 @@
+"""Assembles the launch page's site, ready for actions/upload-pages-artifact.
+
+    pages.py --image DIR --site DIR [--out DIR] [--tag TAG]
+
+The site holds the page from page/, the files of the pinned unkernel
+release that build/unkernel.tsv names, and a built image with its licence
+list. DIR of --image holds the three files of a vtium-demo release:
+vtium-demo-aarch64.cpio.gz, licences.tsv and SHA256SUMS. --tag names the
+vtium release the image was built from, which the page shows.
+
+Every file is checked before it is used. The image and its licence list
+must match SHA256SUMS, which must name both and nothing else. unkernel's
+files come through build/fetch.py, which refuses one whose SHA-256 differs
+from its pin, and the release's page.json must name the pinned tag, abi and
+kernel. Any missing or mismatched file stops the assembly, and the site is
+then left as it was.
+
+The site's layout:
+
+    index.html, page.css, page.js   the page, from page/
+    site.json                       what the page loads and how much it
+                                    downloads, which the page reads
+    sources.html                    the licences and the sources of the
+                                    image's GPL programs and of unkernel
+    unkernel/                       unkernel's kernel, page code and
+                                    licence texts
+    image/                          the image, licences.tsv and SHA256SUMS
+"""
+
+import argparse
+import gzip
+import hashlib
+import html
+import json
+import os
+import shutil
+import sys
+import tarfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import fetch  # noqa: E402
+
+IMAGE = "vtium-demo-aarch64.cpio.gz"
+LICENCES = "licences.tsv"
+SUMS = "SHA256SUMS"
+KERNEL = "unkernel-up.wasm.gz"
+PACKAGE = "unkernel.tgz"
+PAGE_JSON = "unkernel-page.json"
+# The members of unkernel's npm package that the site serves, and where.
+# web.mjs imports ./_chunks/core.mjs, so the two keep their places.
+PACKAGE_MEMBERS = {
+    "package/dist/web.mjs": "unkernel/web.mjs",
+    "package/dist/_chunks/core.mjs": "unkernel/_chunks/core.mjs",
+    "package/LICENSE": "unkernel/LICENSE",
+    "package/LICENSE-MIT": "unkernel/LICENSE-MIT",
+    "package/THIRD-PARTY.md": "unkernel/THIRD-PARTY.md",
+}
+# The files a first visit downloads before vtium's first frame. The page
+# code travels gzipped, as GitHub Pages sends text; the kernel and the
+# image are gzip files already.
+FIRST_VISIT_TEXT = ("index.html", "page.css", "page.js", "site.json",
+                    "unkernel/web.mjs", "unkernel/_chunks/core.mjs")
+FIRST_VISIT_GZIP = ("unkernel/" + KERNEL, "image/" + IMAGE)
+# A file of the site that marks a folder as one this script wrote, so that
+# --site never replaces a folder of something else.
+MARKER = "site.json"
+
+
+class SiteError(Exception):
+    pass
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_unkernel_pins(path):
+    """The settings and the three pins of build/unkernel.tsv."""
+    settings = fetch.read_settings(path)
+    for key in ("release", "abi"):
+        if not settings.get(key):
+            raise SiteError(f"{path} names no {key}")
+    pins = fetch.read_pins(path)
+    for name in (KERNEL, PACKAGE, PAGE_JSON):
+        if name not in pins:
+            raise SiteError(f"{path} pins no {name}")
+        if pins[name].kind != "file":
+            raise SiteError(f"{path}: {name} has the kind {pins[name].kind}, not file")
+    return settings, pins
+
+
+def check_page_json(path, settings, kernel):
+    """Stops unless the release's page.json names the pinned tag, the
+    pinned abi, and the pinned gzipped kernel."""
+    with open(path, encoding="utf-8") as f:
+        page = json.load(f)
+    if page.get("tag") != settings["release"]:
+        raise SiteError(f"page.json names the release {page.get('tag')}, "
+                        f"and unkernel.tsv pins {settings['release']}")
+    if str(page.get("abi")) != settings["abi"]:
+        raise SiteError(f"page.json names the abi {page.get('abi')}, "
+                        f"and unkernel.tsv pins {settings['abi']}")
+    gz = (page.get("kernel") or {}).get("gz") or {}
+    if gz.get("file") != KERNEL or gz.get("sha256") != kernel.sha256:
+        raise SiteError(f"page.json names the kernel {gz.get('file')} with the SHA-256 "
+                        f"{gz.get('sha256')}, and unkernel.tsv pins {KERNEL} with {kernel.sha256}")
+
+
+def read_package(path, release):
+    """The bytes of each member of PACKAGE_MEMBERS in unkernel's npm
+    package, which must be the pinned release's. The members' names are
+    never used as paths."""
+    out = {}
+    with tarfile.open(path, "r:gz") as tar:
+        names = {m.name: m for m in tar.getmembers()}
+        version = None
+        if "package/package.json" in names and names["package/package.json"].isreg():
+            with tar.extractfile(names["package/package.json"]) as f:
+                version = json.load(f).get("version")
+        if version != release.removeprefix("v"):
+            raise SiteError(f"{path} is unkernel {version}, and unkernel.tsv pins {release}")
+        for member, dest in PACKAGE_MEMBERS.items():
+            m = names.get(member)
+            if m is None or not m.isreg():
+                raise SiteError(f"{path} has no file {member}")
+            with tar.extractfile(m) as f:
+                out[dest] = f.read()
+    return out
+
+
+def read_image(folder):
+    """The image and its licence list, checked against SHA256SUMS:
+    name -> bytes. SHA256SUMS must name both files and nothing else."""
+    sums_path = os.path.join(folder, SUMS)
+    if not os.path.isfile(sums_path):
+        raise SiteError(f"{folder} has no {SUMS}")
+    sums = {}
+    with open(sums_path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            line = line.rstrip("\n")
+            if not line:
+                continue
+            digest, sep, name = line.partition("  ")
+            if not sep:
+                digest, sep, name = line.partition(" *")
+            if not sep or len(digest) != 64:
+                raise SiteError(f"{sums_path}:{n} is not a line of sha256sum")
+            if name in sums:
+                raise SiteError(f"{sums_path} names {name} twice")
+            sums[name] = digest.lower()
+    if set(sums) != {IMAGE, LICENCES}:
+        raise SiteError(f"{sums_path} names {', '.join(sorted(sums)) or 'nothing'}, "
+                        f"and must name {IMAGE} and {LICENCES}")
+    out = {}
+    for name, digest in sums.items():
+        path = os.path.join(folder, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise SiteError(f"{folder} has no file {name}")
+        with open(path, "rb") as f:
+            data = f.read()
+        if sha256_bytes(data) != digest:
+            raise SiteError(f"{path} has the SHA-256 {sha256_bytes(data)}, and {SUMS} names {digest}")
+        out[name] = data
+    return out
+
+
+def read_licences(data):
+    """The rows of licences.tsv: (path, component, version, licence,
+    source)."""
+    rows = []
+    for line in data.decode("utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        cols = line.split("\t")
+        if len(cols) != 5:
+            raise SiteError(f"{LICENCES}: a row has 5 columns, this one {len(cols)}: {line}")
+        rows.append(tuple(cols))
+    return rows
+
+
+def read_page(folder):
+    """The page's files: name -> bytes. page/ holds plain files only."""
+    out = {}
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise SiteError(f"{path} is not a plain file, and page/ holds plain files only")
+        with open(path, "rb") as f:
+            out[name] = f.read()
+    for name in ("index.html", "page.css", "page.js"):
+        if name not in out:
+            raise SiteError(f"{folder} has no {name}")
+    return out
+
+
+def component(rows, name):
+    """The version and source of a component of licences.tsv."""
+    for _, comp, version, _, source in rows:
+        if comp == name:
+            return version, source
+    raise SiteError(f"{LICENCES} names no file of {name}")
+
+
+def sources_page(rows, settings, pins, tag):
+    """sources.html: where the licences are, and the source of each GPL
+    program the site serves."""
+    e = html.escape
+    gpl = sorted({(comp, version, licence, source)
+                  for _, comp, version, licence, source in rows if "GPL" in licence})
+    vtium_version, vtium_source = component(rows, "vtium")
+    demo_version, demo_source = component(rows, "vtium-demo")
+    release = settings["release"]
+    kernel = pins[KERNEL]
+    table = "\n".join(
+        f"<tr><td>{e(c)}</td><td>{e(v)}</td><td>{e(lic)}</td>"
+        f'<td><a href="{e(s)}">{e(s)}</a></td></tr>'
+        for c, v, lic, s in gpl)
+    vtium_name = f"vtium {tag}" if tag else "vtium"
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Licences and sources</title>
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<main class="text">
+<h1>Licences and sources</h1>
+<p><a href="./">Back to the demo</a></p>
+
+<h2>The image</h2>
+<p>The demo image lists the licence of every file it holds, and where the source of that file is, in <a href="image/{LICENCES}">{LICENCES}</a>. The image carries the same list as <code>/usr/share/vtium-demo/{LICENCES}</code>, and the licence texts in <code>/usr/share/licenses</code>, <code>/usr/share/doc</code> and <code>/usr/share/common-licenses</code>. <a href="image/{SUMS}">{SUMS}</a> gives the SHA-256 of the image and of the list.</p>
+<p>The image holds {e(vtium_name)}, built from <a href="{e(vtium_source)}">vtium's source at {e(vtium_version[:12])}</a>, by <a href="{e(demo_source)}">vtium-demo at {e(demo_version[:12])}</a>.</p>
+
+<h2>The image's programs under the GPL and the LGPL</h2>
+<p>Each row names the source of the exact version the image carries.</p>
+<div class="scroll">
+<table>
+<thead><tr><th>Component</th><th>Version</th><th>Licence</th><th>Source</th></tr></thead>
+<tbody>
+{table}
+</tbody>
+</table>
+</div>
+
+<h2>unkernel</h2>
+<p>The page runs the image on <a href="https://github.com/pithings/unkernel">unkernel</a> {e(release)}. Its kernel, <code>{e(KERNEL)}</code>, holds Linux, unkernel's emulator and a small base system, under {e(kernel.licence)}. Its page code is under the MIT License. The source of that release is <a href="{e(kernel.source)}">unkernel at {e(release)}</a>. The licence texts and the notices of what unkernel takes from others: <a href="unkernel/LICENSE">LICENSE</a>, <a href="unkernel/LICENSE-MIT">LICENSE-MIT</a> and <a href="unkernel/THIRD-PARTY.md">THIRD-PARTY.md</a>.</p>
+</main>
+</body>
+</html>
+"""
+
+
+def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None):
+    """Writes the site into the folder site, replacing a site this script
+    wrote before. Every input is checked first; on any error the folder is
+    left as it was."""
+    pins_path = pins_path or os.path.join(HERE, "unkernel.tsv")
+    page_dir = page_dir or os.path.join(REPO, "page")
+    if os.path.lexists(site) and not os.path.isfile(os.path.join(site, MARKER)):
+        raise SiteError(f"{site} exists and is not a site this script wrote; name another folder")
+
+    settings, pins = read_unkernel_pins(pins_path)
+    downloads = os.path.join(out, "downloads")
+    got = {name: fetch.fetch(pins[name], downloads) for name in (KERNEL, PACKAGE, PAGE_JSON)}
+    check_page_json(got[PAGE_JSON], settings, pins[KERNEL])
+    with open(got[KERNEL], "rb") as f:
+        files = {"unkernel/" + KERNEL: f.read()}
+    files.update(read_package(got[PACKAGE], settings["release"]))
+    image = read_image(image_dir)
+    rows = read_licences(image[LICENCES])
+    for name, data in image.items():
+        files["image/" + name] = data
+    with open(os.path.join(image_dir, SUMS), "rb") as f:
+        files["image/" + SUMS] = f.read()
+    page = read_page(page_dir)
+    files.update(page)
+    files["sources.html"] = sources_page(rows, settings, pins, tag).encode("utf-8")
+
+    vtium_version, _ = component(rows, "vtium")
+    manifest = {
+        "vtium": {"tag": tag or None, "commit": vtium_version},
+        "unkernel": {
+            "release": settings["release"],
+            "abi": int(settings["abi"]),
+            "kernel": "unkernel/" + KERNEL,
+            "sdk": "unkernel/web.mjs",
+        },
+        "image": {
+            "file": "image/" + IMAGE,
+            "bytes": len(image[IMAGE]),
+            "sha256": sha256_bytes(image[IMAGE]),
+        },
+    }
+    # The first visit's size counts site.json too, so it is measured with
+    # its own figure in place.
+    manifest["download"] = {"bytes": 0}
+    for _ in range(2):
+        files["site.json"] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+        total = sum(len(gzip.compress(files[n], 6, mtime=0)) for n in FIRST_VISIT_TEXT)
+        total += sum(len(files[n]) for n in FIRST_VISIT_GZIP)
+        manifest["download"]["bytes"] = total
+    files["site.json"] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+
+    new = site.rstrip("/") + ".new"
+    shutil.rmtree(new, ignore_errors=True)
+    for name, data in sorted(files.items()):
+        path = os.path.join(new, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+    if os.path.lexists(site):
+        shutil.rmtree(site)
+    os.rename(new, site)
+    return manifest
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("--image", required=True, help="the folder that holds the image, licences.tsv and SHA256SUMS")
+    p.add_argument("--site", required=True, help="the folder to write the site into")
+    p.add_argument("--out", default=os.path.join(REPO, "out"), help="the folder whose downloads/ holds unkernel's files")
+    p.add_argument("--tag", default="", help="the vtium release the image was built from")
+    args = p.parse_args()
+    try:
+        m = assemble(args.image, args.site, args.out, args.tag)
+    except (SiteError, fetch.PinError, OSError, ValueError, tarfile.TarError) as err:
+        print(f"site: {err}", file=sys.stderr)
+        sys.exit(1)
+    print(f"site: {args.site}: unkernel {m['unkernel']['release']}, image {m['image']['bytes']} bytes, "
+          f"a first visit downloads {m['download']['bytes']} bytes")
+
+
+if __name__ == "__main__":
+    main()

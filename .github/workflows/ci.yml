@@ -1,0 +1,281 @@
+name: ci
+
+# The check that main's branch rule can require: the job ci lints the
+# builder, runs its tests, and builds the demo image twice from a pinned vtium
+# release tag with make check.
+#
+# release.yml calls this workflow too, with the tag of the vtium release it
+# publishes. Then the job also builds the image once more with make image,
+# checks that it is the same bytes as make check's, and hands it to
+# release.yml as an artifact. So the image a release carries passed the same
+# checks as a pull request, in the same steps.
+on:
+  # The pull_request trigger has no path filter. A filter that skipped this
+  # workflow would leave a pull request with no ci check at all, which a rule
+  # that requires ci can never pass.
+  pull_request:
+  push:
+    branches: [main]
+  # A run by hand can build a vtium commit that no release holds yet, to try
+  # the image against vtium's integration branch before vtium releases it.
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: A vtium commit to build, by its full SHA, in place of the pinned release tag. Empty builds the pinned tag.
+        type: string
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      tag:
+        description: The vtium release tag to build and hand on as an artifact.
+        type: string
+        required: true
+
+# A newer push to a pull request cancels the run on the older one. Runs on
+# main, and runs that release.yml calls, never cancel each other.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # The vtium release tag to build: the one a call from release.yml names,
+  # or else the one pull requests and pushes to main build against, named
+  # in this one place. Moving the pin to a newer release is a pull request
+  # of its own, which this check then builds. A run by hand that names a
+  # commit builds that commit and no tag.
+  VTIUM_TAG: ${{ inputs.tag || (!inputs.commit && 'v0.1.0-alpha.13') || '' }}
+  # The vtium commit a run by hand names, by its full SHA.
+  VTIUM_COMMIT: ${{ inputs.commit || '' }}
+  # The builder's folder for downloads, builds and the image. The Makefile
+  # takes OUT from the environment; it is named here so that every step,
+  # cache and hashFiles below reads the same path, inside the workspace.
+  OUT: ${{ github.workspace }}/out
+  # The release.yml call: a tag that cannot build the image is then an
+  # error, and the job builds and hands on the image.
+  RELEASE: ${{ inputs.tag != '' }}
+
+jobs:
+  ci:
+    name: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      # vtium's aarch64 build, three image builds and the cargo caches fill
+      # much of the runner's disk. The runner's preinstalled .NET, Android,
+      # Haskell and CodeQL toolchains, which the build never uses, are
+      # removed to make room, as vtium's own CI does.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      # shellcheck for the lint; clang, pkg-config, curl, xz, binutils (ar,
+      # readelf) and tic for vtium's make install-tree for aarch64, which
+      # links through vtium's tools/arm wrappers against the arm64 sysroot
+      # (vtium's tools/arm/README.md lists them); gpg for the tag's
+      # signature. Python 3 and git come with the runner.
+      - name: Install the tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck clang pkg-config curl xz-utils binutils ncurses-bin gpg
+
+      # Every shell script, found by its #! line so that a new one is linted
+      # without a change here, and guest/etc/profile, which the login shell
+      # sources and which has no #! line to name its shell.
+      - name: Lint the shell scripts
+        run: |
+          shellcheck --version | sed -n 2p
+          git ls-files -z | xargs -0 awk 'FNR == 1 && /^#!.*[\/ ](ba)?sh([ \t]|$)/ { print FILENAME } { nextfile }' > "$RUNNER_TEMP/shell-files"
+          cat "$RUNNER_TEMP/shell-files"
+          test -s "$RUNNER_TEMP/shell-files"
+          xargs shellcheck < "$RUNNER_TEMP/shell-files"
+          shellcheck -s sh guest/etc/profile
+
+      # The builder uses Python's standard library alone, so the lint is
+      # Python's own: every module and script compiles, and -W error turns a
+      # SyntaxWarning, such as an invalid escape in a string, into a failure.
+      - name: Lint the Python files
+        run: |
+          { git ls-files '*.py'
+            git ls-files -z | xargs -0 awk 'FNR == 1 && /^#!.*python/ { print FILENAME } { nextfile }'
+          } | sort -u > "$RUNNER_TEMP/python-files"
+          cat "$RUNNER_TEMP/python-files"
+          xargs python3 -W error -m py_compile < "$RUNNER_TEMP/python-files"
+
+      - name: make test
+        run: make test
+
+      # The clone sits where build/demo.py would put it, so make image and
+      # make check use it; each build checks it again, the tag's signature
+      # included. A tag is cloned at its commit alone; a commit is cloned
+      # whole, as build/demo.py clones it, so that any commit on a branch of
+      # vtium's is in it. build/demo.py reads the clone's Makefile and builds
+      # through INSTALL_TARGET where it is named, from alpha.14 on, and
+      # through X86_TARGET before that.
+      - name: Clone vtium
+        id: src
+        run: |
+          if [ -n "$VTIUM_TAG" ]; then
+            case $VTIUM_TAG in
+              *[!A-Za-z0-9.+-]*) echo "::error::$VTIUM_TAG is not a vtium release tag, which reads vVERSION."; exit 1 ;;
+              v[0-9]*) ;;
+              *) echo "::error::$VTIUM_TAG is not a vtium release tag, which reads vVERSION."; exit 1 ;;
+            esac
+            name=vtium-$VTIUM_TAG
+            git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$VTIUM_TAG" https://github.com/vtium/vtium.git "$OUT/src/$name"
+          else
+            if ! printf '%s\n' "$VTIUM_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then
+              echo "::error::VTIUM_COMMIT $VTIUM_COMMIT is not a full commit SHA, 40 lowercase hex digits."
+              exit 1
+            fi
+            name=vtium-$VTIUM_COMMIT
+            git clone --quiet --no-checkout https://github.com/vtium/vtium.git "$OUT/src/$name"
+            git -C "$OUT/src/$name" checkout --quiet --detach "$VTIUM_COMMIT^{commit}"
+          fi
+          src="$OUT/src/$name"
+          echo "dir=$src" >> "$GITHUB_OUTPUT"
+          echo "rel=out/src/$name" >> "$GITHUB_OUTPUT"
+
+      # The toolchain vtium's rust-toolchain.toml pins, with the aarch64
+      # target the image's binaries are built for.
+      - name: Read vtium's toolchain
+        id: toolchain
+        env:
+          SRC: ${{ steps.src.outputs.dir }}
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$SRC/rust-toolchain.toml")" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          targets: aarch64-unknown-linux-gnu
+
+      # The cargo registry and the Rust builds in OUT/target, as vtium's CI
+      # caches them. The key follows vtium's Cargo.lock and the toolchain,
+      # and one shared key serves this job wherever it runs, so a release's
+      # run starts from the build that main's last run left.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ steps.src.outputs.rel }} -> ../../target
+          shared-key: demo-aarch64
+
+      # The downloads, each of which is checked against its pin on every
+      # use: the arm64 sysroot's Debian packages, which vtium's CI caches the
+      # same way; the font files vtium stages; Cullet Mono's sources; and the
+      # builder's own inputs. The key follows every pin file. Any older entry
+      # is restored too, because a package or font that is still pinned need
+      # not be fetched again. Each run saves under a key of its own, even
+      # when the job fails, so the files a run fetched before an archive
+      # stopped answering are kept for the next run.
+      - name: Name the downloads' cache
+        id: inputs-key
+        run: echo "prefix=demo-inputs-${{ hashFiles(format('{0}/tools/arm/pin.tsv', steps.src.outputs.rel), format('{0}/tools/fonts/pins.tsv', steps.src.outputs.rel), format('{0}/tools/cullet-mono/pins.tsv', steps.src.outputs.rel), 'build/pins.tsv') }}-" >> "$GITHUB_OUTPUT"
+      - id: inputs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/vtium/arm/debs
+            ~/.cache/vtium/fonts
+            ~/.cache/vtium/cullet-mono
+            out/downloads
+          key: ${{ steps.inputs-key.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.inputs-key.outputs.prefix }}
+            demo-inputs-
+
+      # Cullet Mono's two faces, which tools/cullet-mono/pins.tsv pins as
+      # the bytes FontForge 20251009 writes. The faces are kept under a key
+      # that follows those pins; vtium's make font-files-check below checks
+      # them against the pins whichever way they came.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/target/cullet-mono
+          key: cullet-mono-${{ hashFiles(format('{0}/tools/cullet-mono/pins.tsv', steps.src.outputs.rel)) }}
+
+      # build/demo.py stages vtium's font files when vtium's make
+      # font-files-check fails, and its make cullet-mono would build the
+      # faces with the runner's FontForge. Ubuntu's FontForge is an older
+      # release than the one the pins name, so this step stages the font
+      # files first, and builds any missing face in an Arch Linux container
+      # with Arch's FontForge, as vtium's release workflow does. The
+      # container runs as root, so the step gives the folders it wrote back
+      # to the runner's user.
+      - name: Stage vtium's font files and Cullet Mono
+        env:
+          SRC: ${{ steps.src.outputs.dir }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/out/target
+        run: |
+          make --no-print-directory -C "$SRC" font-files
+          if ! make --no-print-directory -C "$SRC" font-files-check; then
+            mkdir -p "$HOME/.cache/vtium/cullet-mono" "$CARGO_TARGET_DIR"
+            docker run --rm \
+              -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$HOME/.cache:/cache" \
+              -e XDG_CACHE_HOME=/cache -e OWNER="$(id -u):$(id -g)" -e CARGO_TARGET_DIR \
+              -w "$SRC" archlinux:latest sh -euc '
+                pacman -Syu --noconfirm --needed fontforge python rust gcc curl
+                cargo run --release --locked --manifest-path tools/cullet-mono/Cargo.toml \
+                  --target-dir "$CARGO_TARGET_DIR/cullet-mono-tool" -- build --out "$CARGO_TARGET_DIR/cullet-mono"
+                chown -R "$OWNER" "$CARGO_TARGET_DIR" /cache/vtium/cullet-mono'
+            make --no-print-directory -C "$SRC" font-files-check
+          fi
+
+      # A build from a tag checks that the tag carries a good signature by
+      # the key build/pins.tsv pins as vtium-key, so gpg must hold that key.
+      # A build from a commit has no signature to check.
+      # vtium-arch ships its public half, named for its fingerprint, as every
+      # vtium recipe does. The fingerprint in pins.tsv is what the build
+      # trusts: the step fails unless the keyring then holds a key with that
+      # fingerprint, wherever the file came from.
+      - name: Import vtium's tag-signing key
+        if: env.VTIUM_TAG != ''
+        run: |
+          key=$(awk -F '\t' '$1 == "vtium-key" { print $2 }' build/pins.tsv)
+          curl -fsSL -o "$RUNNER_TEMP/vtium-key.asc" "https://raw.githubusercontent.com/vtium/vtium-arch/main/vtium/keys/pgp/$key.asc"
+          gpg --batch --import "$RUNNER_TEMP/vtium-key.asc"
+          gpg --batch --with-colons --fingerprint "$key" | grep -q "^fpr:::::::::$key:"
+
+      # One of VTIUM_TAG and VTIUM_COMMIT is set, and make takes an empty
+      # one as unset.
+      - name: make check
+        run: make check TAG="$VTIUM_TAG" COMMIT="$VTIUM_COMMIT"
+
+      # For a release, make image builds the image the release carries. The
+      # step fails unless it is the same bytes as the image make check built
+      # and checked, so the release carries exactly what passed. The licence
+      # list goes beside it, as the image holds it, and SHA256SUMS names
+      # both.
+      - name: make image
+        if: env.RELEASE == 'true'
+        run: |
+          make image TAG="$VTIUM_TAG"
+          cmp "$OUT/vtium-demo-aarch64.cpio.gz" "$OUT/check/a/vtium-demo-aarch64.cpio.gz"
+          mkdir "$RUNNER_TEMP/release"
+          cp "$OUT/vtium-demo-aarch64.cpio.gz" "$RUNNER_TEMP/release/"
+          cp "$OUT/work/root/usr/share/vtium-demo/licences.tsv" "$RUNNER_TEMP/release/"
+          cd "$RUNNER_TEMP/release"
+          sha256sum vtium-demo-aarch64.cpio.gz licences.tsv > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.RELEASE == 'true'
+        with:
+          name: vtium-demo-${{ env.VTIUM_TAG }}
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+
+      # A passing run that restored this pin set's entry adds nothing new, so
+      # it saves no copy of it.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && steps.inputs-key.outputs.prefix && (failure() || !startsWith(steps.inputs.outputs.cache-matched-key, steps.inputs-key.outputs.prefix))
+        with:
+          path: |
+            ~/.cache/vtium/arm/debs
+            ~/.cache/vtium/fonts
+            ~/.cache/vtium/cullet-mono
+            out/downloads
+          key: ${{ steps.inputs-key.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}

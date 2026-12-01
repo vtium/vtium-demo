@@ -1,0 +1,143 @@
+/* The launch page and sources.html. */
+
+:root {
+  --bg: #f7f7f4;
+  --fg: #1d1d1b;
+  --muted: #5c5c57;
+  --line: #d4d4cc;
+  --link: #1f5fa8;
+  --button-bg: #1d1d1b;
+  --button-fg: #f7f7f4;
+  --screen: #000;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141413;
+    --fg: #e8e8e3;
+    --muted: #a3a39c;
+    --line: #3a3a36;
+    --link: #8ab8f0;
+    --button-bg: #e8e8e3;
+    --button-fg: #141413;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 16px/1.5 system-ui, sans-serif;
+}
+
+main {
+  max-width: 1056px;
+  margin: 0 auto;
+  padding: 24px 16px 48px;
+}
+
+main.text {
+  max-width: 880px;
+}
+
+h1 {
+  margin: 0 0 12px;
+  font-size: 28px;
+}
+
+h2 {
+  margin: 32px 0 8px;
+  font-size: 20px;
+}
+
+a {
+  color: var(--link);
+}
+
+header p {
+  max-width: 70ch;
+}
+
+button {
+  font: inherit;
+  padding: 10px 20px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--button-bg);
+  color: var(--button-fg);
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+#size,
+#versions,
+footer {
+  color: var(--muted);
+}
+
+#status:empty {
+  display: none;
+}
+
+#screen {
+  background: var(--screen);
+  line-height: 0;
+}
+
+#display {
+  display: block;
+  width: 100%;
+  height: auto;
+  image-rendering: pixelated;
+}
+
+#display:focus {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+
+#log {
+  max-height: 320px;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--line);
+  font: 12px/1.4 ui-monospace, monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+footer {
+  margin-top: 32px;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.scroll {
+  overflow-x: auto;
+}
+
+table {
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+th,
+td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+td a {
+  word-break: break-all;
+}

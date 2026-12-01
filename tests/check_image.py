@@ -159,6 +159,9 @@ def check_texts(entries, _src):
 # The entries whose owner and mode the builder sets: path -> (kind, mode,
 # uid, gid), and for a device its major and minor.
 EXPECTED = {
+    # The archive's own root: without it the kernel leaves / at 1777, and
+    # vtium refuses every font and batch file under a folder others can change.
+    ".": ("dir", 0o755, 0, 0),
     "etc/shadow": ("file", 0o600, 0, 0),
     "root": ("dir", 0o700, 0, 0),
     "home/demo": ("dir", 0o755, 1000, 1000),
