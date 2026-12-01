@@ -46,6 +46,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -580,17 +581,26 @@ def stage_from_vtium_source(stage, src, licence_rules):
         stage.file(os.path.join(src, "tools/vt", rel), f"{REVIEW}/{rel}", "vtium")
 
 
-def stage_guest(stage, init="usr/bin/busybox"):
+def stage_guest(stage, init="usr/bin/busybox", edits=None):
     """The guest system's own files, then the links and folders it boots
     with. The kernel runs /init, which is init, busybox's init unless the
     flavour names another; /usr is merged, so the loader the binaries name,
-    /lib/ld-linux-aarch64.so.1, is found through lib."""
+    /lib/ld-linux-aarch64.so.1, is found through lib. edits maps a file's
+    path in the image to a function that gives the flavour's copy of it
+    from the guest's bytes."""
+    edits = edits or {}
     guest = os.path.join(REPO, "guest")
     for dirpath, dirnames, filenames in os.walk(guest):
         dirnames.sort()
         for name in sorted(filenames):
             full = os.path.join(dirpath, name)
-            stage.file(full, os.path.relpath(full, guest), "vtium-demo", follow=False)
+            rel = os.path.relpath(full, guest)
+            if rel in edits:
+                with open(full, "rb") as f:
+                    data = edits[rel](f.read())
+                stage.data(rel, data, "vtium-demo", mode=stat.S_IMODE(os.stat(full).st_mode))
+            else:
+                stage.file(full, rel, "vtium-demo", follow=False)
     for rel, target in [
         ("bin", "usr/bin"), ("sbin", "usr/sbin"), ("lib", "usr/lib"),
         ("init", init), ("usr/bin/sh", "busybox"),
@@ -626,7 +636,8 @@ def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules, dis
         stage_guest(stage)
     else:
         gpu.stage_disk(disk, stage, pins, inputs_dir, downloads, die)
-        stage_guest(stage, init=gpu.INIT)
+        stage_guest(stage, init=gpu.INIT,
+                    edits={gpu.VTIUM_CONF: lambda data: gpu.vtium_conf(data, die)})
 
 
 def licence_list(stage, pins, components, vtium_rev, demo_rev, disk_rows=()):

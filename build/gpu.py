@@ -97,6 +97,24 @@ exec $bb init
 """.encode()
 
 
+# The guest's vtium.conf, and its rule for the CPU image's one display, the
+# framebuffer. In the GPU image that rule would light the framebuffer beside
+# the virtio-gpu card's Virtual-1, so the GPU image's copy turns it off.
+VTIUM_CONF = "etc/vtium/vtium.conf"
+CPU_RULE = b"display * -> demo\n"
+GPU_RULE = b"display * -> off\n"
+
+
+def vtium_conf(data, die):
+    """The GPU image's vtium.conf: data, the guest's, with CPU_RULE, which
+    it must hold once, replaced by GPU_RULE."""
+    lines = data.splitlines(keepends=True)
+    if lines.count(CPU_RULE) != 1:
+        die(f"the guest's {VTIUM_CONF} must hold the line {CPU_RULE.decode().strip()!r} once")
+    lines[lines.index(CPU_RULE)] = GPU_RULE
+    return b"".join(lines)
+
+
 def disk_path(inner):
     """The path a file of MESA_FILES has on the disk: its path under the
     library folder."""

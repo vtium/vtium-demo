@@ -61,5 +61,6 @@ path	usr/share/doc/vtium/*	vtium
 path	usr/share/man/*	vtium
 path	usr/share/terminfo/*	vtium
 path	usr/share/vtium/looks/*	vtium
+path	usr/share/vtium/shaders/*	vtium
 path	usr/share/vtium/palettes/*	vtium
 path	usr/share/vtium/pointers.svg	vtium
