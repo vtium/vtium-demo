@@ -44,6 +44,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import boing  # noqa: E402
 import fetch  # noqa: E402
 import frames  # noqa: E402
 import newc  # noqa: E402
@@ -435,6 +436,16 @@ def stage_guest(stage):
         os.makedirs(stage.path(rel), exist_ok=True)
 
 
+def stage_boing(stage, src, inputs_dir, licence_rules):
+    """vtium-demo-boing, the live Boing Ball, built from programs/boing for
+    aarch64 in a folder of inputs_dir (build/boing.py)."""
+    try:
+        boing.stage(stage, src, os.path.join(inputs_dir, "vtium-demo-boing"),
+                    lambda rel: classify(licence_rules, rel))
+    except boing.BuildError as e:
+        die(str(e))
+
+
 def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules):
     """Stages the image's root, each part in turn."""
     stage_tree(stage, tree, licence_rules)
@@ -442,6 +453,7 @@ def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules):
     stage_fonts(stage, pins, downloads)
     stage_from_vtium_source(stage, src, licence_rules)
     frames.stage_video(stage, lambda rel: classify(licence_rules, rel))
+    stage_boing(stage, src, inputs_dir, licence_rules)
     stage_guest(stage)
 
 
