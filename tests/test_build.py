@@ -27,6 +27,7 @@ vtium build.
                program for another machine
 """
 
+import gzip
 import io
 import os
 import shutil
@@ -156,6 +157,23 @@ def make_deb(path, members):
     with open(path, "wb") as f:
         f.write(b"!<arch>\n" + ar_member("debian-binary", b"2.0\n")
                 + ar_member("data.tar", buf.getvalue()))
+
+
+class PackTest(unittest.TestCase):
+    def test_the_archive_sets_its_root_to_0755(self):
+        # Without an entry for ".", the kernel leaves / at 1777, and vtium
+        # refuses the image's fonts and batch file.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "root")
+            os.makedirs(os.path.join(root, "etc"))
+            os.makedirs(os.path.join(root, "dev"))
+            image = os.path.join(tmp, "image.cpio.gz")
+            demo.pack(root, image, 0)
+            with gzip.open(image) as f:
+                entries = newc.read(f.read())
+        self.assertEqual(entries[0].path, ".")
+        self.assertEqual((entries[0].kind, entries[0].mode, entries[0].uid, entries[0].gid),
+                         ("dir", 0o755, 0, 0))
 
 
 class UnpackTest(unittest.TestCase):
@@ -339,6 +357,7 @@ def good_image():
     E = newc.Entry
     copyright_text = (b"See /usr/share/common-licenses/GPL-2 and /usr/share/common-licenses/GPL.\n")
     return [
+        E(".", "dir", 0o755),
         E("dev", "dir", 0o755), E("dev/console", "char", 0o600, rdev=(5, 1)),
         E("etc", "dir", 0o755), E("etc/shadow", "file", 0o600, data=b""),
         E("home", "dir", 0o755), E("home/demo", "dir", 0o755, 1000, 1000),
@@ -390,7 +409,7 @@ class CheckImageTest(unittest.TestCase):
 
     def test_modes_fails_on_each_changed_owner_or_mode(self):
         for path, fields in [
-            ("etc/shadow", {"mode": 0o644}), ("root", {"mode": 0o755}),
+            (".", {"mode": 0o1777}), ("etc/shadow", {"mode": 0o644}), ("root", {"mode": 0o755}),
             ("home/demo", {"uid": 0}), ("tmp", {"mode": 0o755}),
             ("dev/console", {"mode": 0o666}), ("dev/console", {"rdev": (4, 1)}),
         ]:

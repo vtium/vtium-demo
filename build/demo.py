@@ -603,6 +603,10 @@ def licence_list(stage, pins, components, vtium_rev, demo_rev):
 
 def pack(root, image, mtime):
     entries = newc.from_tree(root, ATTRS)
+    # The archive's own root, which from_tree leaves out. Without it the
+    # kernel leaves / at 1777, and vtium refuses every font and batch file
+    # under a folder other users can change.
+    entries.append(newc.Entry(".", "dir", 0o755))
     # The kernel opens /dev/console for init before init mounts /dev.
     entries.append(newc.Entry("dev/console", "char", 0o600, rdev=(5, 1)))
     raw = image + ".cpio"
