@@ -31,6 +31,12 @@ same check as a download.
                 sources.html links, and site.json names the host the page
                 routes to it; a copy whose signature fails stops the
                 assembly
+    sources     sources.html links each GPL or LGPL package of the Debian
+                root at the source its licence row names, and each package
+                of the copy of Debian at its source package's exact version
+                on snapshot.debian.org, as its record gives it; a GPL or
+                LGPL row with no link to its source, and a copy's pin that
+                names another source than its record, stop the assembly
     large       site.json gives the large files' address: ./, the site
                 itself, by default, and the address --large-files names;
                 an address that is not https or does not end in / stops
@@ -66,6 +72,15 @@ LICENCES = (
     "/usr/bin/vtium\tvtium\t" + "a" * 40 + "\tGPL-3.0-or-later\thttps://example.org/vtium/tree/" + "a" * 40 + "\n"
     "/etc/inittab\tvtium-demo\t" + "b" * 40 + "\tMIT\thttps://example.org/vtium-demo/tree/" + "b" * 40 + "\n"
     "/usr/bin/busybox\tbusybox-static\t1:1.35\tGPL-2.0-only\thttps://example.org/busybox/1.35/\n"
+)
+
+# Rows of the Debian root's licence list: an LGPL package whose record names
+# its source with a binNMU's version, a GPL one, and one under the Zlib
+# licence.
+DEBIAN_ROWS = (
+    "/usr/bin/ldd\tlibc-bin\t2.41-12+b1\tLGPL-2.1-or-later\thttps://snapshot.debian.org/package/glibc/2.41-12/\n"
+    "/usr/bin/bash\tbash\t5.2.37-2\tGPL-3.0-or-later\thttps://snapshot.debian.org/package/bash/5.2.37-2/\n"
+    "/usr/lib/libz.so.1\tzlib1g\t1:1.3+b1\tZlib\thttps://snapshot.debian.org/package/zlib/1:1.3/\n"
 )
 
 
@@ -450,6 +465,54 @@ class DebianTest(SiteTest):
         self.assertEqual(sorted(rows), sorted(mirror.PACKAGES))
         with open(os.path.join(site, "sources.html")) as f:
             self.assertIn('href="apt/licences.tsv"', f.read())
+
+    def sources(self):
+        with open(os.path.join(self.inputs.site, "sources.html")) as f:
+            return f.read()
+
+    def test_sources_link_each_gpl_or_lgpl_package_of_the_root(self):
+        self.inputs.debian[site_py.DEBIAN_LICENCES] = (LICENCES + DEBIAN_ROWS).encode()
+        self.inputs.make()
+        self.inputs.assemble()
+        page = self.sources()
+        self.assertIn("<tr><td>libc-bin</td><td>2.41-12+b1</td><td>LGPL-2.1-or-later</td>"
+                      '<td><a href="https://snapshot.debian.org/package/glibc/2.41-12/">', page)
+        self.assertIn('/">https://snapshot.debian.org/package/glibc/2.41-12/</a></td>'
+                      '<td><a href="image/licences-debian.tsv">licences-debian.tsv</a></td></tr>', page)
+        # A row both lists hold names both.
+        self.assertIn('<td><a href="image/licences.tsv">licences.tsv</a>, '
+                      '<a href="image/licences-debian.tsv">licences-debian.tsv</a></td></tr>', page)
+        self.assertIn("<tr><td>bash</td><td>5.2.37-2</td>", page)
+        self.assertIn("https://snapshot.debian.org/package/bash/5.2.37-2/", page)
+        self.assertNotIn("<td>zlib1g</td>", page.split('id="copy"')[0])
+
+    def test_stops_on_a_gpl_package_with_no_link_to_its_source(self):
+        self.inputs.debian[site_py.DEBIAN_LICENCES] = (
+            LICENCES + DEBIAN_ROWS.replace("https://snapshot.debian.org/package/bash/5.2.37-2/", "-")).encode()
+        self.stops()
+
+    def test_sources_link_each_package_of_the_copy_at_its_exact_version(self):
+        # A binNMU's record names its source's version, which the link takes.
+        self.inputs.apt.source = {"fonts-noto-cjk": "fonts-noto-cjk (1:1.0-1)", "fonts-noto-core": "fonts-noto"}
+        self.inputs.make()
+        self.inputs.assemble()
+        copy = self.sources().split('id="copy"')[1]
+        for name in mirror.PACKAGES:
+            self.assertIn(f"<tr><td>{name}</td><td>1.0-1</td><td>OFL-1.1</td>", copy)
+        self.assertIn('href="https://snapshot.debian.org/package/fonts-noto-cjk/1:1.0-1/"', copy)
+        self.assertIn('href="https://snapshot.debian.org/package/fonts-noto/1.0-1/"', copy)
+        self.assertIn('href="https://snapshot.debian.org/package/fonts-dejavu-mono/1.0-1/"', copy)
+        self.assertEqual(copy.count("https://snapshot.debian.org/package/") // 2, len(mirror.PACKAGES))
+
+    def test_stops_on_a_copy_pin_that_names_another_source(self):
+        self.inputs.apt.pin_source = {"fonts-noto-core": "https://snapshot.debian.org/package/fonts-noto-core/1.0-1/"}
+        self.inputs.apt.source = {"fonts-noto-core": "fonts-noto"}
+        self.stops()
+
+    def test_stops_on_a_copy_record_whose_source_does_not_read(self):
+        self.inputs.apt.source = {"fonts-noto-core": "fonts-noto (1.0"}
+        self.inputs.apt.pin_source = {"fonts-noto-core": "https://snapshot.debian.org/package/fonts-noto/1.0-1/"}
+        self.stops()
 
     def test_stops_on_a_copy_whose_signature_fails(self):
         self.inputs.apt.signer = "other"
