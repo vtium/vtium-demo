@@ -28,7 +28,15 @@ vtium build.
                answers vtium's way or not at all; check_image.py's welcome
                check fails on an image without
                the welcome's picture, whose things to try leave out a
-               locale mode script, or without vtium-demo-help at mode 0755
+               locale mode script, without vtium-demo-help at mode 0755, or
+               without the link in the demo user's home that leads to the
+               welcome; where the root holds the virtual machine's file, the
+               welcome describes the virtual machine, its keyboard and its
+               download, and names no browser, and the things to try, which
+               every root shows, name no browser either
+    link       the builder stages the guest's link /home/demo/welcome, in
+               the Debian root and in the virtual machine's, and it leads to
+               the welcome
     help       vtium-demo-help runs the welcome with no arguments, as
                /etc/profile does, the welcome's things to try name it, and
                the builder stages it from guest/ so that the image holds it
@@ -46,21 +54,31 @@ vtium build.
                on tty2 without switching VTs, and the font service, after the
                start script and before the stop script; check_image.py's vm
                check passes on it and fails on the browser's table, on a
-               root with unkernel's name or layer, and on one without the
-               DHCP script; the DHCP script gives eth0 the lease's address,
+               root with unkernel's name or layer, on one without the
+               DHCP script, and on one without the virtual machine's file,
+               which the distro check refuses in a browser's root; the
+               builder stages that file from guest-vm/ in the virtual
+               machine's root alone; the DHCP script gives eth0 the lease's address,
                a default route through its first router and its name
                servers, and brings eth0 up with no address before a lease
     review     vtium-review says which guides run in the image and what the
                others need, refuses to run one that cannot, walks the pages
                that name vtium's acceptance font sets in the demo's, and
-               gives the pass 8 seconds for each answer;
+               gives the pass 8 seconds for each answer; in the browser's
+               roots it walks the links page, which needs a mouse, as a page
+               that says the demo in the browser has no mouse and exits 77,
+               a skip, and in the virtual machine's root as vtium wrote it;
+               in the virtual machine's root its offer of the fonts says
+               they come from Debian's archive and names no browser;
                the builder takes the files of vtium's tools/vt that
                vtium-review runs, and check_image.py's review check fails on
-               one that differs, is missing or is not vtium's
+               one that differs, is missing or is not vtium's, and on a
+               mouse page that is not one of the review's pages
 """
 
 import base64
 import os
+import posixpath
 import pty
 import random
 import re
@@ -95,6 +113,8 @@ WELCOME = os.path.join(GUEST, "usr/lib/vtium-demo/welcome")
 THINGS = os.path.join(GUEST, "usr/share/vtium-demo/things-to-try")
 REVIEW = os.path.join(GUEST, "usr/bin/vtium-review")
 HELP = os.path.join(GUEST, "usr/bin/vtium-demo-help")
+WELCOME_LINK = os.path.join(GUEST, "home/demo/welcome")
+VIRTUAL_MACHINE = os.path.join(REPO, "guest-vm", "usr/share/vtium-demo/virtual-machine")
 
 # What vtium's locale mode scripts in tools/vt/locale name: the language,
 # then the LANG the script sets and the keyboard layout it names. make check
@@ -135,7 +155,8 @@ def image(scripts=None, **files):
     data.update({f"{check_image.LOCALE_SCRIPTS}/{lang}.sh": text for lang, text in scripts.items()})
     data.update({path.replace("__", "/"): text for path, text in files.items()})
     return [erofs.Entry(path, "file", 0o644, data=text) for path, text in data.items()] + \
-        [erofs.Entry(check_image.HELP, "file", 0o755, data=read(HELP))]
+        [erofs.Entry(check_image.HELP, "file", 0o755, data=read(HELP)),
+         erofs.Entry(check_image.WELCOME_LINK, "link", 0o777, target=os.readlink(WELCOME_LINK))]
 
 
 class SetLangTest(unittest.TestCase):
@@ -332,10 +353,14 @@ SCRIPT_FONTS = [
 ]
 
 
-def system(folder, framebuffer="1024,912\n", render_node=False):
+def system(folder, framebuffer="1024,912\n", render_node=False, vm=False):
     """A ROOT for the welcome in folder: the kernel's framebuffer with the
-    size framebuffer gives in sysfs (none when it is None), and a GPU render
-    node when render_node is true."""
+    size framebuffer gives in sysfs (none when it is None), a GPU render
+    node when render_node is true, and the virtual machine's file when vm
+    is true."""
+    if vm:
+        os.makedirs(os.path.join(folder, "usr/share/vtium-demo"))
+        shutil.copy(VIRTUAL_MACHINE, os.path.join(folder, "usr/share/vtium-demo"))
     if framebuffer is not None:
         os.makedirs(os.path.join(folder, "sys/class/graphics/fb0"))
         with open(os.path.join(folder, "sys/class/graphics/fb0/virtual_size"), "w") as f:
@@ -553,6 +578,7 @@ class WelcomeScreenTest(unittest.TestCase):
 
     DEMO_CPU = "This demo is a small Linux system in your browser, where vtium draws on the CPU."
     DEMO = "This demo is a small Linux system in your browser."
+    KEYBOARD = "The keyboard layout follows your browser's language."
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -613,8 +639,15 @@ class WelcomeScreenTest(unittest.TestCase):
 
     def test_without_any_value_the_line_is_left_out(self):
         out = run_welcome(self.picture, root=self.root("r", framebuffer=None))
-        self.assertEqual(screen_lines(out), (self.DEMO_CPU, ""))
+        self.assertEqual(screen_lines(out), (self.DEMO_CPU, self.KEYBOARD))
         self.assertNotIn(b"Its screen", out)
+
+    def test_the_keyboard_layout_follows_the_screen(self):
+        out = run_welcome(self.picture, root=self.root("r"))
+        _, rows = screen(out)
+        texts = [r["text"] for r in rows]
+        at = texts.index(self.DEMO_CPU)
+        self.assertEqual(texts[at + 1:at + 3], ["Its screen is 1024×912 pixels.", self.KEYBOARD])
 
     def test_with_a_render_node_it_names_no_drawing_path(self):
         out = run_welcome_on_terminal(self.picture, self.root("r", render_node=True))
@@ -663,6 +696,117 @@ class WelcomeCheckTest(unittest.TestCase):
         with open(THINGS, encoding="utf-8") as f:
             for line in f:
                 self.assertLessEqual(len(line.rstrip("\n")), 80, line)
+
+    def test_fails_without_the_link_in_the_home(self):
+        entries = [e for e in image() if e.path != check_image.WELCOME_LINK]
+        self.assertEqual(check_image.check_welcome(entries, None),
+                         [f"the image has no link /{check_image.WELCOME_LINK}"])
+        entries.append(erofs.Entry(check_image.WELCOME_LINK, "file", 0o644, data=read(WELCOME)))
+        self.assertEqual(check_image.check_welcome(entries, None),
+                         [f"the image has no link /{check_image.WELCOME_LINK}"])
+
+    def test_fails_on_a_link_that_leads_elsewhere(self):
+        for target in ("/" + check_image.THINGS, "../../usr/lib/vtium-demo/nothing", "welcome"):
+            entries = [e for e in image() if e.path != check_image.WELCOME_LINK] + \
+                [erofs.Entry(check_image.WELCOME_LINK, "link", 0o777, target=target)]
+            self.assertEqual(check_image.check_welcome(entries, None),
+                             [f"/{check_image.WELCOME_LINK} leads to {target}, not to /{check_image.WELCOME}"])
+
+    def test_passes_on_an_absolute_link(self):
+        entries = [e for e in image() if e.path != check_image.WELCOME_LINK] + \
+            [erofs.Entry(check_image.WELCOME_LINK, "link", 0o777, target="/" + check_image.WELCOME)]
+        self.assertEqual(check_image.check_welcome(entries, None), [])
+
+    def test_things_to_try_name_no_browser(self):
+        # Every root shows them, the virtual machine's too.
+        self.assertNotIn(b"browser", read(THINGS))
+
+
+class WelcomeLinkTest(unittest.TestCase):
+    """The link welcome in the demo user's home, as the builder stages it."""
+
+    def stage(self, overlay=None):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        stage = demo.Stage(test_root.debian_root(tmp))
+        rootfs.stage_guest(stage, GUEST, overlay=overlay)
+        return stage
+
+    def test_the_image_holds_a_link_to_the_welcome(self):
+        for overlay in (None, GUEST_VM):
+            stage = self.stage(overlay)
+            path = stage.path(check_image.WELCOME_LINK)
+            self.assertTrue(os.path.islink(path), overlay)
+            self.assertEqual(stage.component.get(check_image.WELCOME_LINK), "vtium-demo")
+            # It leads to the welcome inside the image's root.
+            self.assertEqual(os.path.realpath(path), os.path.realpath(stage.path(check_image.WELCOME)))
+            self.assertEqual(posix_join(os.path.dirname("/" + check_image.WELCOME_LINK), os.readlink(path)),
+                             "/" + check_image.WELCOME)
+
+    def test_only_the_virtual_machine_holds_its_file(self):
+        self.assertFalse(os.path.lexists(self.stage().path(check_image.VIRTUAL_MACHINE)))
+        self.assertTrue(os.path.isfile(self.stage(GUEST_VM).path(check_image.VIRTUAL_MACHINE)))
+
+
+def posix_join(base, target):
+    """Where the link target in the folder base leads, as a path."""
+    return posixpath.normpath(posixpath.join(base, target))
+
+
+class WelcomeVmTest(unittest.TestCase):
+    """The welcome in the virtual machine's root, which holds the file the
+    browser's roots lack."""
+
+    DEMO_CPU = "This demo runs Debian 13 in a virtual machine, where vtium draws on the CPU."
+    KEYBOARD = "The keyboard layout is English (US)."
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def welcome(self, vm=True, apt=False):
+        root = system(tempfile.mkdtemp(dir=self.tmp), vm=vm)
+        if apt:
+            os.makedirs(os.path.join(root, "usr/bin"))
+            with open(os.path.join(root, "usr/bin/apt-get"), "w") as f:
+                f.write("#!/bin/sh\n")
+            os.chmod(os.path.join(root, "usr/bin/apt-get"), 0o755)
+            os.makedirs(os.path.join(root, "usr/share/vtium-demo"), exist_ok=True)
+            shutil.copy(os.path.join(GUEST, "usr/share/vtium-demo/review-fonts.tsv"),
+                        os.path.join(root, "usr/share/vtium-demo"))
+        return run_welcome("/nonexistent.png", root=root)
+
+    def texts(self, out):
+        _, rows = screen(out)
+        return [r["text"] for r in rows]
+
+    def test_it_describes_the_virtual_machine(self):
+        texts = self.texts(self.welcome())
+        at = texts.index(self.DEMO_CPU)
+        self.assertEqual(texts[at + 1:at + 3], ["Its screen is 1024×912 pixels.", self.KEYBOARD])
+
+    def test_it_names_the_download_from_debians_archive(self):
+        texts = self.texts(self.welcome(apt=True))
+        self.assertIn("vtium-review offers its fonts: 81 MB from Debian's archive.", texts)
+
+    def test_it_names_no_browser(self):
+        for apt in (False, True):
+            self.assertNotIn(b"browser", self.welcome(apt=apt))
+            self.assertNotIn(b"this site", self.welcome(apt=apt))
+
+    def test_the_browsers_roots_keep_their_own_lines(self):
+        out = self.welcome(vm=False, apt=True)
+        texts = self.texts(out)
+        self.assertIn(WelcomeScreenTest.DEMO_CPU, texts)
+        self.assertIn(WelcomeScreenTest.KEYBOARD, texts)
+        self.assertNotIn(b"virtual machine", out)
+
+    def test_it_fits_80_columns_and_the_screens_48_rows(self):
+        _, rows = screen(self.welcome(apt=True))
+        for r in rows:
+            self.assertLessEqual(r["reach"], 80, r["text"])
+        # The last row is the cursor's, where the prompt goes.
+        self.assertLessEqual(len(rows), 48)
 
 
 class HelpTest(unittest.TestCase):
@@ -826,6 +970,64 @@ class ReviewTest(unittest.TestCase):
         finally:
             del os.environ["ACCEPT_ANSWER_WAIT"]
 
+    MOUSE_PAGE = ("#!/bin/bash\n"
+                  "# look-for: a dashed underline under the pointer.\n"
+                  "# wrong-looks-like: no underline.\n"
+                  "printf 'Move the mouse pointer over each word below.\\n'\n")
+    NO_MOUSE = "The demo in your browser has no mouse, but the downloadable virtual machine has one."
+
+    def walk_the_mouse_page(self):
+        """vtium-review's walk of the links page, with a common.inc whose
+        cannot_show prints its reason and exits 77, as vtium's does: the
+        page as the pass finds it, then what the page prints and its exit
+        status."""
+        self.write("review/sections/80-links.sh", self.MOUSE_PAGE)
+        self.write("review/sections/common.inc",
+                   "cannot_show() { printf 'cannot show: %s\\n' \"$1\"; exit 77; }\n")
+        self.write("review/accept.sh", "#!/bin/bash\n"
+                   "cat \"$ACCEPT_PAGES/80-links.sh\"\n"
+                   "echo ---\n"
+                   "bash \"$ACCEPT_PAGES/80-links.sh\"\n"
+                   "echo \"status $?\"\n")
+        run = self.run_review("80")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        page, out = run.stdout.split("---\n")
+        return page, out.splitlines()
+
+    def test_the_browsers_roots_skip_the_page_that_needs_a_mouse(self):
+        page, out = self.walk_the_mouse_page()
+        self.assertEqual(out, [f"cannot show: {self.NO_MOUSE}", "status 77"])
+        # The page keeps its guidance, which the pass shows.
+        self.assertIn("# look-for: a dashed underline under the pointer.\n", page)
+        self.assertIn("# wrong-looks-like: no underline.\n", page)
+        self.assertNotIn("Move the mouse", page)
+        # vtium's page itself is left as it is.
+        with open(os.path.join(self.review, "sections/80-links.sh")) as f:
+            self.assertEqual(f.read(), self.MOUSE_PAGE)
+
+    def test_the_virtual_machine_walks_the_page_that_needs_a_mouse(self):
+        os.makedirs(os.path.join(self.root, "usr/share/vtium-demo"), exist_ok=True)
+        shutil.copy(VIRTUAL_MACHINE, os.path.join(self.root, "usr/share/vtium-demo"))
+        page, out = self.walk_the_mouse_page()
+        self.assertEqual(page, self.MOUSE_PAGE)
+        self.assertEqual(out, ["Move the mouse pointer over each word below.", "status 0"])
+
+    def test_the_mouse_page_is_vtiums_links_page(self):
+        self.assertIn("\nmouse_page=80-links\n", read(REVIEW).decode())
+
+    def test_in_the_virtual_machine_the_offer_names_debians_archive(self):
+        import test_offer  # noqa: E402 # it imports this module
+        fix = test_offer.Fixture(self)
+        os.makedirs(os.path.join(fix.root, "usr/share/vtium-demo"), exist_ok=True)
+        shutil.copy(VIRTUAL_MACHINE, os.path.join(fix.root, "usr/share/vtium-demo"))
+        run = fix.review_run("--frits", answer="n\n")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(test_offer.offer_text(run.stdout), test_offer.OFFER.split(" They come from")[0] +
+                         " They come from Debian's archive, checked against Debian's signature.")
+        self.assertNotIn("browser", run.stdout)
+        for line in run.stdout.split(test_offer.ASK)[0].splitlines():
+            self.assertLessEqual(len(line), 80, line)
+
     def test_the_builder_takes_what_vtium_review_runs(self):
         src = os.path.join(self.tmp, "src")
         vt = os.path.join(src, "tools/vt")
@@ -845,6 +1047,11 @@ class ReviewTest(unittest.TestCase):
         entries = [erofs.Entry(f"{demo.REVIEW}/{rel}", "file", 0o644,
                               data=read(os.path.join(src, "tools/vt", rel)))
                    for rel in demo.review_files(src)]
+        self.write("review/sections/80-links.sh", self.MOUSE_PAGE)
+        entries.append(erofs.Entry(f"{demo.REVIEW}/sections/80-links.sh", "file", 0o644, data=b""))
+        os.makedirs(os.path.join(src, "tools/vt/sections"), exist_ok=True)
+        open(os.path.join(src, "tools/vt/sections/80-links.sh"), "w").close()
+        entries.append(erofs.Entry(check_image.REVIEW_PROGRAM, "file", 0o755, data=read(REVIEW)))
         self.assertEqual(check_image.check_review(entries, src), [])
         changed = [erofs.Entry(e.path, e.kind, e.mode, data=e.data + b"x") if e.path.endswith("accept.sh") else e
                    for e in entries]
@@ -852,6 +1059,23 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(len(check_image.check_review(entries[1:], src)), 1)
         extra = entries + [erofs.Entry(f"{demo.REVIEW}/sections/99-new.sh", "file", 0o644, data=b"")]
         self.assertEqual(len(check_image.check_review(extra, src)), 1)
+
+    def test_review_check_fails_on_a_mouse_page_the_review_lacks(self):
+        src = os.path.join(self.tmp, "src")
+        self.write("review/sections/80-links.sh", self.MOUSE_PAGE)
+        shutil.copytree(self.review, os.path.join(src, "tools/vt"))
+        entries = [erofs.Entry(f"{demo.REVIEW}/{rel}", "file", 0o644,
+                              data=read(os.path.join(src, "tools/vt", rel)))
+                   for rel in demo.review_files(src)]
+        program = erofs.Entry(check_image.REVIEW_PROGRAM, "file", 0o755, data=read(REVIEW))
+        self.assertEqual(check_image.check_review(entries + [program], src), [])
+        renamed = [e for e in entries if not e.path.endswith("/80-links.sh")]
+        self.assertEqual(check_image.check_review(renamed + [program], src), [
+            f"the image has no /{demo.REVIEW}/sections/80-links.sh",
+            f"/{check_image.REVIEW_PROGRAM}'s mouse_page=80-links is not one of the review's pages, "
+            "so the browser's roots would walk the page that needs a mouse"])
+        self.assertEqual(check_image.check_review(entries, src),
+                         [f"the image has no /{check_image.REVIEW_PROGRAM}"])
 
 
 RCS = os.path.join(GUEST, "etc/init.d/rcS")
@@ -948,6 +1172,7 @@ class VmInitTest(unittest.TestCase):
         entries = InitCheckTest().image(table) + [
             erofs.Entry("sbin", "link", 0o777, target="usr/sbin"),
             erofs.Entry(check_image.DHCP, "file", 0o755, data=b"#!/bin/sh\n"),
+            erofs.Entry(check_image.VIRTUAL_MACHINE, "file", 0o644, data=read(VIRTUAL_MACHINE)),
         ]
         return entries + list(extra)
 
@@ -988,6 +1213,22 @@ class VmInitTest(unittest.TestCase):
                          [f"the root has no program /{check_image.DHCP}, the script rcS gives udhcpc"])
         entries = [e for e in self.image(self.table()) if e.path != "usr/sbin/init"]
         self.assertEqual(check_image.check_vm(entries, None), ["/sbin/init leads to no program"])
+
+    def test_the_vm_check_fails_without_the_virtual_machines_file(self):
+        entries = [e for e in self.image(self.table()) if e.path != check_image.VIRTUAL_MACHINE]
+        self.assertEqual(check_image.check_vm(entries, None), [
+            f"the root has no /{check_image.VIRTUAL_MACHINE}, so the welcome and vtium-review "
+            "would describe the browser"])
+
+    def test_the_distro_check_fails_on_the_virtual_machines_file(self):
+        base = [e for e in self.image(self.table()) if e.path != check_image.VIRTUAL_MACHINE] + [
+            erofs.Entry(rootfs.KW_DISTRO, "file", 0o644, data=(rootfs.DISTRO + "\n").encode()),
+            erofs.Entry(rootfs.KW_IMAGE, "file", 0o644, data=b"vtiumdemo-test\n")]
+        self.assertEqual(check_image.check_distro(base, None, label=rootfs.LABEL), [])
+        marked = base + [erofs.Entry(check_image.VIRTUAL_MACHINE, "file", 0o644, data=b"")]
+        self.assertEqual(check_image.check_distro(marked, None, label=rootfs.LABEL), [
+            f"/{check_image.VIRTUAL_MACHINE} is the virtual machine's, so the welcome and vtium-review "
+            "would describe the virtual machine in the browser"])
 
 
 class DhcpTest(unittest.TestCase):

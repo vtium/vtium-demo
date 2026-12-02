@@ -13,8 +13,7 @@
       sets are cullet-scripts, noto-scripts, terminus and terminus-large.
   . /usr/share/vtium-demo/locale/ja.sh
       Switches this console's font and LANG to Japanese. ar.sh, de.sh, he.sh
-      and hi.sh switch to Arabic, German, Hebrew and Hindi. The keyboard
-      layout follows your browser's language.
+      and hi.sh switch to Arabic, German, Hebrew and Hindi.
   vtium-review
       Starts the review vtium's maintainer runs before each release: answer
       y or n on each page; q stops. vtium-review guides lists guided checks.
