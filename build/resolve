@@ -1,11 +1,13 @@
 #!/bin/sh
 # Resolves the deb rows of build/root.tsv, or of PINS, again from the pinned
 # Debian snapshot that the file's settings rows name.
-# It verifies the suite's InRelease against the pinned key, the arm64
+# It verifies the suite's InRelease against the pinned key, each machine's
 # Packages.xz against InRelease, and reads each package's version, pool
-# path, SHA-256 and source package from Packages. It then writes the file
-# again with those values, and leaves every other row as it was. A change of
-# snapshot or package goes in a commit of its own.
+# path, SHA-256 and source package from Packages. A row named NAME:ARCH is
+# NAME in ARCH's Packages, such as busybox-static:amd64 for the VM root, and
+# any other row is NAME in arm64's. It then writes the file again with those
+# values, and leaves every other row as it was. A change of snapshot or
+# package goes in a commit of its own.
 #
 #   resolve              resolve root.tsv's deb rows
 #   resolve PINS         resolve the deb rows of PINS
@@ -40,12 +42,18 @@ gpg --batch --status-file "$work/status" --output "$work/Release" \
 grep -q "^\[GNUPG:\] VALIDSIG .* $key\$" "$work/status" ||
     die "InRelease is not signed by $key"
 grep -qx "Codename: $suite" "$work/Release" || die "InRelease is not $suite's"
-index=main/binary-arm64/Packages.xz
-sha=$(awk -v f="$index" '/^SHA256:/ { s = 1; next } /^[^ ]/ { s = 0 } s && $3 == f { print $1 }' "$work/Release")
-[ -n "$sha" ] || die "Release lists no $index"
-curl -fsSL --retry 3 -o "$work/Packages.xz" "$snapshot/dists/$suite/$index"
-echo "$sha  $work/Packages.xz" | sha256sum -c --quiet - || die "$index: SHA-256 differs from Release"
-xz -dc "$work/Packages.xz" > "$work/Packages"
+
+# packages ARCH: fetches ARCH's Packages.xz once, checks it against Release,
+# and leaves it unpacked in $work/Packages-ARCH.
+packages() {
+    [ -f "$work/Packages-$1" ] && return
+    index=main/binary-$1/Packages.xz
+    sha=$(awk -v f="$index" '/^SHA256:/ { s = 1; next } /^[^ ]/ { s = 0 } s && $3 == f { print $1 }' "$work/Release")
+    [ -n "$sha" ] || die "Release lists no $index"
+    curl -fsSL --retry 3 -o "$work/Packages.xz" "$snapshot/dists/$suite/$index"
+    echo "$sha  $work/Packages.xz" | sha256sum -c --quiet - || die "$index: SHA-256 differs from Release"
+    xz -dc "$work/Packages.xz" > "$work/Packages-$1"
+}
 
 # Each deb row in turn, with the columns kind, name, version, url, sha256,
 # licence and source; the licence column is kept as it is.
@@ -54,7 +62,12 @@ while IFS= read -r line; do
     deb"	"*)
         name=$(printf '%s\n' "$line" | cut -f2)
         licence=$(printf '%s\n' "$line" | cut -f6)
-        awk -v p="$name" -v a="$archive" -v snap="$snapshot" -v lic="$licence" '
+        case $name in
+        *:*) package=${name%%:*} arch=${name#*:} ;;
+        *) package=$name arch=arm64 ;;
+        esac
+        packages "$arch"
+        awk -v p="$package" -v row="$name" -v a="$archive" -v snap="$snapshot" -v lic="$licence" '
             /^Package: / { hit = ($2 == p) }
             hit && /^Version: / { v = $2 }
             hit && /^Source: / { src = $2; sv = $3; gsub(/[()]/, "", sv) }
@@ -63,10 +76,10 @@ while IFS= read -r line; do
             /^$/ && hit {
                 if (src == "") src = p
                 if (sv == "") sv = v
-                print "deb\t" p "\t" v "\t" a "/" f "\t" s "\t" lic "\thttps://snapshot.debian.org/package/" src "/" sv "/"
+                print "deb\t" row "\t" v "\t" a "/" f "\t" s "\t" lic "\thttps://snapshot.debian.org/package/" src "/" sv "/"
                 found = 1; exit
             }
-            END { if (!found) exit 1 }' "$work/Packages" || die "$suite arm64 has no $name"
+            END { if (!found) exit 1 }' "$work/Packages-$arch" || die "$suite $arch has no $package"
         ;;
     *) printf '%s\n' "$line" ;;
     esac

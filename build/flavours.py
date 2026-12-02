@@ -1,7 +1,9 @@
 """The flavours of the demo image: what each builds vtium with, and the
-files the builder writes for it. A release carries both (ADR-1511 D7).
+files the builder writes for it. A release carries the Debian flavour and
+the GPU flavour (ADR-1511 D7); the VM flavour is the root of the
+downloadable virtual machine (ADR-1511 D5's note of 2026-12-02).
 
-Each flavour is a root: Debian 13's trixie-slim root with vtium, on an EROFS
+The Debian and GPU flavours are each a root: Debian 13's trixie-slim root with vtium, on an EROFS
 disk labelled kwroot, which unkernel's base initramfs mounts as the lower
 layer of its overlay root (build/root.py). unkernel reads a root by range as
 the guest reads it, so a file costs a download only when the guest opens it.
@@ -22,9 +24,41 @@ Its vtium is built with the feature gpu and with HWACCEL=on, so hwaccel is
 on by default and the guest's vtium.conf needs no line for it. A second
 root keeps the Debian flavour's root exactly as it is: one root for both
 would carry two vtium builds and Mesa's 190 MiB in every visitor's root.
+
+The VM flavour, vtium-demo-vm-x86_64.tar, is the same Debian 13 root for
+amd64, to boot on its own kernel from a writable ext4 disk in a virtual
+machine. Its vtium is built as the GPU flavour's is, with trixie's Mesa for
+amd64, so that it draws with its GPU path where the virtual machine has a
+GPU and falls back to its CPU path where it has none (the maintainer's
+answer of 2026-12-02). It runs on VTs: busybox init starts a vtium on tty1
+and one on tty2 (guest-vm/etc/inittab). It has no kw layer under it, so it
+carries no name for unkernel's base, and the start script mounts the
+kernel's file systems and brings up eth0 itself. apt's lists and sources
+name Debian's snapshot at the root's date (build/mirror.py). The root is
+written as a tar archive, with the owners and modes the packer keeps, from
+which mkfs.ext4 -d makes the disk.
 """
 
 from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Arch:
+    """A machine a root is built for."""
+    # Debian's name for it, which its packages and dpkg's lists carry.
+    debian: str
+    # The Rust target vtium and the Boing Ball are built for.
+    triple: str
+    # Debian's multiarch folder name, as in usr/lib/NAME.
+    multiarch: str
+    # The machine readelf -h names in the header of its programs, and the
+    # ELF header's e_machine.
+    machine: str
+    em: int
+
+
+ARM64 = Arch("arm64", "aarch64-unknown-linux-gnu", "aarch64-linux-gnu", "AArch64", 183)
+AMD64 = Arch("amd64", "x86_64-unknown-linux-gnu", "x86_64-linux-gnu", "Advanced Micro Devices X86-64", 62)
 
 
 @dataclass(frozen=True)
@@ -42,6 +76,12 @@ class Flavour:
     # Whether the root installs trixie's Mesa (root.MESA), for vtium's GPU
     # path.
     mesa: bool = False
+    # The machine the root is built for.
+    arch: Arch = ARM64
+    # Whether the root is the downloadable virtual machine's: written as a
+    # tar archive, with no name for unkernel's base, with the files of
+    # guest-vm/ over guest/'s, and with apt's lists of Debian's snapshot.
+    vm: bool = False
 
 
 DEBIAN = Flavour(
@@ -60,7 +100,20 @@ GPU = Flavour(
     mesa=True,
 )
 
-FLAVOURS = {f.name: f for f in (DEBIAN, GPU)}
+VM = Flavour(
+    name="vm",
+    image="vtium-demo-vm-x86_64.tar",
+    features=GPU.features,
+    work="work-vm",
+    hwaccel=GPU.hwaccel,
+    mesa=True,
+    arch=AMD64,
+    vm=True,
+)
+
+FLAVOURS = {f.name: f for f in (DEBIAN, GPU, VM)}
+# The flavours a release carries.
+RELEASE = (DEBIAN, GPU)
 
 
 def named(name):

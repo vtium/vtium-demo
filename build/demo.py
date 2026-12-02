@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Builds a demo image, a root of build/flavours.py: Debian 13's root with
 vtium's install tree for aarch64 and what it needs to boot into vtium, on an
-EROFS disk labelled kwroot that build/root.py describes.
+EROFS disk labelled kwroot that build/root.py describes; or for the VM
+flavour the same root for x86_64, as a tar archive.
 
     demo.py image --vtium DIR    build from the vtium checkout DIR
     demo.py image --tag TAG      build from vtium's tag TAG, cloned once and
@@ -11,7 +12,7 @@ EROFS disk labelled kwroot that build/root.py describes.
                                  checked on each build
 
 Options:
-    --flavour NAME  the flavour to build, debian (the default) or gpu
+    --flavour NAME  the flavour to build, debian (the default), gpu or vm
     --out DIR       the folder for downloads, builds and the image
                     (default: out/ beside build/)
     --work DIR      the folder the image is staged in (default: OUT/ and the
@@ -20,25 +21,29 @@ Options:
     --tree DIR      use the install tree already staged in DIR, and build none
 
 The steps:
-1. vtium's `make install-tree` stages the tree for aarch64-unknown-linux-gnu
-   with the flavour's FEATURES (flavours.py), and with the font sets of the locale
-   mode scripts beside the console's own: through INSTALL_TARGET when
-   vtium's Makefile names it, as it does from alpha.14 on, and through
-   X86_TARGET before that. Every program and library the tree stages must
-   be built for aarch64.
-2. Each input pins.tsv and root.tsv name is fetched and checked (fetch.py).
+1. vtium's `make install-tree` stages the tree for aarch64-unknown-linux-gnu,
+   or x86_64-unknown-linux-gnu for the VM flavour, with the flavour's
+   FEATURES (flavours.py), and with the font sets of the locale mode
+   scripts beside the console's own: through INSTALL_TARGET when vtium's
+   Makefile names it, as it does from alpha.14 on, and through X86_TARGET
+   before that. Every program and library the tree stages must be built for
+   the flavour's machine.
+2. Each input pins.tsv and root.tsv name is fetched and checked (fetch.py),
+   root.tsv's for the flavour's machine (root.pins_for).
 3. The root is staged (root.py): trixie-slim's root, the packages vtium
-   needs, with trixie's Mesa for the GPU flavour, the tree, the locale data
+   needs, with trixie's Mesa for the GPU and VM flavours, the tree, the locale data
    of the locale mode scripts' locales, the Noto fonts those scripts' font
    sets name, the review's fonts that no Debian package holds and a list
    that activates them all, the sample pictures, the locale mode scripts, the
    VT review's pages and guides that vtium-review runs, the video, the Boing
-   Ball, guest/ (the files of the guest system itself), apt's lists of the
-   site's copy of Debian, and the licence list.
+   Ball, guest/ (the files of the guest system itself), with guest-vm/'s
+   over them for the VM flavour, apt's lists of the site's copy of Debian,
+   or of Debian's snapshot for the VM flavour, and the licence list.
 4. The root is packed in path order, with the owners and modes root.py
-   keeps, every time SOURCE_DATE_EPOCH, as an EROFS disk. SOURCE_DATE_EPOCH
-   defaults to the time of vtium's commit. Two builds from the same vtium
-   tree and the same pins give the same bytes.
+   keeps, every time SOURCE_DATE_EPOCH, as an EROFS disk, or as a tar
+   archive for the VM flavour. SOURCE_DATE_EPOCH defaults to the time of
+   vtium's commit. Two builds from the same vtium tree and the same pins
+   give the same bytes.
 """
 
 import argparse
@@ -64,8 +69,9 @@ import versions  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
-TRIPLE = "aarch64-unknown-linux-gnu"
-HOST_TRIPLE = "x86_64-unknown-linux-gnu"
+# The target of the browser's roots, and of this machine.
+TRIPLE = flavours.ARM64.triple
+HOST_TRIPLE = flavours.AMD64.triple
 VTIUM_URL = "https://github.com/vtium/vtium"
 
 # The font sets vtium's make install-tree builds: the console's own, with
@@ -113,6 +119,8 @@ REVIEW = "usr/share/vtium-demo/review"
 # The root service that installs the review's fonts on request, which busybox
 # init's table starts (guest/etc/inittab).
 REVIEW_SERVICE = "/usr/lib/vtium-demo/review-fonts-service"
+# The VM flavour's guest files, which it takes over guest/'s.
+GUEST_VM = "guest-vm"
 
 # The files of vtium's VT review that the image's vtium-review runs, as
 # globs under vtium's tools/vt: the acceptance pass with its pages, and the
@@ -218,8 +226,8 @@ def check_commit_checkout(src, commit):
 
 
 class TreeBuild:
-    """How vtium's make install-tree is told to build for aarch64: the
-    sysroots fetched before it runs, the variables added to its
+    """How vtium's make install-tree is told to build for the flavour's
+    machine: the sysroots fetched before it runs, the variables added to its
     environment, and the variables named on make's command line."""
 
     def __init__(self, how, fetch=(), env=None, args=()):
@@ -239,10 +247,10 @@ def makefile_names_install_target(src):
         return bool(INSTALL_TARGET_LINE.search(f.read()))
 
 
-def install_target_build():
+def install_target_build(arch=flavours.ARM64):
     """A Makefile that names INSTALL_TARGET builds the install tree for it,
     with the sysroot, the linker and pkg-config of that target."""
-    return TreeBuild("INSTALL_TARGET", args=[f"INSTALL_TARGET={TRIPLE}"])
+    return TreeBuild("INSTALL_TARGET", args=[f"INSTALL_TARGET={arch.triple}"])
 
 
 def x86_target_build(src, sysroot_dir):
@@ -280,11 +288,15 @@ def x86_target_build(src, sysroot_dir):
     )
 
 
-def tree_build(src, sysroot_dir):
-    """The INSTALL_TARGET build when vtium's Makefile names INSTALL_TARGET,
-    else the X86_TARGET build."""
+def tree_build(src, sysroot_dir, arch=flavours.ARM64):
+    """The INSTALL_TARGET build for arch when vtium's Makefile names
+    INSTALL_TARGET, else the X86_TARGET build: for aarch64 the one that
+    retargets it, and for x86_64 the Makefile's own, whose X86_TARGET is
+    already x86_64."""
     if makefile_names_install_target(src):
-        return install_target_build()
+        return install_target_build(arch)
+    if arch.triple == HOST_TRIPLE:
+        return TreeBuild("X86_TARGET")
     return x86_target_build(src, sysroot_dir)
 
 
@@ -294,16 +306,14 @@ def sysroot(src, *args):
                           check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
 
 
-# The machine readelf -h names in the header of a program or library built
-# for aarch64.
-MACHINE = "AArch64"
+# The machine readelf -h names in the header of a program or library.
 MACHINE_LINE = re.compile(r"^\s*Machine:\s*(.*?)\s*$", re.M)
 
 
-def check_machine(tree):
+def check_machine(tree, arch=flavours.ARM64):
     """Stops the build unless every ELF file the install tree stages under
-    usr/bin and usr/lib is a program or library for aarch64, as readelf -h
-    reads its header, and the tree stages at least one."""
+    usr/bin and usr/lib is a program or library for arch's machine, as
+    readelf -h reads its header, and the tree stages at least one."""
     found = 0
     for top in ("usr/bin", "usr/lib"):
         for dirpath, dirnames, filenames in os.walk(os.path.join(tree, top)):
@@ -318,25 +328,25 @@ def check_machine(tree):
                 found += 1
                 header = subprocess.run(["readelf", "-h", path], capture_output=True, text=True).stdout
                 machine = MACHINE_LINE.search(header)
-                if not machine or machine.group(1) != MACHINE:
+                if not machine or machine.group(1) != arch.machine:
                     die(f"{path} is built for {machine.group(1) if machine else 'no machine readelf reads'}, "
-                        f"not {MACHINE}; vtium's make install-tree built it for another target")
+                        f"not {arch.machine}; vtium's make install-tree built it for another target")
     if not found:
         die(f"{tree} stages no program under usr/bin or usr/lib")
 
 
 def build_tree(src, out, tree, flavour=flavours.DEBIAN):
-    """Stages vtium's install tree for aarch64 in tree, through vtium's own
-    Makefile, with the Rust builds in OUT/target, for flavour: with its
-    features, and with its HWACCEL when it names one."""
+    """Stages vtium's install tree for flavour's machine in tree, through
+    vtium's own Makefile, with the Rust builds in OUT/target, for flavour:
+    with its features, and with its HWACCEL when it names one."""
     env = dict(os.environ, CARGO_TARGET_DIR=os.path.join(out, "target"))
     make = ["make", "--no-print-directory", "-C", src]
     # The font files every install tree carries: staged once, and checked
     # against their pins on every build.
     if subprocess.run(make + ["font-files-check"], env=env, capture_output=True).returncode:
         subprocess.run(make + ["font-files", "cullet-mono"], env=env, check=True)
-    build = tree_build(src, lambda arch: sysroot(src, "dir", arch))
-    print(f"demo: vtium's make install-tree builds for {TRIPLE} through its {build.how}",
+    build = tree_build(src, lambda arch: sysroot(src, "dir", arch), flavour.arch)
+    print(f"demo: vtium's make install-tree builds for {flavour.arch.triple} through its {build.how}",
           file=sys.stderr)
     for arch in build.fetch:
         subprocess.run([os.path.join(src, "tools", "arm", "sysroot"), "fetch", arch], cwd=src,
@@ -347,7 +357,7 @@ def build_tree(src, out, tree, flavour=flavours.DEBIAN):
     subprocess.run(make + ["install-tree", *build.args, f"FEATURES={flavour.features}", *settings,
                            f"FRITS={FRITS}", f"FRIT_LAYERS={FRIT_LAYERS}", f"DESTDIR={tree}"],
                    env=env, check=True)
-    check_machine(tree)
+    check_machine(tree, flavour.arch)
 
 
 class Stage:
@@ -530,37 +540,46 @@ def stage_from_vtium_source(stage, src, licence_rules):
         stage.file(os.path.join(src, "tools/vt", rel), f"{REVIEW}/{rel}", "vtium")
 
 
-def stage_boing(stage, src, inputs_dir, licence_rules):
-    """The live Boing Ball, built from programs/boing for aarch64 in a
-    folder of inputs_dir (build/boing.py). The guest's vtium-demo-boing
-    runs it."""
+def stage_boing(stage, src, inputs_dir, licence_rules, arch=flavours.ARM64):
+    """The live Boing Ball, built from programs/boing for arch in a folder
+    of inputs_dir (build/boing.py). The guest's vtium-demo-boing runs
+    it."""
     try:
         boing.stage(stage, src, os.path.join(inputs_dir, "vtium-demo-boing"),
-                    lambda rel: classify(licence_rules, rel))
+                    lambda rel: classify(licence_rules, rel), arch=arch)
     except boing.BuildError as e:
         die(str(e))
 
 
+def root_packages(flavour):
+    """The packages flavour's root installs on top of trixie-slim."""
+    return rootfs.PACKAGES + (rootfs.mesa(flavour.arch.debian) if flavour.mesa else ())
+
+
 def stage_root(stage, src, tree, pins, root_pins, inputs_dir, downloads, licence_rules, owners,
                flavour=flavours.DEBIAN):
-    """Stages a root of build/root.py for flavour, the Debian flavour's or
-    the GPU flavour's: trixie-slim's root, the packages vtium needs, with
-    Mesa's for the GPU flavour, vtium's tree and the files from vtium's
-    source, the locale folders, the fonts, with the review's fonts that no
-    Debian package holds (reviewfonts.py), the video, the Boing Ball and the
-    guest's files, with the GPU flavour's vtium.conf. owners gathers the
+    """Stages a root of build/root.py for flavour: trixie-slim's root, the
+    packages vtium needs, with Mesa's for the GPU and VM flavours, vtium's
+    tree and the files from vtium's source, the locale folders, the fonts,
+    with the review's fonts that no Debian package holds (reviewfonts.py),
+    the video, the Boing Ball and the guest's files, with the GPU flavour's
+    vtium.conf and the VM flavour's guest-vm/ files. root_pins are
+    root.tsv's for flavour's machine (root.pins_for). owners gathers the
     owners and modes the packer gives."""
     rootfs.unpack_tarball(fetch.fetch(root_pins[rootfs.TARBALL], downloads), stage.root, owners)
-    for name in rootfs.PACKAGES + (rootfs.MESA if flavour.mesa else ()):
+    for name in root_packages(flavour):
+        if name not in root_pins:
+            die(f"build/root.tsv pins no {name} for {flavour.arch.debian}")
         rootfs.install_package(stage.root, owners, name, fetch.fetch(root_pins[name], downloads))
     stage_tree(stage, tree, licence_rules)
     rootfs.stage_locales(stage, root_pins, inputs_dir, downloads, LOCALES)
     stage_fonts(stage, pins, downloads, reviewfonts.stage(stage, pins, inputs_dir, downloads))
     stage_from_vtium_source(stage, src, licence_rules)
     frames.stage_video(stage, lambda rel: classify(licence_rules, rel))
-    stage_boing(stage, src, inputs_dir, licence_rules)
-    edits = {gpu.VTIUM_CONF: lambda data: gpu.vtium_conf(data, die)} if flavour.mesa else None
-    owners.update(rootfs.stage_guest(stage, os.path.join(REPO, "guest"), edits))
+    stage_boing(stage, src, inputs_dir, licence_rules, flavour.arch)
+    edits = {gpu.VTIUM_CONF: lambda data: gpu.vtium_conf(data, die)} if flavour.mesa and not flavour.vm else None
+    overlay = os.path.join(REPO, GUEST_VM) if flavour.vm else None
+    owners.update(rootfs.stage_guest(stage, os.path.join(REPO, "guest"), edits, overlay))
 
 
 def licence_list(stage, pins, components, vtium_rev, demo_rev, root_rows, packages):
@@ -598,29 +617,38 @@ def licence_list(stage, pins, components, vtium_rev, demo_rev, root_rows, packag
 def build_root(stage, src, tree, pins, components, rules, work, downloads, image, mtime,
                vtium_rev, demo_rev, flavour=flavours.DEBIAN):
     """Stages flavour's root in stage, writes its licence list and packs it
-    as the EROFS disk image."""
+    as the EROFS disk image, or for the VM flavour as the tar archive
+    image."""
     owners = {}
     try:
-        root_pins = rootfs.read_pins()
+        root_pins = rootfs.pins_for(rootfs.read_pins(), flavour.arch.debian)
         stage_root(stage, src, tree, pins, root_pins, os.path.join(work, "inputs"), downloads,
                    rules, owners, flavour)
-        rootfs.stage_distro(stage, vtium_rev, demo_rev)
-        # apt's lists for the site's copy of Debian, so that apt in the
-        # guest knows its packages with no apt-get update.
-        mirror.stage_lists(stage, mirror.gather(downloads),
-                           lambda rel, data: rootfs.replace_data(stage, rel, data))
+        # The VM's root boots on its own kernel, with no unkernel base to
+        # name it for.
+        if not flavour.vm:
+            rootfs.stage_distro(stage, vtium_rev, demo_rev)
+        # apt's lists for the site's copy of Debian, or for Debian's
+        # snapshot in the VM, so that apt in the guest knows its packages
+        # with no apt-get update.
+        apt = (mirror.snapshot(fetch.read_settings(rootfs.PINS), flavour.arch.debian)
+               if flavour.vm else mirror.COPY)
+        mirror.stage_lists(stage, mirror.gather(downloads, arches=apt.arches),
+                           lambda rel, data: rootfs.replace_data(stage, rel, data), apt)
         packages, root_rules = rootfs.read_licences(os.path.join(HERE, "licences.tsv"))
         rows = rootfs.licence_rows(stage, root_rules)
         known = set(components) | set(root_pins) | set(pins)
+        # The rows of packages another flavour's root installs are not stale
+        # here.
         packages = rootfs.package_rows(stage.root, packages, components,
-                                       () if flavour.mesa else rootfs.MESA)
+                                       sorted(set(rootfs.all_packages()) - set(root_packages(flavour))))
         unknown = sorted({c for _, c in rows if c not in known and c not in packages})
         if unknown:
             die(f"build/licences.tsv's root rows name {', '.join(unknown)}, which is no package "
                 "of the root and has no component row")
         stage.data(LICENCE_LIST, licence_list(stage, dict(pins, **root_pins), components, vtium_rev,
                                               demo_rev, rows, packages), "vtium-demo")
-        size = rootfs.pack(stage.root, owners, image, mtime)
+        size = (rootfs.pack_tar if flavour.vm else rootfs.pack)(stage.root, owners, image, mtime)
     except (fetch.PinError, rootfs.RootError, mirror.MirrorError) as e:
         die(str(e))
     print(f"demo: {image}: {os.path.getsize(image)} bytes, {size} unpacked, "

@@ -17,6 +17,12 @@ Each test makes a small archive signed by a key made for the tests
     pins        build/root.tsv pins InRelease and the seven packages, and
                 the repository's apt check passes on lists that match
                 InRelease and fails on ones that do not
+    vm          the VM root's lists are the same InRelease with the amd64
+                and all indexes, under the names apt gives Debian's snapshot
+                at root.tsv's date, and its debian.sources names that
+                snapshot over plain HTTP; the apt check of the VM root
+                passes on them and fails on the copy's, and the copy's on
+                them
 
 gpg makes the keys, so a machine without gpg skips these tests.
 """
@@ -179,6 +185,60 @@ class AptCheckTest(MirrorTest):
         m = self.gather()
         entries = [e for e in self.entries(m) if "InRelease" not in e.path]
         self.assertTrue(check_image.check_apt(entries, None))
+
+
+
+# Debian's snapshot as root.tsv names it.
+SNAPSHOT = {"snapshot": "https://snapshot.debian.org/archive/debian/20261116T000000Z"}
+VM_PREFIX = "snapshot.debian.org_archive_debian_20261116T000000Z_dists_trixie_"
+
+
+@unittest.skipUnless(fakeapt.GPG, "the copy's tests need gpg")
+class VmTest(MirrorTest):
+    """The VM root's apt, at Debian's snapshot."""
+
+    def gather_vm(self):
+        self.archive.make()
+        return self.archive.gather(self.downloads, ("amd64", "all"))
+
+    def entries(self, m, apt):
+        out = [erofs.Entry(f"{mirror.LISTS}/{name}", "file", 0o644, data=data) for name, data in m.lists(apt).items()]
+        return out + [erofs.Entry(mirror.SOURCES, "file", 0o644, data=m.sources(apt))]
+
+    def test_the_lists_and_sources_name_the_snapshot(self):
+        apt = mirror.snapshot(SNAPSHOT, "amd64")
+        self.assertEqual(apt.uri, "http://snapshot.debian.org/archive/debian/20261116T000000Z")
+        m = self.gather_vm()
+        lists = m.lists(apt)
+        self.assertEqual(sorted(lists), [VM_PREFIX + "InRelease", VM_PREFIX + "main_binary-all_Packages",
+                                         VM_PREFIX + "main_binary-amd64_Packages"])
+        with open(m.inrelease, "rb") as f:
+            self.assertEqual(lists[VM_PREFIX + "InRelease"], f.read())
+        self.assertIn(b"Package: fonts-noto-cjk\n", lists[VM_PREFIX + "main_binary-amd64_Packages"])
+        sources = m.sources(apt).decode()
+        self.assertIn("Types: deb\nURIs: http://snapshot.debian.org/archive/debian/20261116T000000Z\n"
+                      "Suites: trixie\nComponents: main\n", sources)
+        self.assertIn("Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp\n", sources)
+        self.assertNotIn("deb.debian.org", sources)
+
+    def test_lists_need_the_indexes_they_name(self):
+        with self.assertRaisesRegex(mirror.MirrorError, "amd64"):
+            self.gather().lists(mirror.snapshot(SNAPSHOT, "amd64"))
+
+    def test_the_apt_check_of_each_root_takes_its_own_lists(self):
+        apt = mirror.snapshot(SNAPSHOT, "amd64")
+        vm = self.entries(self.gather_vm(), apt)
+        self.assertEqual(check_image.check_apt(vm, None, apt), [])
+        self.assertTrue(check_image.check_apt(vm, None))
+        copy = self.entries(self.gather(), mirror.COPY)
+        self.assertTrue(check_image.check_apt(copy, None, apt))
+        self.assertEqual(check_image.check_apt(copy, None), [])
+
+    def test_the_vm_roots_apt_is_root_tsvs_snapshot(self):
+        apt = check_image.vm_apt()
+        self.assertEqual(apt.uri, "http://snapshot.debian.org/archive/debian/20261116T000000Z")
+        self.assertEqual(apt.arches, ("amd64", "all"))
+        self.assertEqual(apt.prefix("trixie"), VM_PREFIX)
 
 
 if __name__ == "__main__":

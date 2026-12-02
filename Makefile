@@ -15,10 +15,11 @@ VTIUM ?=
 TAG ?=
 COMMIT ?=
 # The image make image builds: debian, Debian 13's root with a vtium that
-# draws with its CPU path, on an EROFS disk labelled kwroot, or gpu, the same
-# root with trixie's Mesa and a vtium that draws with its GPU path
-# (build/flavours.py, build/root.py). make check builds and checks each of
-# FLAVOURS, by default the two a release carries.
+# draws with its CPU path, on an EROFS disk labelled kwroot, gpu, the same
+# root with trixie's Mesa and a vtium that draws with its GPU path, or vm,
+# the GPU root for x86_64 as a tar archive, the root of the downloadable
+# virtual machine (build/flavours.py, build/root.py). make check builds and
+# checks each of FLAVOURS, by default the two a release carries.
 FLAVOUR ?= debian
 FLAVOURS ?= debian gpu
 PY := python3 -E -s
@@ -45,14 +46,14 @@ endef
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-13s %s\n", $$1, $$2}'
 
-image: ## Build the Debian root OUT/vtium-demo-debian-aarch64.erofs from VTIUM=DIR, TAG=TAG or COMMIT=SHA, or with FLAVOUR=gpu the GPU root OUT/vtium-demo-gpu-aarch64.erofs (both need mkfs.erofs)
+image: ## Build the Debian root OUT/vtium-demo-debian-aarch64.erofs from VTIUM=DIR, TAG=TAG or COMMIT=SHA, with FLAVOUR=gpu the GPU root OUT/vtium-demo-gpu-aarch64.erofs (both need mkfs.erofs), or with FLAVOUR=vm the virtual machine's root OUT/vtium-demo-vm-x86_64.tar
 	$(need-source)
 	$(PY) build/demo.py image $(SOURCE) --out $(OUT) --flavour $(FLAVOUR)
 
 test: ## Test the builder's format and safety code, with no network and no vtium build
 	$(PY) -m unittest discover -s tests -p 'test_*.py'
 
-check: ## Build each image of FLAVOURS (debian gpu) twice from VTIUM=DIR, TAG=TAG or COMMIT=SHA, check that both builds are the same bytes, and check each image's licence list and texts, locale mode scripts, binaries, owners and modes
+check: ## Build each image of FLAVOURS (debian gpu, or vm) twice from VTIUM=DIR, TAG=TAG or COMMIT=SHA, check that both builds are the same bytes, and check each image's licence list and texts, locale mode scripts, binaries, owners and modes
 	$(need-source)
 	tests/check $(OUT) $(VTIUM_SRC) '$(FLAVOURS)' $(SOURCE)
 

@@ -2,7 +2,9 @@
 vtium's install tree, the packages vtium needs that trixie-slim lacks and the
 demo's own files, packed as an EROFS file system labelled kwroot. The GPU
 flavour's root is built the same way, with its own vtium and with trixie's
-Mesa (MESA, gpu.py).
+Mesa (MESA, gpu.py). The VM flavour's root is the GPU flavour's for amd64,
+from the rows of root.tsv for amd64 (pins_for), written as a tar archive
+(pack_tar), with no name for unkernel's base (build/flavours.py).
 
 unkernel's base initramfs mounts a disk labelled kwroot read-only as the
 lower layer of its overlay root and runs the disk's /sbin/init. unkernel's
@@ -45,7 +47,8 @@ demo.py builds the root in these steps, with the functions below:
 7. pack writes the root as a tar archive in path order, with every time
    SOURCE_DATE_EPOCH and the owners and modes the steps above kept, and
    mkfs.erofs packs the archive. Two builds from the same vtium tree and
-   the same pins give the same bytes.
+   the same pins give the same bytes. The VM flavour's root is that tar
+   archive itself (pack_tar).
 """
 
 import fnmatch
@@ -87,9 +90,11 @@ MESA = (
     "libxau6", "libxdmcp6", "libxcb1", "libxcb-dri3-0", "libxcb-present0", "libxcb-randr0",
     "libxcb-shm0", "libxcb-sync1", "libxcb-xfixes0", "libxshmfence1",
 )
+# The packages Mesa needs on a machine beyond those of MESA: on amd64,
+# mesa-libgallium also depends on Intel's libdrm, which needs libpciaccess.
+MESA_MORE = {"amd64": ("libdrm-intel1", "libpciaccess0")}
 LABEL = "kwroot"
 UUID = "00000000-0000-0000-0000-000000000000"
-ARCH = "arm64"
 
 DPKG = "var/lib/dpkg"
 STATUS = f"{DPKG}/status"
@@ -126,6 +131,51 @@ class RootError(Exception):
 
 def read_pins():
     return fetch.read_pins(PINS)
+
+
+def mesa(arch):
+    """Mesa's packages for the machine arch, Debian's name for it, as the
+    GPU and VM flavours' roots install them."""
+    return MESA + MESA_MORE.get(arch, ())
+
+
+def all_packages():
+    """Every package that some flavour's root installs on top of
+    trixie-slim, for any machine."""
+    return PACKAGES + MESA + tuple(p for more in MESA_MORE.values() for p in more)
+
+
+# The machine of the browser's roots, whose rows of root.tsv carry no
+# machine in their names, and the machine of a package's file, as its pool
+# path names it.
+FIRST_ARCH = "arm64"
+DEB_ARCH = re.compile(r"_([a-z0-9]+)\.deb$")
+
+
+def pins_for(pins, arch):
+    """root.tsv's pins as the root for the machine arch takes them, by
+    name. A row named NAME:ARCH pins NAME for that machine; the rows
+    without a machine in their name pin it for arm64, the machine of the
+    browser's roots. So for another machine each NAME:ARCH row takes the
+    place of NAME's, and a deb row whose file is another machine's package
+    is left out, so that a package with no row for arch is missing rather
+    than taken for the wrong machine. A row of an Architecture: all package,
+    or a file row, serves every machine."""
+    out = {}
+    for name, pin in pins.items():
+        base, _, machine = name.partition(":")
+        if machine:
+            continue
+        found = DEB_ARCH.search(pin.url) if pin.kind == "deb" else None
+        if arch != FIRST_ARCH and found and found.group(1) not in (arch, "all"):
+            continue
+        out[base] = pin
+    if arch != FIRST_ARCH:
+        for name, pin in pins.items():
+            base, _, machine = name.partition(":")
+            if machine == arch:
+                out[base] = pin
+    return out
 
 
 def read_licences(path):
@@ -408,40 +458,52 @@ def merge_gshadow(debian, groups, added, members):
     return "".join(":".join(cols) + "\n" for cols in lines)
 
 
-def stage_guest(stage, guest, edits=None):
+def overlaid(guest, overlay=None):
+    """The guest's files, rel -> the file staged at rel: guest's, with each
+    file of the folder overlay in place of guest's file at the same path or
+    beside guest's files."""
+    out = {}
+    for folder in (guest, overlay) if overlay else (guest,):
+        for dirpath, dirnames, filenames in os.walk(folder):
+            dirnames.sort()
+            for name in sorted(filenames):
+                full = os.path.join(dirpath, name)
+                out[os.path.relpath(full, folder)] = full
+    return out
+
+
+def stage_guest(stage, guest, edits=None, overlay=None):
     """The guest's files on the root, the link /usr/sbin/init to busybox,
     and the demo's home folder. edits maps a guest file's path to a function
     that gives the flavour's copy of it from the guest's bytes; Debian's root
-    must not have the file. Returns the owners and modes of the entries it
-    adds that differ from the packer's default."""
+    must not have the file. overlay is a folder whose files the flavour
+    takes in place of guest's, or beside them (overlaid). Returns the owners
+    and modes of the entries it adds that differ from the packer's
+    default."""
     edits = edits or {}
     texts = {}
-    for dirpath, dirnames, filenames in os.walk(guest):
-        dirnames.sort()
-        for name in sorted(filenames):
-            full = os.path.join(dirpath, name)
-            rel = os.path.relpath(full, guest)
-            there = stage.path(rel)
-            if rel in edits:
-                if os.path.lexists(there):
-                    raise RootError(f"guest/{rel} would replace Debian's /{rel}")
-                with open(full, "rb") as f:
-                    stage.data(rel, edits[rel](f.read()), "vtium-demo",
-                               mode=stat.S_IMODE(os.stat(full).st_mode))
-                continue
-            if not os.path.lexists(there):
-                stage.file(full, rel, "vtium-demo", follow=False)
-                continue
-            if rel in REPLACE:
-                os.remove(there)
-                stage.file(full, rel, "vtium-demo", follow=False)
-            elif rel in ACCOUNTS or rel == SHELLS:
-                with open(there, encoding="utf-8") as f:
-                    texts[rel] = f.read()
-                with open(full, encoding="utf-8") as f:
-                    texts[rel + ":guest"] = f.read()
-            else:
+    for rel, full in sorted(overlaid(guest, overlay).items()):
+        there = stage.path(rel)
+        if rel in edits:
+            if os.path.lexists(there):
                 raise RootError(f"guest/{rel} would replace Debian's /{rel}")
+            with open(full, "rb") as f:
+                stage.data(rel, edits[rel](f.read()), "vtium-demo",
+                           mode=stat.S_IMODE(os.stat(full).st_mode))
+            continue
+        if not os.path.lexists(there):
+            stage.file(full, rel, "vtium-demo", follow=False)
+            continue
+        if rel in REPLACE:
+            os.remove(there)
+            stage.file(full, rel, "vtium-demo", follow=False)
+        elif rel in ACCOUNTS or rel == SHELLS:
+            with open(there, encoding="utf-8") as f:
+                texts[rel] = f.read()
+            with open(full, encoding="utf-8") as f:
+                texts[rel + ":guest"] = f.read()
+        else:
+            raise RootError(f"guest/{rel} would replace Debian's /{rel}")
     added_groups, group_members = [], {}
     for rel in ACCOUNTS:
         if rel not in texts:
@@ -579,6 +641,16 @@ def write_tar(root, owners, out, mtime):
             else:
                 raise RootError(f"{full} is neither a file, a folder nor a link")
     return total
+
+
+def pack_tar(root, owners, image, mtime):
+    """Writes root as the tar archive image, as write_tar writes it, through
+    a file beside it that takes its name once whole. Returns the bytes of
+    the root's files and link targets."""
+    part = image + ".part"
+    size = write_tar(root, owners, part, mtime)
+    os.rename(part, image)
+    return size
 
 
 def pack(root, owners, image, mtime):

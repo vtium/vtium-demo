@@ -32,7 +32,13 @@ vtium build.
                INSTALL_TARGET when vtium's Makefile names it, and through
                X86_TARGET, with the sysroots, environment and command line
                that needs, when it does not; the tree it stages holds no
-               program for another machine
+               program for another machine; for the VM flavour it builds
+               for x86_64, with the GPU flavour's features and HWACCEL=on
+    vm         the VM flavour is the GPU flavour's root for x86_64, as a tar
+               archive, which no release carries yet; check_image.py's
+               checks of it expect x86-64 programs, Mesa's x86_64 folders
+               and no framebuffer rule, unkernel's base nowhere, and the
+               root's own vtium in the config check
 """
 
 import io
@@ -444,8 +450,9 @@ class MesaTest(unittest.TestCase):
         self.assertIn("sources", check_image.default_checks(flavours.GPU))
         self.assertNotIn("mesa", check_image.default_checks(flavours.DEBIAN))
         self.assertIn("sources", check_image.default_checks(flavours.DEBIAN))
-        for flavour in flavours.FLAVOURS.values():
+        for flavour in flavours.RELEASE:
             self.assertTrue({"distro", "apt", "sources", "reviewfonts"} <= set(check_image.default_checks(flavour)))
+            self.assertNotIn("vm", check_image.default_checks(flavour))
 
 
 REPO = os.path.join(HERE, "..")
@@ -497,10 +504,9 @@ class ReleaseFlavoursTest(unittest.TestCase):
             r"\bpack\(root, image")
 
     def test_the_flavours_are_the_two_roots(self):
-        self.assertEqual(set(flavours.FLAVOURS), {"debian", "gpu"})
-        self.assertEqual({f.image for f in flavours.FLAVOURS.values()},
-                         {pages.DEBIAN_ROOT, pages.GPU_ROOT})
-        self.assertTrue(all(f.image.endswith(".erofs") for f in flavours.FLAVOURS.values()))
+        self.assertEqual({f.name for f in flavours.RELEASE}, {"debian", "gpu"})
+        self.assertEqual({f.image for f in flavours.RELEASE}, {pages.DEBIAN_ROOT, pages.GPU_ROOT})
+        self.assertTrue(all(f.image.endswith(".erofs") for f in flavours.RELEASE))
 
     def test_no_build_or_release_step_names_the_cpu_initramfs(self):
         found = [(name, word) for name, text in repo_files().items() for word in self.GONE
@@ -511,13 +517,13 @@ class ReleaseFlavoursTest(unittest.TestCase):
         with open(os.path.join(REPO, "Makefile"), encoding="utf-8") as f:
             text = f.read()
         [line] = [line for line in text.splitlines() if line.startswith("FLAVOURS ?=")]
-        self.assertEqual(sorted(line.split("=", 1)[1].split()), sorted(flavours.FLAVOURS))
+        self.assertEqual(sorted(line.split("=", 1)[1].split()), sorted(f.name for f in flavours.RELEASE))
         [line] = [line for line in text.splitlines() if line.startswith("FLAVOUR ?=")]
         self.assertEqual(line.split("=", 1)[1].strip(), flavours.DEBIAN.name)
 
     def test_release_files_writes_each_root_with_its_licence_list_and_nothing_else(self):
         with tempfile.TemporaryDirectory() as out:
-            for f in flavours.FLAVOURS.values():
+            for f in flavours.RELEASE:
                 with open(os.path.join(out, f.image), "wb") as w:
                     w.write(f"the {f.name} root".encode())
                 lists = os.path.join(out, f.work, "root/usr/share/vtium-demo")
@@ -551,12 +557,12 @@ class ReleaseFlavoursTest(unittest.TestCase):
     def test_ci_builds_and_compares_each_flavour_a_release_carries(self):
         run = self.run_block("ci.yml", "make image")
         built = re.findall(r'^make image TAG="\$VTIUM_TAG" COMMIT="\$VTIUM_COMMIT" FLAVOUR=(\S+)$', run, re.M)
-        self.assertEqual(sorted(built), sorted(flavours.FLAVOURS))
+        self.assertEqual(sorted(built), sorted(f.name for f in flavours.RELEASE))
         compared = re.findall(r'^cmp "\$OUT/(\S+)" "\$OUT/check/(\S+)/a/(\S+)"$', run, re.M)
-        self.assertEqual(sorted(compared), sorted((f.image, f.name, f.image) for f in flavours.FLAVOURS.values()))
+        self.assertEqual(sorted(compared), sorted((f.image, f.name, f.image) for f in flavours.RELEASE))
         # make check puts each flavour's first build where the step looks.
         with open(os.path.join(REPO, "tests/check"), encoding="utf-8") as f:
-            self.assertIn("debian | gpu) dir=$out/check/$flavour ;;", f.read())
+            self.assertIn("debian | gpu | vm) dir=$out/check/$flavour ;;", f.read())
         self.assertIn("\nmake release-files\n", run)
 
     def test_release_yml_publishes_exactly_the_release_files(self):
@@ -806,9 +812,9 @@ class TreeTest(unittest.TestCase):
 
         with mock.patch.object(demo.subprocess, "run", run), \
                 mock.patch.object(demo, "sysroot", lambda src, verb, arch: f"/sysroots/{arch}"), \
-                mock.patch.object(demo, "check_machine", checked.append):
+                mock.patch.object(demo, "check_machine", lambda tree, arch: checked.append((tree, arch))):
             quiet(demo.build_tree, self.src, os.path.join(self.tmp, "out"), self.tree, flavour)
-        self.assertEqual(checked, [self.tree])
+        self.assertEqual(checked, [(self.tree, flavour.arch)])
         return calls
 
     def install_tree(self, calls):
@@ -895,7 +901,98 @@ class TreeTest(unittest.TestCase):
             with self.assertRaises(SystemExit, msg=rel):
                 quiet(demo.check_machine, self.tree)
 
+    def test_the_vm_flavour_builds_for_x86_64_with_the_gpu_path(self):
+        args, env = self.install_tree(self.build(FROM_ALPHA14, flavours.VM))
+        self.assertIn("INSTALL_TARGET=x86_64-unknown-linux-gnu", args)
+        self.assertIn("FEATURES=images bidi filters gpu", args)
+        self.assertIn("HWACCEL=on", args)
+        # A Makefile before alpha.14 builds for x86_64 already, so nothing
+        # retargets it.
+        calls = self.build(BEFORE_ALPHA14, flavours.VM)
+        args, env = self.install_tree(calls)
+        self.assertFalse([a for a in args if a.startswith(("X86_TARGET=", "INSTALL_TARGET=", "CARGO_", "PKG_CONFIG"))],
+                         args)
+        self.assertFalse([k for k in env if "AARCH64" in k.upper() and k not in os.environ], env)
+        self.assertEqual(self.fetches(calls), [])
+
+    def test_the_machine_check_takes_the_flavours_machine(self):
+        self.stage("usr/bin/vtium", elf_header(X86_64))
+        self.stage("usr/lib/x/libfoo.so", elf_header(X86_64))
+        quiet(demo.check_machine, self.tree, flavours.AMD64)
+        with self.assertRaises(SystemExit):
+            quiet(demo.check_machine, self.tree, flavours.ARM64)
+        self.stage("usr/lib/x/libbar.so", elf_header(AARCH64))
+        with self.assertRaises(SystemExit):
+            quiet(demo.check_machine, self.tree, flavours.AMD64)
+
     def test_the_machine_check_refuses_a_tree_with_no_program(self):
         self.stage("usr/bin/script", b"#!/bin/sh\n")
         with self.assertRaises(SystemExit):
             quiet(demo.check_machine, self.tree)
+
+
+class VmFlavourTest(unittest.TestCase):
+    """The VM flavour: the GPU flavour's root for x86_64, as a tar archive,
+    which the downloadable virtual machine boots (ADR-1511 D5's note of
+    2026-12-02); no release carries it before VM4."""
+
+    def test_the_vm_flavour_is_the_gpu_root_for_x86_64_as_a_tar_archive(self):
+        vm = flavours.named("vm")
+        self.assertEqual(vm.arch, flavours.AMD64)
+        self.assertEqual(vm.features, "images bidi filters gpu")
+        self.assertEqual(vm.hwaccel, "on")
+        self.assertTrue(vm.mesa)
+        self.assertTrue(vm.vm)
+        self.assertEqual(vm.image, "vtium-demo-vm-x86_64.tar")
+        self.assertNotIn(vm, flavours.RELEASE)
+        for f in flavours.RELEASE:
+            self.assertEqual(f.arch, flavours.ARM64, f.name)
+            self.assertFalse(f.vm, f.name)
+
+    def test_the_checks_of_the_vm_root(self):
+        checks = check_image.default_checks(flavours.VM)
+        self.assertTrue({"vm", "mesa", "apt", "sources", "reviewfonts", "config", "machine", "init"} <= set(checks))
+        self.assertNotIn("distro", checks)
+
+    def elf(self, machine):
+        return erofs.Entry("usr/bin/vtium", "file", 0o755, data=elf_header(machine) + bytes(64))
+
+    def test_the_machine_check_of_the_vm_root_wants_x86_64(self):
+        machine = check_image.flavour_checks(flavours.VM)["machine"]
+        self.assertEqual(machine([self.elf(X86_64)], None), [])
+        self.assertEqual(machine([self.elf(AARCH64)], None),
+                         ["/usr/bin/vtium is for AArch64, not Advanced Micro Devices X86-64"])
+        self.assertTrue(check_image.flavour_checks(flavours.GPU)["machine"]([self.elf(X86_64)], None))
+
+    def test_the_mesa_check_of_the_vm_root_reads_x86_64s_folders_and_no_framebuffer_rule(self):
+        # The GPU root's small root, in x86_64's folders, with the guest's
+        # vtium.conf as the VM root keeps it.
+        libs = gpu.Libraries("x86_64-linux-gnu")
+        mesa = MesaTest()
+        mesa.LIB = libs.libdir
+        entries = mesa.root(files={gpu.VTIUM_CONF: b"[rules]\n" + gpu.CPU_RULE})
+        check = check_image.flavour_checks(flavours.VM)["mesa"]
+        self.assertEqual(check(entries, None), [])
+        self.assertTrue(check_image.flavour_checks(flavours.GPU)["mesa"](entries, None))
+        gone = [e for e in entries if e.path != libs.gbm_backend]
+        self.assertEqual(check(gone, None), [f"the root has no /{libs.gbm_backend}, libgbm's backend"])
+
+    def test_the_config_check_of_the_vm_root_runs_its_own_vtium(self):
+        ran = []
+
+        def run(argv, **kwargs):
+            ran.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with mock.patch.object(check_image.subprocess, "run", run), \
+                mock.patch.object(check_image, "HOST", flavours.AMD64.triple):
+            config = check_image.flavour_checks(flavours.VM)["config"]
+            self.assertEqual(config([erofs.Entry("etc", "dir", 0o755)], None), [])
+        self.assertEqual(ran[0][0], os.path.join(HERE, "inroot"))
+        self.assertEqual(ran[0][2:], ["-", "-", "check-config", "--no-devices", "/etc/vtium/vtium.conf"])
+        # A root for another machine needs vtium built for this one.
+        with mock.patch.object(check_image, "HOST", flavours.AMD64.triple):
+            self.assertEqual(check_image.flavour_checks(flavours.GPU)["config"]([], None),
+                             ["this check needs --vtium-bin, the folder of vtium and vtium-font-helper "
+                              "built for this machine"])
+

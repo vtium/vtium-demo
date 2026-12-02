@@ -37,7 +37,19 @@ vtium build.
                welcome and net, then set-lang, and mounts nothing; busybox
                init's table runs it first and the stop script at the end;
                check_image.py's init check fails on a table that starts a
-               program the image lacks
+               program the image lacks; with no kw layer, as in the
+               downloadable virtual machine, it mounts the kernel's file
+               systems that are not mounted yet, names the machine, brings up
+               the loopback and eth0 by DHCP in the background with its DHCP
+               script, then runs set-lang
+    vm         the VM's table, guest-vm/etc/inittab, starts vtium on tty1 and
+               on tty2 without switching VTs, and the font service, after the
+               start script and before the stop script; check_image.py's vm
+               check passes on it and fails on the browser's table, on a
+               root with unkernel's name or layer, and on one without the
+               DHCP script; the DHCP script gives eth0 the lease's address,
+               a default route through its first router and its name
+               servers, and brings eth0 up with no address before a lease
     review     vtium-review says which guides run in the image and what the
                others need, refuses to run one that cannot, walks the pages
                that name vtium's acceptance font sets in the demo's, and
@@ -672,7 +684,9 @@ class HelpTest(unittest.TestCase):
             f.write(self.text.replace("/" + check_image.WELCOME, fake))
 
     def run_help(self, *args):
-        shell = ["busybox", "sh"] if shutil.which("busybox") else ["sh"]
+        # The host's busybox by its full path, not a stub of the same name.
+        busybox = shutil.which("busybox")
+        shell = [busybox, "sh"] if busybox else ["sh"]
         done = subprocess.run(shell + [self.help, *args], capture_output=True, text=True, check=True)
         self.assertEqual(done.stderr, "")
         return done.stdout.splitlines()
@@ -842,6 +856,9 @@ class ReviewTest(unittest.TestCase):
 
 RCS = os.path.join(GUEST, "etc/init.d/rcS")
 INITTAB = os.path.join(GUEST, "etc/inittab")
+GUEST_VM = os.path.join(REPO, demo.GUEST_VM)
+VM_INITTAB = os.path.join(GUEST_VM, "etc/inittab")
+DHCP = os.path.join(GUEST_VM, "usr/lib/vtium-demo/dhcp")
 
 
 class StartTest(unittest.TestCase):
@@ -851,7 +868,7 @@ class StartTest(unittest.TestCase):
     hostname, ln and mkdir write theirs too."""
 
     STANDINS = ("usr/lib/kw/rc", "usr/lib/kw/welcome", "usr/lib/kw/net", "usr/lib/vtium-demo/set-lang")
-    COMMANDS = ("mount", "mdev", "hostname", "ln", "mkdir")
+    COMMANDS = ("mount", "mdev", "hostname", "ln", "mkdir", "busybox", "mountpoint")
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -872,7 +889,9 @@ class StartTest(unittest.TestCase):
         os.chmod(path, 0o755)
 
     def run_rcs(self):
-        shell = ["busybox", "sh"] if shutil.which("busybox") else ["sh"]
+        # The host's busybox by its full path, not a stub of the same name.
+        busybox = shutil.which("busybox")
+        shell = [busybox, "sh"] if busybox else ["sh"]
         env = {"PATH": self.bin + os.pathsep + "/usr/bin:/bin"}
         done = subprocess.run(shell + [RCS, self.root], env=env, capture_output=True, text=True)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
@@ -884,13 +903,150 @@ class StartTest(unittest.TestCase):
         # nothing, and the kw layer's rc names the machine.
         self.assertEqual(self.run_rcs(), ["rc", "welcome", "net background", "set-lang"])
 
+    def test_without_the_kw_layer_it_mounts_names_the_machine_and_brings_up_eth0(self):
+        shutil.rmtree(os.path.join(self.root, "usr/lib/kw"))
+        # Nothing is mounted yet: mountpoint answers no.
+        with open(os.path.join(self.bin, "mountpoint"), "a") as f:
+            f.write("exit 1\n")
+        log = [line for line in self.run_rcs() if not line.startswith(("host mountpoint", "host ln"))]
+        self.assertEqual(log, [
+            "host mount -t proc proc /proc",
+            "host mount -t sysfs sysfs /sys",
+            "host mount -t devtmpfs devtmpfs /dev",
+            "host mkdir -p /dev/pts /dev/shm",
+            "host mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts /dev/pts",
+            "host mount -t tmpfs -o mode=1777 tmpfs /dev/shm",
+            "host mount -t tmpfs -o mode=755 tmpfs /run",
+            "host hostname -F /etc/hostname",
+            "host busybox ip link set lo up",
+            f"host busybox udhcpc -b -i eth0 -s {self.root}/usr/lib/vtium-demo/dhcp",
+            "set-lang",
+        ])
+
+    def test_without_the_kw_layer_it_mounts_nothing_already_mounted(self):
+        shutil.rmtree(os.path.join(self.root, "usr/lib/kw"))
+        log = self.run_rcs()
+        self.assertFalse([line for line in log if line.startswith("host mount ")], log)
+        self.assertIn(f"host busybox udhcpc -b -i eth0 -s {self.root}/usr/lib/vtium-demo/dhcp", log)
+
     def test_init_runs_it_first_and_rck_at_the_end(self):
-        with open(INITTAB, encoding="utf-8") as f:
-            lines = [line for line in f.read().splitlines() if line and not line.startswith("#")]
-        self.assertEqual(lines[0], "::sysinit:/etc/init.d/rcS")
-        self.assertIn("::shutdown:/etc/init.d/rcK", lines)
+        for table in (INITTAB, VM_INITTAB):
+            with open(table, encoding="utf-8") as f:
+                lines = [line for line in f.read().splitlines() if line and not line.startswith("#")]
+            self.assertEqual(lines[0], "::sysinit:/etc/init.d/rcS", table)
+            self.assertIn("::shutdown:/etc/init.d/rcK", lines, table)
+            self.assertIn("::respawn:/usr/lib/vtium-demo/review-fonts-service", lines, table)
         for rel in ("etc/init.d/rcS", "etc/init.d/rcK"):
             self.assertTrue(os.access(os.path.join(GUEST, rel), os.X_OK), rel)
+
+
+class VmInitTest(unittest.TestCase):
+    """The downloadable virtual machine's busybox init table and
+    check_image.py's vm check."""
+
+    def image(self, table, extra=()):
+        entries = InitCheckTest().image(table) + [
+            erofs.Entry("sbin", "link", 0o777, target="usr/sbin"),
+            erofs.Entry(check_image.DHCP, "file", 0o755, data=b"#!/bin/sh\n"),
+        ]
+        return entries + list(extra)
+
+    def table(self, path=VM_INITTAB):
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_it_starts_vtium_on_tty1_and_tty2_without_switching_vts(self):
+        lines = [line for line in self.table().splitlines() if line and not line.startswith("#")]
+        self.assertEqual([line for line in lines if "/usr/bin/vtium" in line], [
+            "::respawn:/usr/bin/vtium --vt=tty1 --no-switchvt",
+            "::respawn:/usr/bin/vtium --vt=tty2 --no-switchvt",
+        ])
+
+    def test_the_vm_check_passes_on_the_vm_table(self):
+        entries = self.image(self.table())
+        self.assertEqual(check_image.check_init(entries, None), [])
+        self.assertEqual(check_image.check_vm(entries, None), [])
+
+    def test_the_vm_check_fails_on_the_browsers_table(self):
+        self.assertEqual(check_image.check_vm(self.image(self.table(INITTAB)), None),
+                         ["/etc/inittab respawns vtium on no VT, not on tty1 and tty2"])
+        one = self.table().replace("::respawn:/usr/bin/vtium --vt=tty2 --no-switchvt\n", "")
+        self.assertEqual(check_image.check_vm(self.image(one), None),
+                         ["/etc/inittab respawns vtium on tty1, not on tty1 and tty2"])
+        once = self.table().replace("::respawn:/usr/bin/vtium --vt=tty2", "::once:/usr/bin/vtium --vt=tty2")
+        self.assertEqual(len(check_image.check_vm(self.image(once), None)), 1)
+
+    def test_the_vm_check_fails_on_unkernels_base(self):
+        for path in (rootfs.KW_DISTRO, rootfs.KW_IMAGE, "usr/lib/kw/rc"):
+            entries = self.image(self.table(), [erofs.Entry(path, "file", 0o644, data=b"vtiumdemo\n")])
+            self.assertEqual(check_image.check_vm(entries, None),
+                             [f"/{path} is unkernel's base's, which the virtual machine does not boot on"], path)
+
+    def test_the_vm_check_fails_without_the_dhcp_script_or_init(self):
+        entries = [e for e in self.image(self.table()) if e.path != check_image.DHCP]
+        self.assertEqual(check_image.check_vm(entries, None),
+                         [f"the root has no program /{check_image.DHCP}, the script rcS gives udhcpc"])
+        entries = [e for e in self.image(self.table()) if e.path != "usr/sbin/init"]
+        self.assertEqual(check_image.check_vm(entries, None), ["/sbin/init leads to no program"])
+
+
+class DhcpTest(unittest.TestCase):
+    """guest-vm's DHCP script, run as udhcpc runs it, with a busybox on PATH
+    that writes its arguments to a log."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.bin = os.path.join(self.tmp, "bin")
+        os.makedirs(self.bin)
+        self.log = os.path.join(self.tmp, "log")
+        self.resolv = os.path.join(self.tmp, "resolv.conf")
+        with open(self.resolv, "w") as f:
+            f.write("nameserver 192.0.2.53\n")
+        with open(os.path.join(self.bin, "busybox"), "w") as f:
+            f.write(f'#!/bin/sh\necho "$*" >> {self.log}\n')
+        os.chmod(os.path.join(self.bin, "busybox"), 0o755)
+
+    def run_dhcp(self, event, **lease):
+        env = {"PATH": self.bin + os.pathsep + "/usr/bin:/bin", "RESOLV_CONF": self.resolv,
+               "interface": "eth0", **lease}
+        done = subprocess.run(["sh", DHCP, event], env=env, capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        log = []
+        if os.path.exists(self.log):
+            with open(self.log) as f:
+                log = f.read().splitlines()
+        with open(self.resolv) as f:
+            return log, f.read()
+
+    def test_a_lease_gives_the_address_the_route_and_the_name_servers(self):
+        for event in ("bound", "renew"):
+            if os.path.exists(self.log):
+                os.remove(self.log)
+            log, resolv = self.run_dhcp(event, ip="10.0.2.15", mask="24", router="10.0.2.2 10.0.2.9",
+                                        dns="10.0.2.3 192.0.2.1")
+            self.assertEqual(log, [
+                "ip -4 addr flush dev eth0",
+                "ip addr add 10.0.2.15/24 dev eth0",
+                "ip route replace default via 10.0.2.2 dev eth0",
+            ], event)
+            self.assertEqual(resolv, "nameserver 10.0.2.3\nnameserver 192.0.2.1\n", event)
+
+    def test_a_lease_without_name_servers_keeps_resolv_conf(self):
+        log, resolv = self.run_dhcp("bound", ip="10.0.2.15", mask="24")
+        self.assertEqual(log, ["ip -4 addr flush dev eth0", "ip addr add 10.0.2.15/24 dev eth0"])
+        self.assertEqual(resolv, "nameserver 192.0.2.53\n")
+
+    def test_before_a_lease_eth0_is_up_with_no_address(self):
+        log, resolv = self.run_dhcp("deconfig")
+        self.assertEqual(log, ["ip -4 addr flush dev eth0", "ip link set eth0 up"])
+        self.assertEqual(resolv, "nameserver 192.0.2.53\n")
+
+    def test_another_event_changes_nothing(self):
+        self.assertEqual(self.run_dhcp("leasefail"), ([], "nameserver 192.0.2.53\n"))
+
+    def test_it_is_a_program(self):
+        self.assertTrue(os.access(DHCP, os.X_OK))
 
 
 class InitCheckTest(unittest.TestCase):

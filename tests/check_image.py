@@ -3,11 +3,12 @@
 
     check_image.py --vtium-src DIR [--vtium-bin DIR] [--flavour NAME] IMAGE [CHECK...]
 
-IMAGE is the root of the Debian or the GPU flavour, an EROFS disk. The
-root's owners, modes and folders come from erofs.py, and its files from
-fsck.erofs, from erofs-utils, which checks that each decompresses as it
-extracts them. --flavour names IMAGE's flavour (build/flavours.py), which
-chooses the checks: debian by default.
+IMAGE is the root of the Debian or the GPU flavour, an EROFS disk, or of
+the VM flavour, a tar archive. An EROFS root's owners, modes and folders
+come from erofs.py, and its files from fsck.erofs, from erofs-utils, which
+checks that each decompresses as it extracts them; a tar root's come from
+Python's tar reader. --flavour names IMAGE's flavour (build/flavours.py),
+which chooses the checks and what they expect: debian by default.
 
 The checks, all of them unless CHECK names some:
     licences  every file and link in the image has one row in its licence
@@ -15,8 +16,9 @@ The checks, all of them unless CHECK names some:
               a licence and a source
     locale    the image's locale mode scripts are vtium's tools/vt/locale/*.sh,
               byte for byte, and no others
-    machine   every ELF file in the image is a program or library for
-              AArch64, as readelf -h reads its header
+    machine   every ELF file in the image is a program or library for the
+              flavour's machine, AArch64, or x86-64 for the VM flavour, as
+              readelf -h reads its header
     texts     every /usr/share/common-licenses path a package's copyright
               file names is a licence text in the image
     modes     no entry is setuid or setgid, only /tmp, /var/tmp and
@@ -35,21 +37,30 @@ The checks, all of them unless CHECK names some:
     config    vtium check-config exits 0 on the image's vtium.conf, run as
               root of a user namespace in a copy of the image's root, so that
               it finds the image's font sets and fonts and no others; it needs
-              --vtium-bin DIR, a folder that holds vtium and vtium-font-helper
-              built for this machine from the image's vtium tree, unshare,
-              and subordinate ids for the user in /etc/subuid and /etc/subgid
+              unshare, and subordinate ids for the user in /etc/subuid and
+              /etc/subgid. For an aarch64 root it needs --vtium-bin DIR, a
+              folder that holds vtium and vtium-font-helper built for this
+              machine from the image's vtium tree; the VM flavour's root,
+              built for this machine, runs its own
     init      each program busybox init's table, /etc/inittab, starts is a
               program in the image
-    distro    its label is kwroot, /sbin/init leads to
+    distro    the browser's roots: its label is kwroot, /sbin/init leads to
               a program, it holds nothing under /usr/lib/kw, where
               unkernel's base puts its own layer, and /usr/lib/kw-distro and
               /usr/lib/kw-image name it for the base, which keeps the
               visitor's changes only for a root with a name
+    vm        the VM flavour's root alone: /sbin/init leads to a program,
+              it holds nothing of unkernel's base, no layer and no name, and
+              busybox init's table starts vtium on tty1 and on tty2, each
+              again whenever it exits, and the start script's DHCP script
+              is a program
     apt       apt's lists for the site's copy of
               Debian are there, InRelease and the unpacked arm64 and all
               indexes, each index with the SHA-256 and size InRelease gives
               it, and the root's apt sources name only that copy's suite
-              and component at deb.debian.org (build/mirror.py)
+              and component at deb.debian.org (build/mirror.py); in the VM
+              flavour's root, the same for Debian's snapshot, with the
+              amd64 and all indexes
     sources   each package of dpkg's status file has
               rows in the licence list, and each of them names the
               package's version in the status file and its source package
@@ -58,14 +69,14 @@ The checks, all of them unless CHECK names some:
               and LGPL components that build/pages.py makes for
               sources.html from the licence list links each GPL or LGPL
               package at that address
-    mesa      the GPU root only: the libraries vtium opens, libEGL.so.1 and
+    mesa      the GPU and VM roots only: the libraries vtium opens, libEGL.so.1 and
               libgbm.so.1, are files in the library folder; glvnd's vendor
               file names Mesa's EGL, which is there; libgbm's backend
               gbm/dri_gbm.so is there; and each library that any of them
               names as NEEDED, and each that one of those names in turn, is
               a file in one of the folders the dynamic loader looks in
-              (build/gpu.py), so vtium's GPU path loads whole; and its
-              vtium.conf turns the framebuffer off
+              (build/gpu.py), so vtium's GPU path loads whole; and the GPU
+              root's vtium.conf turns the framebuffer off
     reviewfonts
               the review's font list names the
               packages of the site's copy of Debian, and the download and
@@ -89,10 +100,12 @@ import argparse
 import functools
 import json
 import os
+import platform
 import posixpath
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -104,6 +117,10 @@ import gpu  # noqa: E402
 import mirror  # noqa: E402
 import pages  # noqa: E402
 import root as rootfs  # noqa: E402
+
+# This machine's target: a root built for it runs its own vtium in the
+# config check.
+HOST = {"x86_64": flavours.AMD64.triple, "aarch64": flavours.ARM64.triple}.get(platform.machine())
 
 LICENCE_LIST = "usr/share/vtium-demo/licences.tsv"
 LOCALE_SCRIPTS = "usr/share/vtium-demo/locale"
@@ -162,7 +179,7 @@ def check_locale(entries, src):
     return failures
 
 
-def check_machine(entries, _src):
+def check_machine(entries, _src, arch=flavours.ARM64):
     failures = []
     elves = [e for e in entries if e.kind == "file" and e.data[:4] == b"\x7fELF"]
     if not elves:
@@ -175,8 +192,9 @@ def check_machine(entries, _src):
             header = subprocess.run(["readelf", "-h", path], capture_output=True, text=True).stdout
             machine = [line.split(":", 1)[1].strip() for line in header.splitlines()
                        if line.strip().startswith("Machine:")]
-            if machine != ["AArch64"]:
-                failures.append(f"/{e.path} is for {machine[0] if machine else 'no machine readelf knows'}, not AArch64")
+            if machine != [arch.machine]:
+                failures.append(f"/{e.path} is for {machine[0] if machine else 'no machine readelf knows'}, "
+                                f"not {arch.machine}")
     return failures
 
 
@@ -367,19 +385,25 @@ def unpack(entries, root):
             os.chmod(os.path.join(root, e.path), e.mode)
 
 
-def check_config(entries, _src, vtium_bin=None):
-    if not vtium_bin:
+def check_config(entries, _src, vtium_bin=None, own=False):
+    """vtium check-config on the image's vtium.conf in a copy of its root:
+    with vtium and its font helper from vtium_bin, built for this machine,
+    or with own, the root's own, which are built for this machine."""
+    if not vtium_bin and not own:
         return ["this check needs --vtium-bin, the folder of vtium and vtium-font-helper built for this machine"]
     with tempfile.TemporaryDirectory() as tmp:
         root = os.path.join(tmp, "root")
         os.makedirs(root)
         unpack(entries, root)
-        # A vtium before 0.1.0-alpha.14 has its font helper inside it, so
-        # there is no helper program to put over the image's.
-        helper = os.path.join(vtium_bin, "vtium-font-helper")
+        if own:
+            vtium, helper = "-", "-"
+        else:
+            # A vtium before 0.1.0-alpha.14 has its font helper inside it, so
+            # there is no helper program to put over the image's.
+            vtium, helper = os.path.join(vtium_bin, "vtium"), os.path.join(vtium_bin, "vtium-font-helper")
+            helper = helper if os.path.exists(helper) else "-"
         run = subprocess.run(
-            [os.path.join(HERE, "inroot"), root, os.path.join(vtium_bin, "vtium"),
-             helper if os.path.exists(helper) else "-",
+            [os.path.join(HERE, "inroot"), root, vtium, helper,
              "check-config", "--no-devices", "/" + VTIUM_CONF],
             capture_output=True, text=True)
         # The folders the image keeps from others, such as /root, are its
@@ -468,19 +492,61 @@ def check_distro(entries, _src, label=None):
     return failures
 
 
-def check_apt(entries, _src):
-    """apt in the Debian root knows the site's copy of Debian with no
-    apt-get update: its lists match InRelease, and its sources name the
-    copy's one suite."""
+# The VM's busybox init table starts vtium on each of these VTs.
+VM_VTS = ("tty1", "tty2")
+DHCP = "usr/lib/vtium-demo/dhcp"
+
+
+def check_vm(entries, _src):
+    """The VM flavour's root boots on its own kernel: it carries none of
+    unkernel's base, neither its layer nor a name for it, its init is a
+    program, busybox init's table starts vtium on tty1 and on tty2, each
+    again whenever it exits, and the DHCP script rcS names is a program."""
+    by_path = {e.path: e for e in entries}
+    failures = []
+    init = lookup(by_path, "sbin/init")
+    if init is None or init.kind != "file" or not init.mode & 0o111:
+        failures.append("/sbin/init leads to no program")
+    failures += [f"/{e.path} is unkernel's base's, which the virtual machine does not boot on"
+                 for e in entries if e.path in (rootfs.KW_DISTRO, rootfs.KW_IMAGE, "usr/lib/kw")
+                 or e.path.startswith("usr/lib/kw/")]
+    table = lookup(by_path, INITTAB)
+    lines = table.data.decode("utf-8", "replace").splitlines() if table is not None and table.kind == "file" else []
+    started = []
+    for line in lines:
+        fields = line.split(":", 3)
+        if line.lstrip().startswith("#") or len(fields) != 4 or fields[2] != "respawn":
+            continue
+        words = fields[3].split()
+        if words and words[0] == "/usr/bin/vtium":
+            started += [w[len("--vt="):] for w in words[1:] if w.startswith("--vt=")]
+    if sorted(started) != sorted(VM_VTS):
+        failures.append(f"/{INITTAB} respawns vtium on {', '.join(started) or 'no VT'}, "
+                        f"not on {' and '.join(VM_VTS)}")
+    dhcp = lookup(by_path, DHCP)
+    if dhcp is None or dhcp.kind != "file" or not dhcp.mode & 0o111:
+        failures.append(f"the root has no program /{DHCP}, the script rcS gives udhcpc")
+    return failures
+
+
+def vm_apt():
+    """The VM flavour's apt: Debian's snapshot of root.tsv's date."""
+    return mirror.snapshot(mirror.fetch.read_settings(mirror.PINS), flavours.VM.arch.debian)
+
+
+def check_apt(entries, _src, apt=mirror.COPY):
+    """apt in the root knows the packages of apt's address with no apt-get
+    update: its lists match InRelease, and its sources name the one suite
+    at that address, the site's copy of Debian in the browser's roots."""
     by_path = {e.path: e for e in entries}
     suite = mirror.fetch.read_settings(mirror.PINS)["suite"]
-    prefix = f"{mirror.LISTS}/{mirror.HOST}_{mirror.ARCHIVE}_dists_{suite}_"
+    prefix = f"{mirror.LISTS}/{apt.prefix(suite)}"
     inrelease = by_path.get(prefix + "InRelease")
     if inrelease is None or inrelease.kind != "file":
-        return [f"the root has no /{prefix}InRelease, so apt knows no package of the site's copy"]
+        return [f"the root has no /{prefix}InRelease, so apt knows no package of {apt.uri}"]
     failures = []
     listed = mirror.release_files(inrelease.data.decode("utf-8", "replace"))
-    for arch in mirror.ARCHES:
+    for arch in apt.arches:
         index = mirror.index_path(arch, "Packages")
         e = by_path.get(prefix + index.replace("/", "_"))
         if e is None or e.kind != "file":
@@ -500,7 +566,7 @@ def check_apt(entries, _src):
             if line and not line.startswith("#") and ":" in line:
                 key, _, value = line.partition(":")
                 fields.setdefault(key, []).append(value.strip())
-        want = {"Types": ["deb"], "URIs": [f"http://{mirror.HOST}/{mirror.ARCHIVE}"], "Suites": [suite],
+        want = {"Types": ["deb"], "URIs": [apt.uri], "Suites": [suite],
                 "Components": [mirror.COMPONENT], "Signed-By": [mirror.KEYRING]}
         if fields != want:
             failures.append(f"/{mirror.SOURCES} names {fields}, not {want}")
@@ -580,7 +646,7 @@ def read_review_fonts(text):
     return packages, sizes, paths
 
 
-def check_reviewfonts(entries, _src):
+def check_reviewfonts(entries, _src, apt=mirror.COPY):
     """The Debian root's offer of the review's fonts holds together: the
     list's packages and sizes are the site's copy's, and every font the
     review's font sets name is in the root and active, or is a package's."""
@@ -598,9 +664,9 @@ def check_reviewfonts(entries, _src):
     want = {name: pins[name].version for name in mirror.PACKAGES if name in pins}
     download = installed = 0
     found = set()
-    for arch in mirror.ARCHES:
+    for arch in apt.arches:
         index = mirror.index_path(arch, "Packages").replace("/", "_")
-        e = by_path.get(f"{mirror.LISTS}/{mirror.HOST}_{mirror.ARCHIVE}_dists_{suite}_{index}")
+        e = by_path.get(f"{mirror.LISTS}/{apt.prefix(suite)}{index}")
         if e is None:
             continue
         for block in re.split(rb"\n\n+", e.data):
@@ -681,33 +747,34 @@ def check_reviewconf(entries, src):
             for key, value in theirs if key not in ours or ours[key] != value]
 
 
-def find_library(by_path, name):
+def find_library(by_path, name, libs=gpu.AARCH64):
     """The path of the file the dynamic loader loads for the library name,
-    in the first of gpu.LOADER_DIRS that has it, or None."""
-    for folder in gpu.LOADER_DIRS:
+    in the first of libs.loader_dirs that has it, or None."""
+    for folder in libs.loader_dirs:
         e = lookup(by_path, f"{folder}/{name}")
         if e is not None and e.kind == "file":
             return f"{folder}/{name}"
     return None
 
 
-def check_mesa(entries, _src):
-    """vtium's GPU path loads whole in the GPU root: the libraries vtium
-    opens, the ones they load by a file's name, and every library each of
-    them names as NEEDED, followed to its end; and the root's vtium.conf
-    turns the framebuffer off, so vtium draws on the virtio-gpu card's
-    display alone."""
+def check_mesa(entries, _src, libs=gpu.AARCH64, framebuffer_off=True):
+    """vtium's GPU path loads whole in the root: the libraries vtium opens,
+    in libs's folders, the ones they load by a file's name, and every
+    library each of them names as NEEDED, followed to its end; and with
+    framebuffer_off, as in the GPU root, the root's vtium.conf turns the
+    framebuffer off, so vtium draws on the virtio-gpu card's display
+    alone."""
     by_path = {e.path: e for e in entries}
     failures = []
     conf = lookup(by_path, gpu.VTIUM_CONF)
     lines = conf.data.splitlines(keepends=True) if conf is not None and conf.kind == "file" else []
-    if gpu.GPU_RULE not in lines or gpu.CPU_RULE in lines:
+    if framebuffer_off and (gpu.GPU_RULE not in lines or gpu.CPU_RULE in lines):
         failures.append(f"/{gpu.VTIUM_CONF} does not turn the framebuffer off with "
                         f"{gpu.GPU_RULE.decode().strip()!r} in place of {gpu.CPU_RULE.decode().strip()!r}")
     start = []
-    for rel, what in ((gpu.EGL, "glvnd's libEGL, which vtium opens"),
-                      (gpu.GBM, "Mesa's libgbm, which vtium opens"),
-                      (gpu.GBM_BACKEND, "libgbm's backend")):
+    for rel, what in ((libs.egl, "glvnd's libEGL, which vtium opens"),
+                      (libs.gbm, "Mesa's libgbm, which vtium opens"),
+                      (libs.gbm_backend, "libgbm's backend")):
         e = lookup(by_path, rel)
         if e is None or e.kind != "file":
             failures.append(f"the root has no /{rel}, {what}")
@@ -721,7 +788,7 @@ def check_mesa(entries, _src):
             library = json.loads(vendor.data)["ICD"]["library_path"]
         except (ValueError, KeyError, TypeError):
             library = None
-        found = find_library(by_path, library) if isinstance(library, str) and "/" not in library else None
+        found = find_library(by_path, library, libs) if isinstance(library, str) and "/" not in library else None
         if found is None:
             failures.append(f"/{gpu.VENDOR_FILE} names {library!r}, which is no library the loader finds")
         else:
@@ -738,7 +805,7 @@ def check_mesa(entries, _src):
             failures.append(f"/{rel}: {err}")
             continue
         for name in needed:
-            found = find_library(by_path, name)
+            found = find_library(by_path, name, libs)
             if found is None:
                 failures.append(f"/{rel} needs {name}, which is in none of the folders the loader looks in")
             else:
@@ -746,9 +813,32 @@ def check_mesa(entries, _src):
     return failures
 
 
+def tar_entries(image):
+    """The entries of the root at image, a tar archive as build/root.py's
+    write_tar writes it, with their data."""
+    kinds = {tarfile.DIRTYPE: "dir", tarfile.REGTYPE: "file", tarfile.SYMTYPE: "link"}
+    out = []
+    with tarfile.open(image) as tar:
+        for m in tar:
+            path = m.name.rstrip("/") or "."
+            if path.startswith("./"):
+                path = path[2:]
+            e = erofs.Entry(path, kinds.get(m.type, "other"), m.mode, m.uid, m.gid, m.linkname)
+            if m.isreg():
+                e.data = tar.extractfile(m).read()
+            out.append(e)
+    return out
+
+
 def root_entries(image):
     """The entries of the root at image, an EROFS disk, with their data, and
-    the disk's label."""
+    the disk's label; or of a tar archive, which has no label. An EROFS disk
+    begins with 1024 zero bytes, which a tar reader would take for an empty
+    archive, so its magic decides."""
+    with open(image, "rb") as f:
+        head = f.read(erofs.SUPER_OFFSET + 4)
+    if head[erofs.SUPER_OFFSET:] != erofs.MAGIC.to_bytes(4, "little"):
+        return tar_entries(image), None
     disk = erofs.read(image)
     tree = disk.entries()
     with tempfile.TemporaryDirectory() as tmp:
@@ -770,15 +860,33 @@ def root_entries(image):
 CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_machine,
           "texts": check_texts, "modes": check_modes, "review": check_review, "lang": check_lang,
           "welcome": check_welcome, "config": check_config, "init": check_init,
-          "distro": check_distro, "apt": check_apt, "sources": check_sources,
-          "mesa": check_mesa, "reviewfonts": check_reviewfonts, "reviewconf": check_reviewconf}
-# The check of the GPU root alone.
+          "distro": check_distro, "vm": check_vm, "apt": check_apt, "sources": check_sources,
+          "mesa": check_mesa, "reviewfonts": check_reviewfonts,
+          "reviewconf": check_reviewconf}
+# The check of the roots with Mesa alone, of the browser's roots alone, and
+# of the VM's root alone.
 GPU_CHECKS = ("mesa",)
+BROWSER_CHECKS = ("distro",)
+VM_CHECKS = ("vm",)
 
 
 def default_checks(flavour):
     """The checks make check runs on an image of flavour, a Flavour."""
-    return [c for c in CHECKS if flavour.mesa or c not in GPU_CHECKS]
+    return [c for c in CHECKS if (flavour.mesa or c not in GPU_CHECKS)
+            and (flavour.vm or c not in VM_CHECKS) and (not flavour.vm or c not in BROWSER_CHECKS)]
+
+
+def flavour_checks(flavour, vtium_bin=None, label=None):
+    """CHECKS, each given what it expects of a root of flavour."""
+    libs = gpu.Libraries(flavour.arch.multiarch)
+    apt = vm_apt() if flavour.vm else mirror.COPY
+    return dict(CHECKS,
+                machine=functools.partial(check_machine, arch=flavour.arch),
+                config=functools.partial(check_config, vtium_bin=vtium_bin, own=flavour.arch.triple == HOST),
+                distro=functools.partial(check_distro, label=label),
+                apt=functools.partial(check_apt, apt=apt),
+                reviewfonts=functools.partial(check_reviewfonts, apt=apt),
+                mesa=functools.partial(check_mesa, libs=libs, framebuffer_off=not flavour.vm))
 
 
 def main():
@@ -794,8 +902,7 @@ def main():
             parser.error(f"no check {name}; the checks are {', '.join(CHECKS)}")
     flavour = flavours.named(args.flavour)
     entries, label = root_entries(args.image)
-    checks = dict(CHECKS, config=functools.partial(check_config, vtium_bin=args.vtium_bin),
-                  distro=functools.partial(check_distro, label=label))
+    checks = flavour_checks(flavour, args.vtium_bin, label)
     failed = False
     for name in args.checks or default_checks(flavour):
         failures = checks[name](entries, args.vtium_src)

@@ -16,24 +16,60 @@ folder; check_image.py's mesa check follows the chain in a built root.
 """
 
 import struct
+from dataclasses import dataclass
 
-LIBDIR = "usr/lib/aarch64-linux-gnu"
-# The libraries vtium opens.
-EGL = f"{LIBDIR}/libEGL.so.1"
-GBM = f"{LIBDIR}/libgbm.so.1"
-# The vendor file through which glvnd's libEGL finds Mesa's, and the folder
-# libgbm loads its backends from, with the backend Mesa's libgbm1 ships.
+
+@dataclass(frozen=True)
+class Libraries:
+    """Where Mesa's files are in a root for one machine, named by its
+    multiarch folder, such as aarch64-linux-gnu."""
+    multiarch: str
+
+    @property
+    def libdir(self):
+        return f"usr/lib/{self.multiarch}"
+
+    # The libraries vtium opens.
+    @property
+    def egl(self):
+        return f"{self.libdir}/libEGL.so.1"
+
+    @property
+    def gbm(self):
+        return f"{self.libdir}/libgbm.so.1"
+
+    # The folder libgbm loads its backends from, with the backend Mesa's
+    # libgbm1 ships.
+    @property
+    def gbm_backend(self):
+        return f"{self.libdir}/gbm/dri_gbm.so"
+
+    # The folders the dynamic loader looks a library up in, in Debian's
+    # order: the multiarch folders first. /lib is a link to usr/lib in the
+    # root, as Debian's /usr is merged.
+    @property
+    def loader_dirs(self):
+        return (self.libdir, f"lib/{self.multiarch}", "usr/lib", "lib")
+
+
+# The vendor file through which glvnd's libEGL finds Mesa's, whatever the
+# machine.
 VENDOR_FILE = "usr/share/glvnd/egl_vendor.d/50_mesa.json"
-GBM_BACKEND = f"{LIBDIR}/gbm/dri_gbm.so"
-# The folders the dynamic loader looks a library up in, in Debian's
-# order: the multiarch folders first. /lib is a link to usr/lib in the
-# root, as Debian's /usr is merged.
-LOADER_DIRS = (LIBDIR, "lib/aarch64-linux-gnu", "usr/lib", "lib")
+# The GPU flavour's root, for aarch64.
+AARCH64 = Libraries("aarch64-linux-gnu")
+LIBDIR = AARCH64.libdir
+EGL = AARCH64.egl
+GBM = AARCH64.gbm
+GBM_BACKEND = AARCH64.gbm_backend
+LOADER_DIRS = AARCH64.loader_dirs
 
 
 # The guest's vtium.conf, and its rule for the Debian root's one display,
 # the framebuffer, on which vtium draws with its CPU path. In the GPU root that rule would light the framebuffer beside
-# the virtio-gpu card's Virtual-1, so the GPU root's copy turns it off.
+# the virtio-gpu card's Virtual-1, so the GPU root's copy turns it off. The
+# VM flavour's root keeps the rule: there * names the virtual machine's own
+# displays, whichever card shows them, and unkernel's two outputs are not
+# there.
 VTIUM_CONF = "etc/vtium/vtium.conf"
 CPU_RULE = b"display * -> demo\n"
 GPU_RULE = b"display * -> off\n"

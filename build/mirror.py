@@ -42,6 +42,16 @@ The Debian root carries the same InRelease and the two indexes, unpacked, in
 /var/lib/apt/lists, where apt-get update would leave them, and a
 debian.sources that names this one suite, so apt in the guest knows the
 packages with no apt-get update (stage_lists).
+
+The VM flavour's root boots in a virtual machine, where no page routes
+deb.debian.org to a copy. Its apt fetches from Debian's snapshot at the
+date root.tsv's settings name (snapshot), the archive this InRelease came
+from, so the packages it installs are the ones of the root's own date, and
+the review's offer installs the same seven packages. It carries the same
+InRelease with the amd64 and all indexes, as apt names them for the
+snapshot's address, and a debian.sources that names the snapshot. The
+address is plain HTTP, as apt checks Debian's signature and trixie-slim has
+no certificates for HTTPS.
 """
 
 import argparse
@@ -53,6 +63,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -77,6 +88,34 @@ LICENCES = "licences.tsv"
 LISTS = "var/lib/apt/lists"
 SOURCES = "etc/apt/sources.list.d/debian.sources"
 KEYRING = "/usr/share/keyrings/debian-archive-keyring.pgp"
+
+
+@dataclass(frozen=True)
+class Apt:
+    """Where a root's apt fetches from: the address its debian.sources
+    names, and the machines whose indexes the root carries as apt's
+    lists."""
+    uri: str
+    arches: tuple
+    # The page routes the address to the site's copy.
+    copy: bool = False
+
+    def prefix(self, suite):
+        """The start of the names apt gives the lists of suite at uri in
+        /var/lib/apt/lists: the address without its scheme, each / an _."""
+        return self.uri.split("://", 1)[1].rstrip("/").replace("/", "_") + f"_dists_{suite}_"
+
+
+# The browser's roots: deb.debian.org, which the page routes to the copy.
+COPY = Apt(f"http://{HOST}/{ARCHIVE}", ARCHES, copy=True)
+
+
+def snapshot(settings, arch):
+    """The VM root's apt: Debian's snapshot that root.tsv's settings name,
+    over plain HTTP, with the indexes of the machine arch and of all."""
+    return Apt(settings["snapshot"].rstrip("/").replace("https://", "http://", 1), (arch, "all"))
+
+
 # The status line of gpg for a good signature: the signing key's
 # fingerprint, and last the fingerprint of its primary key.
 VALIDSIG = re.compile(r"^\[GNUPG:\] VALIDSIG ([0-9A-F]{40}) .* ([0-9A-F]{40})$", re.M)
@@ -198,18 +237,33 @@ class Mirror:
         """The bytes a visitor downloads to install every package of the copy."""
         return sum(int(fields["Size"]) for _, _, fields in self.packages.values())
 
-    def lists(self):
-        """apt's lists for the copy, as apt-get update leaves them for the
-        sources of sources(): name in /var/lib/apt/lists -> bytes."""
-        prefix = f"{HOST}_{ARCHIVE}_dists_{self.suite}_"
+    def lists(self, apt=COPY):
+        """apt's lists for apt's address, as apt-get update leaves them for
+        the sources of sources(apt): name in /var/lib/apt/lists -> bytes."""
+        if tuple(self.indexes) != tuple(apt.arches):
+            raise MirrorError(f"the lists for {apt.uri} need the indexes of {', '.join(apt.arches)}, "
+                              f"and gather fetched {', '.join(self.indexes)}")
+        prefix = apt.prefix(self.suite)
         with open(self.inrelease, "rb") as f:
             out = {prefix + "InRelease": f.read()}
         for arch, (_, _, data) in self.indexes.items():
             out[prefix + index_path(arch, "Packages").replace("/", "_")] = data
         return out
 
-    def sources(self):
-        """The root's debian.sources: the copy's one suite and component."""
+    def sources(self, apt=COPY):
+        """The root's debian.sources: the copy's one suite and component,
+        or for the snapshot the same suite and component at its address."""
+        if not apt.copy:
+            return (
+                "# Debian's snapshot of the date this root was built from, which keeps every\n"
+                "# package of that date, so apt installs the versions the root's own packages\n"
+                "# come from. apt checks Debian's own signature on it.\n"
+                "Types: deb\n"
+                f"URIs: {apt.uri}\n"
+                f"Suites: {self.suite}\n"
+                f"Components: {COMPONENT}\n"
+                f"Signed-By: {KEYRING}\n"
+            ).encode()
         return (
             "# The demo's page answers the guest's plain HTTP to deb.debian.org with its\n"
             "# site's copy of Debian, which serves this suite as Debian's snapshot below\n"
@@ -234,10 +288,11 @@ def receive_key(key, gnupghome):
                        env=env, check=True)
 
 
-def gather(downloads, pins_path=PINS, gnupghome=None):
-    """Fetches and checks the copy's inputs, and returns them as a Mirror.
-    gnupghome is the keyring that holds the archive key, by default
-    DOWNLOADS/gnupg, which receives the key when it lacks it."""
+def gather(downloads, pins_path=PINS, gnupghome=None, arches=ARCHES):
+    """Fetches and checks the copy's inputs, and returns them as a Mirror
+    with the indexes of arches, the first of which gives the packages'
+    records. gnupghome is the keyring that holds the archive key, by
+    default DOWNLOADS/gnupg, which receives the key when it lacks it."""
     settings = fetch.read_settings(pins_path)
     for name in ("snapshot", "suite", "key"):
         if not settings.get(name):
@@ -256,7 +311,7 @@ def gather(downloads, pins_path=PINS, gnupghome=None):
     files = release_files(release)
 
     indexes = {}
-    for arch in ARCHES:
+    for arch in arches:
         listed, plain = files.get(index_path(arch)), files.get(index_path(arch, "Packages"))
         if not listed or not plain:
             raise MirrorError(f"{inrelease} lists no {index_path(arch)} or no {index_path(arch, 'Packages')}")
@@ -270,7 +325,7 @@ def gather(downloads, pins_path=PINS, gnupghome=None):
             raise MirrorError(f"{path} unpacks to an index whose SHA-256 or size differs from InRelease's")
         indexes[arch] = (path, listed[0], data)
 
-    index = {s.get("Package"): s for s in stanzas(indexes["arm64"][2].decode("utf-8"))}
+    index = {s.get("Package"): s for s in stanzas(indexes[arches[0]][2].decode("utf-8"))}
     packages = {}
     for name in PACKAGES:
         pin = pins.get(name)
@@ -278,7 +333,7 @@ def gather(downloads, pins_path=PINS, gnupghome=None):
             raise MirrorError(f"{pins_path} has no deb row for {name}")
         fields = index.get(name)
         if fields is None:
-            raise MirrorError(f"{settings['suite']}'s arm64 index has no {name}")
+            raise MirrorError(f"{settings['suite']}'s {arches[0]} index has no {name}")
         if (pin.version, pin.sha256) != (fields.get("Version"), fields.get("SHA256")) \
                 or not pin.url.endswith("/" + fields.get("Filename", "")):
             raise MirrorError(f"{name}: {pins_path} pins {pin.version} with the SHA-256 {pin.sha256} at "
@@ -303,13 +358,13 @@ def write_copy(mirror, dest):
         f.write(mirror.licences())
 
 
-def stage_lists(stage, mirror, replace):
-    """Stages apt's lists for the copy into the root, and puts the copy's
+def stage_lists(stage, mirror, replace, apt=COPY):
+    """Stages apt's lists for apt's address into the root, and puts its
     debian.sources in place of Debian's with replace(rel, data). Their
     component is the InRelease pin, whose row gives their licence."""
-    for name, data in sorted(mirror.lists().items()):
+    for name, data in sorted(mirror.lists(apt).items()):
         stage.data(f"{LISTS}/{name}", data, INRELEASE)
-    replace(SOURCES, mirror.sources())
+    replace(SOURCES, mirror.sources(apt))
 
 
 def main():

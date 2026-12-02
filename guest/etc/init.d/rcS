@@ -8,18 +8,23 @@
 # ROOT, by default the root itself, is where the script finds unkernel's kw
 # layer and the demo's own programs. A test names a folder of stand-ins.
 #
-# The Debian root boots on unkernel's base initramfs, which has mounted
-# /dev, /proc, /sys, /run, /tmp and /data and put its kw layer on top of the
-# root, under /usr/lib/kw. There the script runs the kw layer's rc, which
-# mounts devpts and /dev/shm, makes the links in /dev and names the machine
-# from /etc/hostname, its welcome, which writes what the base says about the
-# root and the visitor's changes to the console, and its net, which brings up
-# eth0 by DHCP while the boot goes on. unkernel's guest/README.md, "Adding a
+# The browser's roots, the Debian and GPU roots, boot on unkernel's base
+# initramfs, which has mounted /dev, /proc, /sys, /run, /tmp and /data and
+# put its kw layer on top of the root, under /usr/lib/kw. There the script
+# runs the kw layer's rc, which mounts devpts and /dev/shm, makes the links
+# in /dev and names the machine from /etc/hostname, its welcome, which
+# writes what the base says about the root and the visitor's changes to the
+# console, and its net, which brings up eth0 by DHCP while the boot goes on. unkernel's guest/README.md, "Adding a
 # distro", says a distribution's init runs these three.
 #
-# The initramfs images have no kw layer. There the script mounts the
-# kernel's file systems itself, makes the links to busybox's commands and
-# names the machine.
+# The downloadable virtual machine's root boots on Debian's own kernel from
+# a disk of its own, and has no kw layer. There the script mounts the
+# kernel's file systems itself, makes the links in /dev and names the
+# machine. It then brings up the network as the kw layer's net does, in the
+# background while the boot goes on: the loopback, and eth0 by DHCP with
+# busybox's udhcpc, whose script, /usr/lib/vtium-demo/dhcp, gives eth0 the
+# lease's address, route and name servers. busybox's commands are named
+# through busybox, which the root does not link them to.
 
 root=${1:-}
 
@@ -28,16 +33,15 @@ if [ -x "$root/usr/lib/kw/rc" ]; then
 	"$root/usr/lib/kw/welcome"
 	"$root/usr/lib/kw/net" background
 else
-	# busybox's --install reads /proc/self/exe, so /proc comes first.
-	/usr/bin/busybox mount -t proc proc /proc
-	/usr/bin/busybox --install -s
-	mount -t sysfs sysfs /sys
-	# devtmpfs gives the device nodes; on a kernel without it, mdev makes them.
-	mount -t devtmpfs devtmpfs /dev || mdev -s
+	# The kernel's file systems, each unless something before this script,
+	# such as the virtual machine's initramfs, has mounted it already.
+	mountpoint -q /proc || mount -t proc proc /proc
+	mountpoint -q /sys || mount -t sysfs sysfs /sys
+	mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
 	mkdir -p /dev/pts /dev/shm
-	mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts /dev/pts
-	mount -t tmpfs -o mode=1777 tmpfs /dev/shm
-	mount -t tmpfs -o mode=755 tmpfs /run
+	mountpoint -q /dev/pts || mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts /dev/pts
+	mountpoint -q /dev/shm || mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+	mountpoint -q /run || mount -t tmpfs -o mode=755 tmpfs /run
 	# udev makes these links on other systems; bash's process substitution
 	# and vtium-gallery need /dev/fd.
 	[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
@@ -45,6 +49,8 @@ else
 	[ -e /dev/stdout ] || ln -s fd/1 /dev/stdout
 	[ -e /dev/stderr ] || ln -s fd/2 /dev/stderr
 	hostname -F /etc/hostname
+	busybox ip link set lo up
+	busybox udhcpc -b -i eth0 -s "$root/usr/lib/vtium-demo/dhcp"
 fi
 # The keyboard layout and the locale, from the browser's language on the
 # kernel command line. vtium reads the layout when it starts, so this runs
