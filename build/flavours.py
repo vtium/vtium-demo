@@ -2,6 +2,10 @@
 files the builder writes for it.
 
 The CPU flavour, vtium-demo-aarch64.cpio.gz, draws with vtium's CPU path.
+Its vtium is built with the feature scroll-pan, so that it scrolls by
+copying the rows it has drawn ahead into place, where unkernel's
+framebuffer cannot pan, rather than drawing each scroll's rows again
+(vtium's ADR-1310 D6). The maintainer chose it for the demo on 2026-12-01.
 The GPU flavour, vtium-demo-gpu-aarch64.cpio.gz, draws with vtium's GPU path
 through Mesa's virgl driver, which unkernel offers in a browser with WebGL2.
 Its vtium is built with the feature gpu and with HWACCEL=on, so hwaccel is
@@ -21,7 +25,7 @@ path's set-up fails.
 The Debian flavour, vtium-demo-debian-aarch64.erofs, is no initramfs. It is
 Debian 13's root on an EROFS disk labelled kwroot, which unkernel's base
 initramfs mounts as the lower layer of its overlay root (build/root.py). Its
-vtium draws with the CPU path, as the CPU flavour's does.
+vtium draws with the CPU path, built with the CPU flavour's features.
 """
 
 from dataclasses import dataclass
@@ -49,7 +53,7 @@ class Flavour:
 CPU = Flavour(
     name="cpu",
     image="vtium-demo-aarch64.cpio.gz",
-    features="images bidi filters",
+    features="images bidi filters scroll-pan",
 )
 
 GPU = Flavour(
@@ -64,7 +68,7 @@ GPU = Flavour(
 DEBIAN = Flavour(
     name="debian",
     image="vtium-demo-debian-aarch64.erofs",
-    features="images bidi filters",
+    features=CPU.features,
     work="work-debian",
     root=True,
 )
