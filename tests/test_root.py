@@ -17,6 +17,12 @@ no vtium build.
                with neither stops the build, and so does a Debian package
                with no package row; check_image.py's licence check fails on
                a root whose list leaves out a file
+    sources    a package's source link names its source package at that
+               source's exact version, a binNMU's included, from the Source
+               field of its record; check_image.py's sources check fails on
+               a root package with no row in the licence list, on a row whose
+               version or source link is not the package's exact one, and on
+               a GPL or LGPL package that sources.html would not link
     pack       the disk is the same bytes from the same tree, whatever times
                the files on this machine carry, and a changed
                SOURCE_DATE_EPOCH changes it; erofs.py reads back the owners
@@ -41,6 +47,7 @@ import check_image  # noqa: E402
 import demo  # noqa: E402
 import erofs  # noqa: E402
 import fetch  # noqa: E402
+import newc  # noqa: E402
 import root as rootfs  # noqa: E402
 
 HAVE_EROFS = shutil.which("mkfs.erofs") and shutil.which("fsck.erofs")
@@ -337,6 +344,71 @@ class LicencesTest(unittest.TestCase):
             self.assertTrue(component in packages or component in components, (pattern, component))
         for name in rootfs.PACKAGES:
             self.assertIn(name, packages)
+
+
+class SourcesTest(unittest.TestCase):
+    # The licences of STATUS's packages.
+    LICENCES = {"base-files": "GPL-2.0-or-later", "libc-bin": "LGPL-2.1-or-later", "zlib1g": "Zlib"}
+    LINKS = {"base-files": "https://snapshot.debian.org/package/base-files/13.8/",
+             "libc-bin": "https://snapshot.debian.org/package/glibc/2.41-12/",
+             "zlib1g": "https://snapshot.debian.org/package/zlib/1:1.3/"}
+    FILES = {"base-files": "etc/os-release", "libc-bin": "usr/bin/ldd", "zlib1g": "usr/lib/libz.so.1"}
+
+    def test_a_link_names_the_exact_version(self):
+        installed = rootfs.read_status(STATUS)
+        self.assertEqual(installed["zlib1g"], ("1:1.3+b1", "zlib", "1:1.3"))
+        self.assertEqual(installed["libc-bin"], ("2.41-12", "glibc", "2.41-12"))
+        self.assertEqual(installed["base-files"], ("13.8", "base-files", "13.8"))
+        self.assertEqual(rootfs.source_link("zlib1g", "1:1.3+b1", "zlib (1:1.3)"), self.LINKS["zlib1g"])
+        self.assertEqual(rootfs.source_link("libc-bin", "2.41-12", "glibc"), self.LINKS["libc-bin"])
+        self.assertEqual(rootfs.source_link("base-files", "13.8"), self.LINKS["base-files"])
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        rows = rootfs.package_rows(debian_root(tmp), self.LICENCES, {})
+        self.assertEqual({name: row[2] for name, row in rows.items()}, self.LINKS)
+        for source in ("zlib (1:1.3", "zlib 1:1.3", "Zlib", "zlib (1:1.3) (2)"):
+            with self.assertRaisesRegex(rootfs.RootError, "names its source"):
+                rootfs.source_of("zlib1g", "1:1.3+b1", source)
+
+    def entries(self, rows):
+        """A root's entries: STATUS, the files the rows name and a licence
+        list of rows, each (package, version, licence, source)."""
+        lines = "".join(f"/{self.FILES[name]}\t{name}\t{version}\t{licence}\t{source}\n"
+                        for name, version, licence, source in rows)
+        out = [newc.Entry(rootfs.STATUS, "file", 0o644, data=STATUS.encode()),
+               newc.Entry(check_image.LICENCE_LIST, "file", 0o644, data=("# a list\n" + lines).encode())]
+        return out + [newc.Entry(path, "file", 0o644, data=b"x") for path in self.FILES.values()]
+
+    def good_rows(self):
+        versions = {name: version for name, (version, _, _) in rootfs.read_status(STATUS).items()}
+        return [(name, versions[name], self.LICENCES[name], self.LINKS[name]) for name in sorted(self.FILES)]
+
+    def test_the_sources_check_passes_a_root_whose_list_covers_each_package(self):
+        self.assertEqual(check_image.check_sources(self.entries(self.good_rows()), None), [])
+
+    def test_the_sources_check_fails_on_a_package_with_no_licence_row(self):
+        rows = [r for r in self.good_rows() if r[0] != "zlib1g"]
+        self.assertEqual(check_image.check_sources(self.entries(rows), None),
+                         ["the root's package zlib1g 1:1.3+b1 has no row in the licence list"])
+
+    def test_the_sources_check_fails_on_a_gpl_package_with_no_source_link(self):
+        rows = [r if r[0] != "libc-bin" else r[:3] + ("-",) for r in self.good_rows()]
+        failures = check_image.check_sources(self.entries(rows), None)
+        self.assertIn("sources.html: libc-bin 2.41-12 is under LGPL-2.1-or-later, and its licence row "
+                      "names no link to its source but '-'", failures)
+        self.assertIn("sources.html does not link the source of libc-bin 2.41-12, under LGPL-2.1-or-later, "
+                      "at https://snapshot.debian.org/package/glibc/2.41-12/", failures)
+
+    def test_the_sources_check_fails_on_a_link_to_another_version(self):
+        # The binNMU's own version, which snapshot.debian.org has no source of.
+        rows = [r if r[0] != "zlib1g" else r[:3] + ("https://snapshot.debian.org/package/zlib/1:1.3+b1/",)
+                for r in self.good_rows()]
+        self.assertEqual(check_image.check_sources(self.entries(rows), None),
+                         ["the licence list gives /usr/lib/libz.so.1 to zlib1g 1:1.3+b1 with the source "
+                          "https://snapshot.debian.org/package/zlib/1:1.3+b1/, and dpkg's status file gives "
+                          "1:1.3+b1, whose source is https://snapshot.debian.org/package/zlib/1:1.3/"])
+        rows = [r if r[0] != "base-files" else (r[0], "13.7") + r[2:] for r in self.good_rows()]
+        self.assertEqual(len(check_image.check_sources(self.entries(rows), None)), 2)
 
 
 @unittest.skipUnless(HAVE_EROFS, "the root's disk needs erofs-utils")

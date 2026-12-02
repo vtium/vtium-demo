@@ -20,6 +20,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "build"))
 import mirror  # noqa: E402
+import root as rootfs  # noqa: E402
 
 GPG = shutil.which("gpg")
 SUITE = "trixie"
@@ -57,8 +58,11 @@ def keys():
     return _keys
 
 
-def stanza(name, version, filename, data, depends=None):
-    lines = [f"Package: {name}", f"Version: {version}", "Architecture: all"]
+def stanza(name, version, filename, data, depends=None, source=None):
+    lines = [f"Package: {name}"]
+    if source:
+        lines.append(f"Source: {source}")
+    lines += [f"Version: {version}", "Architecture: all"]
     if depends:
         lines.append(f"Depends: {depends}")
     lines += [f"Filename: {filename}", f"Size: {len(data)}", f"SHA256: {sha(data)}", "Description: a font"]
@@ -78,7 +82,11 @@ class Archive:
         # Changes a test makes: the key that signs, a pinned SHA-256 that
         # differs from the index's, the file served in place of a deb, the
         # signed text changed after signing, and a Packages.xz other than
-        # the one InRelease names.
+        # the one InRelease names. source gives a package's record a Source
+        # field, and pin_source pins a source other than the one its record
+        # gives.
+        self.source = {}
+        self.pin_source = {}
         self.signer = "archive"
         self.pin_sha = {}
         self.served_deb = {}
@@ -92,7 +100,8 @@ class Archive:
         k = keys()
         dists = os.path.join(self.served, "dists", SUITE)
         lines = []
-        index = "".join(stanza(n, "1.0-1", self.filename(n), self.debs[n], self.depends.get(n)) + "\n"
+        index = "".join(stanza(n, "1.0-1", self.filename(n), self.debs[n], self.depends.get(n),
+                               self.source.get(n)) + "\n"
                         for n in mirror.PACKAGES).encode()
         index = b"Package: other\nVersion: 2\nFilename: pool/main/o/other.deb\nSHA256: 00\n\n" + index
         for arch in mirror.ARCHES:
@@ -114,7 +123,9 @@ class Archive:
                            "none stated", url])]
         for name, data in self.debs.items():
             rows.append("\t".join(["deb", name, "1.0-1", f"{url}/{self.filename(name)}",
-                                   self.pin_sha.get(name, sha(data)), "OFL-1.1", f"{url}/source/{name}/"]))
+                                   self.pin_sha.get(name, sha(data)), "OFL-1.1",
+                                   self.pin_source.get(name) or rootfs.source_link(name, "1.0-1",
+                                                                                    self.source.get(name))]))
         with open(self.pins, "w", encoding="utf-8") as f:
             f.write("\n".join(rows) + "\n")
 

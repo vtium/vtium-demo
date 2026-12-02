@@ -32,8 +32,10 @@ The site's layout:
                                     the server sends no COOP and COEP
     site.json                       what the page loads and how much it
                                     downloads, which the page reads
-    sources.html                    the licences and the sources of the
-                                    images' GPL programs and of unkernel
+    sources.html                    the licences, and the source of each
+                                    GPL or LGPL component of the images, of
+                                    each package of the copy of Debian, and
+                                    of unkernel
     unkernel/                       unkernel's kernels, for one CPU and for
                                     several, page code, GL renderer and
                                     licence texts
@@ -78,6 +80,7 @@ sys.path.insert(0, HERE)
 import fetch  # noqa: E402
 import flavours  # noqa: E402
 import mirror  # noqa: E402
+import root as rootfs  # noqa: E402
 
 IMAGE = flavours.CPU.image
 LICENCES = "licences.tsv"
@@ -325,28 +328,97 @@ def component(rows, name):
     raise SiteError(f"{LICENCES} names no file of {name}")
 
 
-def sources_page(rows, settings, pins, tag, gpu=False, debian=False):
-    """sources.html: where the licences are, and the source of each GPL
-    program the site serves. rows are the rows of every licence list the
-    site serves, and gpu and debian say whether it serves the GPU flavour
-    and the Debian root."""
+def copyleft(licence):
+    """Whether licence, an SPDX expression or words, names the GPL, the LGPL
+    or the AGPL, whose source sources.html links."""
+    return "GPL" in licence
+
+
+def gpl_rows(rows):
+    """The rows of sources.html's table of the GPL and LGPL components:
+    (component, version, licence, source), one for each component and
+    version of rows, the rows of licence lists, whose licence is copyleft.
+    A Debian package of the Debian root is a component whose version is
+    the one in dpkg's status file, and whose source is its source package at
+    its exact version on snapshot.debian.org. A row whose source is not an
+    https link raises SiteError."""
+    out = set()
+    for _, comp, version, licence, source in rows:
+        if not copyleft(licence):
+            continue
+        if not source.startswith("https://"):
+            raise SiteError(f"{comp} {version} is under {licence}, and its licence row names "
+                            f"no link to its source but {source!r}")
+        out.add((comp, version, licence, source))
+    return sorted(out)
+
+
+def copy_rows(copy):
+    """The rows of sources.html's table of the site's copy of Debian:
+    (package, version, licence, source), one for each package the copy
+    serves, whose source is its source package at its exact version on
+    snapshot.debian.org, as the package's record in the arm64 index gives
+    them. A pin in build/root.tsv that names another source raises
+    SiteError."""
+    out = []
+    for name, (pin, _, fields) in sorted(copy.packages.items()):
+        try:
+            link = rootfs.source_link(name, fields["Version"], fields.get("Source"))
+        except rootfs.RootError as err:
+            raise SiteError(str(err)) from None
+        if pin.source != link:
+            raise SiteError(f"build/root.tsv names {pin.source} as the source of {name} "
+                            f"{fields['Version']}, and its record in the index gives {link}")
+        out.append((name, fields["Version"], pin.licence, link))
+    return out
+
+
+def sources_page(lists, settings, pins, tag, gpu=False, debian=False, copy=()):
+    """sources.html: where the licences are, and the source of each GPL or
+    LGPL component the site serves and of each package of its copy of
+    Debian. lists gives each licence list the site serves, (name, rows),
+    gpu and debian say whether it serves the GPU flavour and the Debian
+    root, and copy gives copy_rows of its copy of Debian."""
     e = html.escape
-    gpl = sorted({(comp, version, licence, source)
-                  for _, comp, version, licence, source in rows if "GPL" in licence})
+    rows = [r for _, list_rows in lists for r in list_rows]
+    # Each GPL or LGPL row, with the licence lists that name it: the CPU
+    # image takes its packages from Debian 12 and the root from Debian 13,
+    # so a component can have a row for each.
+    where = {}
+    for name, list_rows in lists:
+        for row in gpl_rows(list_rows):
+            where.setdefault(row, []).append(name)
+    gpl = sorted(where)
     vtium_version, vtium_source = component(rows, "vtium")
     demo_version, demo_source = component(rows, "vtium-demo")
     release = settings["release"]
     kernel = pins[KERNEL]
-    table = "\n".join(
-        f"<tr><td>{e(c)}</td><td>{e(v)}</td><td>{e(lic)}</td>"
-        f'<td><a href="{e(s)}">{e(s)}</a></td></tr>'
-        for c, v, lic, s in gpl)
+    def table(rows, listed=None):
+        return "\n".join(
+            f"<tr><td>{e(c)}</td><td>{e(v)}</td><td>{e(lic)}</td>"
+            f'<td><a href="{e(s)}">{e(s)}</a></td>'
+            + ("<td>" + ", ".join(f'<a href="image/{e(n)}">{e(n)}</a>' for n in listed[(c, v, lic, s)]) + "</td>"
+               if listed else "")
+            + "</tr>"
+            for c, v, lic, s in rows)
     vtium_name = f"vtium {tag}" if tag else "vtium"
     gpu_text = (f"""
 <p>The GPU image, which draws with vtium's GPU path, lists its files in <a href="image/{GPU_LICENCES}">{GPU_LICENCES}</a>, which it carries as <code>/usr/share/vtium-demo/{LICENCES}</code>. That list also names the files of its disk, <code>{GPU_DISK}</code>, which holds Mesa and the libraries Mesa loads, under the paths they have once the image mounts the disk.</p>""" if gpu else "")
     debian_text = (f"""
 <p>The Debian root, <code>{DEBIAN_ROOT}</code>, which the page boots, lists its files in <a href="image/{DEBIAN_LICENCES}">{DEBIAN_LICENCES}</a>, which it carries as <code>/usr/share/vtium-demo/{LICENCES}</code>. Each Debian package's licence is the one its copyright file in <code>/usr/share/doc</code> states.</p>
-<p>The site also serves a copy of Debian with the packages of fonts that the review's pages need, which apt in the demo installs from. <a href="{mirror.FOLDER}/{mirror.LICENCES}">{mirror.FOLDER}/{mirror.LICENCES}</a> gives the licence of each, and each package installs its own copyright file in <code>/usr/share/doc</code>.</p>""" if debian else "")
+<p>The site also serves a copy of Debian with the packages of fonts that the review's pages need, which apt in the demo installs from. <a href="{mirror.FOLDER}/{mirror.LICENCES}">{mirror.FOLDER}/{mirror.LICENCES}</a> gives the licence of each, and each package installs its own copyright file in <code>/usr/share/doc</code>. <a href="#copy">The site's copy of Debian</a>, below, links the source of each.</p>""" if debian else "")
+    copy_text = (f"""
+
+<h2 id="copy">The site's copy of Debian</h2>
+<p>Each row names a package the site's copy of Debian serves, and the source of its exact version on snapshot.debian.org.</p>
+<div class="scroll">
+<table>
+<thead><tr><th>Package</th><th>Version</th><th>Licence</th><th>Source</th></tr></thead>
+<tbody>
+{table(copy)}
+</tbody>
+</table>
+</div>""" if copy else "")
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -365,15 +437,15 @@ def sources_page(rows, settings, pins, tag, gpu=False, debian=False):
 <p>The image holds {e(vtium_name)}, built from <a href="{e(vtium_source)}">vtium's source at {e(vtium_version[:12])}</a>, by <a href="{e(demo_source)}">vtium-demo at {e(demo_version[:12])}</a>.</p>
 
 <h2>The programs under the GPL and the LGPL</h2>
-<p>Each row names the source of the exact version the image carries.</p>
+<p>Each row names the source of the exact version an image carries, and the licence list that names it. A Debian package of the Debian root has the version in the root's <code>/var/lib/dpkg/status</code>, and its source is its source package at that source's version on snapshot.debian.org.</p>
 <div class="scroll">
 <table>
-<thead><tr><th>Component</th><th>Version</th><th>Licence</th><th>Source</th></tr></thead>
+<thead><tr><th>Component</th><th>Version</th><th>Licence</th><th>Source</th><th>Listed in</th></tr></thead>
 <tbody>
-{table}
+{table(gpl, where)}
 </tbody>
 </table>
-</div>
+</div>{copy_text}
 
 <h2>unkernel</h2>
 <p>The page runs the image on <a href="https://github.com/pithings/unkernel">unkernel</a> {e(release)}. Its kernels, <code>{e(KERNEL)}</code> for one CPU and <code>{e(KERNEL_SMP)}</code> for several, hold Linux, unkernel's emulator and a small base system, under {e(kernel.licence)}. Its page code and its GL renderer, <code>virgl.mjs</code> and <code>virgl.wasm</code>, are under the MIT License, and THIRD-PARTY.md names what the renderer takes from virglrenderer. The source of that release is <a href="{e(kernel.source)}">unkernel at {e(release)}</a>. The licence texts and the notices of what unkernel takes from others: <a href="unkernel/LICENSE">LICENSE</a>, <a href="unkernel/LICENSE-MIT">LICENSE-MIT</a> and <a href="unkernel/THIRD-PARTY.md">THIRD-PARTY.md</a>.</p>
@@ -419,11 +491,12 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None, boot_p
     has_gpu = GPU_IMAGE in image
     has_debian = DEBIAN_ROOT in image
     boot = read_boot_reads(boot_path or BOOT_READS) if has_debian else None
-    rows = read_licences(image[LICENCES])
+    lists = [(LICENCES, read_licences(image[LICENCES]))]
     if has_gpu:
-        rows += read_licences(image[GPU_LICENCES])
+        lists.append((GPU_LICENCES, read_licences(image[GPU_LICENCES])))
     if has_debian:
-        rows += read_licences(image[DEBIAN_LICENCES])
+        lists.append((DEBIAN_LICENCES, read_licences(image[DEBIAN_LICENCES])))
+    rows = [r for _, list_rows in lists for r in list_rows]
     for name, data in image.items():
         files["image/" + name] = data
     with open(os.path.join(image_dir, SUMS), "rb") as f:
@@ -437,7 +510,8 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None, boot_p
         copy = mirror.gather(downloads, mirror_pins or mirror.PINS, gnupghome)
         copies = copy.site_files()
         files[f"{mirror.FOLDER}/{mirror.LICENCES}"] = copy.licences()
-    files["sources.html"] = sources_page(rows, settings, pins, tag, has_gpu, has_debian).encode("utf-8")
+    files["sources.html"] = sources_page(lists, settings, pins, tag, has_gpu, has_debian,
+                                         copy_rows(copy) if copy else ()).encode("utf-8")
 
     vtium_version, _ = component(rows, "vtium")
     manifest = {

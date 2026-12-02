@@ -55,6 +55,14 @@ The checks, all of them unless CHECK names some:
               indexes, each index with the SHA-256 and size InRelease gives
               it, and the root's apt sources name only that copy's suite
               and component at deb.debian.org (build/mirror.py)
+    sources   the Debian root only: each package of dpkg's status file has
+              rows in the licence list, and each of them names the
+              package's version in the status file and its source package
+              at that source's exact version on snapshot.debian.org, as
+              the package's Source field gives them; and the table of GPL
+              and LGPL components that build/pages.py makes for
+              sources.html from the licence list links each GPL or LGPL
+              package at that address
     reviewfonts
               the Debian root only: the review's font list names the
               packages of the site's copy of Debian, and the download and
@@ -85,6 +93,7 @@ import erofs  # noqa: E402
 import gpu  # noqa: E402
 import mirror  # noqa: E402
 import newc  # noqa: E402
+import pages  # noqa: E402
 import root as rootfs  # noqa: E402
 
 LICENCE_LIST = "usr/share/vtium-demo/licences.tsv"
@@ -512,6 +521,56 @@ def check_apt(entries, _src):
     return failures
 
 
+# A licence expression that names the GPL, the LGPL or the AGPL, read here
+# apart from build/pages.py, so that the check does not take the page's own
+# choice of rows on trust.
+COPYLEFT = re.compile(r"(?<![A-Za-z])[AL]?GPL(?![A-Za-z])")
+
+
+def check_sources(entries, _src):
+    """The licence list of the Debian root covers each package of dpkg's
+    status file, at its exact version, and sources.html links the source
+    of each GPL or LGPL one at that version."""
+    by_path = {e.path: e for e in entries}
+    status = by_path.get(rootfs.STATUS)
+    if status is None or status.kind != "file":
+        return [f"the root has no /{rootfs.STATUS}"]
+    listed = by_path.get(LICENCE_LIST)
+    if listed is None or listed.kind != "file":
+        return [f"the root has no licence list, /{LICENCE_LIST}"]
+    try:
+        installed = rootfs.read_status(status.data.decode("utf-8"))
+    except rootfs.RootError as err:
+        return [f"/{rootfs.STATUS}: {err}"]
+    rows = [tuple(line.split("\t")) for line in listed.data.decode("utf-8").splitlines()
+            if line and not line.startswith("#")]
+    rows = [r for r in rows if len(r) == 5]
+    by_component = {}
+    for r in rows:
+        by_component.setdefault(r[1], []).append(r)
+    failures = []
+    try:
+        linked = {(c, v): s for c, v, _, s in pages.gpl_rows(rows)}
+    except pages.SiteError as err:
+        failures.append(f"sources.html: {err}")
+        linked = {}
+    for name, (version, src, src_version) in sorted(installed.items()):
+        link = rootfs.SNAPSHOT.format(src, src_version)
+        own = by_component.get(name)
+        if not own:
+            failures.append(f"the root's package {name} {version} has no row in the licence list")
+            continue
+        for path, _, v, licence, source in own:
+            if (v, source) != (version, link):
+                failures.append(f"the licence list gives {path} to {name} {v} with the source {source}, "
+                                f"and dpkg's status file gives {version}, whose source is {link}")
+        licences = {licence for _, _, _, licence, _ in own}
+        if any(COPYLEFT.search(lic) for lic in licences) and linked.get((name, version)) != link:
+            failures.append(f"sources.html does not link the source of {name} {version}, under "
+                            f"{' and '.join(sorted(licences))}, at {link}")
+    return failures
+
+
 REVIEW_FONTS = "usr/share/vtium-demo/review-fonts.tsv"
 # The lists that make fonts active for vtium: the batch file and the
 # packages' and root's list folders.
@@ -623,7 +682,8 @@ def root_entries(image):
 CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_machine,
           "texts": check_texts, "modes": check_modes, "review": check_review, "lang": check_lang,
           "welcome": check_welcome, "config": check_config, "init": check_init,
-          "distro": check_distro, "apt": check_apt, "reviewfonts": check_reviewfonts}
+          "distro": check_distro, "apt": check_apt, "sources": check_sources,
+          "reviewfonts": check_reviewfonts}
 
 
 def main():
@@ -650,7 +710,7 @@ def main():
                   modes=functools.partial(check_modes, root=root),
                   distro=functools.partial(check_distro, label=label))
     failed = False
-    for name in args.checks or [c for c in CHECKS if root or c not in ("distro", "apt", "reviewfonts")]:
+    for name in args.checks or [c for c in CHECKS if root or c not in ("distro", "apt", "sources", "reviewfonts")]:
         failures = checks[name](entries, args.vtium_src)
         for line in failures:
             print(f"FAIL {name}: {line}")

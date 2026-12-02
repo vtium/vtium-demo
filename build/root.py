@@ -258,18 +258,50 @@ def pend_triggers(root, triggers):
         f.write("\n\n".join(new) + "\n\n")
 
 
-def packages(root):
-    """The packages of dpkg's status file in root: name -> (version, source
-    package, source version)."""
-    with open(os.path.join(root, STATUS), encoding="utf-8") as f:
-        text = f.read()
+# Where snapshot.debian.org keeps the source of each version of a source
+# package: the source package's name, then its version.
+SNAPSHOT = "https://snapshot.debian.org/package/{}/{}/"
+# A record's Source field: the source package's name, and its version in
+# brackets when it differs from the binary package's, as for a binNMU.
+SOURCE = re.compile(r"^([a-z0-9][a-z0-9+.-]+)(?: \(([^ ()]+)\))?$")
+
+
+def source_of(name, version, source=None):
+    """(source package, source version) of the binary package name at
+    version, from the Source field of its record in dpkg's status file or in
+    an archive's index. With no field the source has the package's own name
+    and version; with a name alone, the package's version. A field of
+    another form raises RootError."""
+    if not source:
+        return name, version
+    found = SOURCE.match(source)
+    if not found:
+        raise RootError(f"{name} {version} names its source {source!r}, which is not a name "
+                        "with an optional version in brackets")
+    return found.group(1), found.group(2) or version
+
+
+def source_link(name, version, source=None):
+    """The source of the binary package name at version on
+    snapshot.debian.org: its source package at that source's exact version."""
+    return SNAPSHOT.format(*source_of(name, version, source))
+
+
+def read_status(text):
+    """The packages of the text of dpkg's status file: name -> (version,
+    source package, source version)."""
     out = {}
     for s in stanzas(text):
         name, version = field(s, "Package"), field(s, "Version")
-        source = field(s, "Source") or name
-        found = re.match(r"^(\S+) \((\S+)\)$", source)
-        out[name] = (version, *(found.groups() if found else (source, version)))
+        out[name] = (version, *source_of(name, version, field(s, "Source")))
     return out
+
+
+def packages(root):
+    """The packages of dpkg's status file in root, as read_status gives
+    them."""
+    with open(os.path.join(root, STATUS), encoding="utf-8") as f:
+        return read_status(f.read())
 
 
 # A file of dpkg's info folder: the package's name, an optional :ARCH, and
@@ -471,7 +503,7 @@ def package_rows(root, licences, components):
     clash = sorted(set(installed) & set(components))
     if clash:
         raise RootError(f"build/licences.tsv names {', '.join(clash)} as a component and as a package")
-    return {name: (version, licences[name], f"https://snapshot.debian.org/package/{src}/{src_version}/")
+    return {name: (version, licences[name], SNAPSHOT.format(src, src_version))
             for name, (version, src, src_version) in installed.items()}
 
 
