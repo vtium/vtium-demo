@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>vtium demo</title>
+<title>VTium demo</title>
 <meta name="description" content="Try vtium, a terminal for the Linux console, in your browser.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="page.css">
@@ -11,31 +11,68 @@
 </head>
 <body>
 <main>
+<div class="top">
 <header>
-<h1>vtium demo</h1>
-<p><a href="https://github.com/vtium/vtium">vtium</a> is a terminal for the Linux console. It runs on a virtual terminal in place of the login prompt, and draws its text, fonts and pictures straight to the display.</p>
-<p>This page boots a small Linux system that starts vtium, here in your browser. The system runs on <a href="https://github.com/pithings/unkernel">unkernel</a>, a tool that runs Linux compiled to WebAssembly.</p>
-<p>vtium is the emulated system&rsquo;s own console, so every key you press and every frame it draws runs on a processor that unkernel emulates in WebAssembly, many times slower than your computer&rsquo;s. It is the same vtium that runs on a laptop&rsquo;s console. <a href="https://vtium.github.io/vtium/try-in-browser/#why-it-feels-slower-than-a-terminal-in-your-browser">Why it feels slower than a terminal in your browser</a>.</p>
+<h1>VTium demo</h1>
+<p><a href="https://github.com/vtium/vtium">vtium</a> is a terminal for the Linux console. It runs on a virtual terminal in place of the login prompt, and renders its text, fonts and images straight to the display.</p>
+<p>This page boots a small Linux system that starts vtium, here in your browser. The system runs on <a href="https://github.com/pithings/unkernel">unkernel</a>, an emulator that runs Linux compiled to WebAssembly.</p>
 </header>
 
 <section id="start">
+<div class="launch">
 <button id="boot" type="button" disabled>Start the demo</button>
 <p id="flavour"></p>
+</div>
+<aside id="info" class="info" aria-label="About this boot">
+<span class="info-icon" aria-hidden="true">i</span>
+<div class="info-body">
 <p id="cpus"></p>
 <p id="size">Reading the size of the download...</p>
 <p id="disk" hidden></p>
+</div>
+</aside>
 </section>
 
-<section id="unsupported" hidden>
+<section id="unsupported" class="launch" hidden>
 <p>This browser cannot run the demo. unkernel needs JSPI, which Chrome and Edge 137 and later, Firefox 153 and later, and Safari 27 and later have.</p>
 <ul id="problems"></ul>
 </section>
+</div>
 <noscript><p>The demo needs JavaScript.</p></noscript>
 <script nomodule>document.getElementById("unsupported").hidden = false; document.getElementById("start").hidden = true;</script>
 
 <p id="status" role="status" aria-live="polite"></p>
 <div id="screen" hidden><canvas id="display" tabindex="0" aria-label="vtium's screen"></canvas></div>
 <p id="hint" hidden>Click the screen and type. Log in as <kbd>demo</kbd>, with no password. The login message says what to try.</p>
+
+<div class="shades">
+<details>
+<summary>How does this demo work?</summary>
+<p>This page runs a real Linux kernel, compiled to WebAssembly, on unkernel. unkernel emulates a 64-bit ARM processor, and the kernel boots Debian 13 with vtium on it.</p>
+<p>vtium runs as the system&rsquo;s console. It renders every pixel of the screen itself, through its whole rendering pipeline, as it does on a real console.</p>
+<p>The page copies each frame onto the canvas, so your browser shows vtium&rsquo;s screen like a video. With the GPU choice, vtium&rsquo;s GPU path runs its drawing commands on your browser&rsquo;s WebGL2.</p>
+</details>
+<details>
+<summary>Why is it slower than a terminal in a browser?</summary>
+<p>Every program in the demo, vtium included, runs on the processor that unkernel emulates in WebAssembly. That processor is many times slower than your computer&rsquo;s, so vtium is slower here than on real hardware.</p>
+<p>Each key you press goes to the emulated processor. vtium renders the change there, and only then does the browser show the new frame.</p>
+<p>A terminal built for the browser hands the characters to the browser, which renders the text with its own engine. unkernel&rsquo;s own terminal page works that way, which is why it looks faster.</p>
+<p>See <a href="https://vtium.github.io/vtium/try-in-browser/#why-it-feels-slower-than-a-terminal-in-your-browser">Why it feels slower than a terminal in your browser</a> on vtium&rsquo;s site for details.</p>
+</details>
+<details>
+<summary>What can I try?</summary>
+<p>Log in as <kbd>demo</kbd>, and the welcome lists what to try. For example:</p>
+<ul>
+<li><code>vtium-gallery</code> shows two NASA photographs as images in the terminal.</li>
+<li><code>vtium-demo-boing</code> plays a tribute to the Amiga&rsquo;s Boing Ball demo.</li>
+<li><code>vtium-config tui</code> opens vtium&rsquo;s setup tool, where you can try font sets and looks.</li>
+<li><code>vtium-review</code> starts the review that vtium&rsquo;s maintainer runs before each release. It offers the fonts its pages need, an 81 MB download from this site.</li>
+<li><code>vtium-demo-help</code> shows the welcome again.</li>
+</ul>
+<p>A first visit downloads about 52 MB, or about 94 MB with the GPU choice.</p>
+</details>
+</div>
+
 <details id="log-box"><summary>Console</summary><pre id="log"></pre></details>
 
 <footer>

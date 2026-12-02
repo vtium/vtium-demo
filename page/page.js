@@ -243,14 +243,14 @@ function describeCpus(plan, running) {
   p.replaceChildren();
   const cpus = running ? running.cpus : plan.cpus;
   const where = plan.worker ? "with the kernel in a Web Worker" : "on the page's own thread";
-  p.append(running ? `It runs on ${cpusText(cpus)}, ${where}` : `It boots on ${cpusText(cpus)}, ${where}`);
+  p.append(running ? `The demo runs on ${cpusText(cpus)}, ${where}` : `The demo boots on ${cpusText(cpus)}, ${where}`);
   if (running && running.cpus < plan.cpus) p.append(` (${plan.cpus} asked for; the other CPUs' threads did not start)`);
   if (plan.worker && running?.transport) p.append(`, input and frames through ${running.transport === "shared" ? "shared memory" : "messages"}`);
   p.append(". ");
   if (plan.fellBack) {
-    p.append(`It fell back from the first try, because ${plan.fellBack}. `);
+    p.append(`The page fell back from its first try, because ${plan.fellBack}. `);
   } else if (plan.smpWhy) {
-    p.append(`It boots on one CPU although ${plan.cpusAsked ? "the address asks" : "the page would ask"} for more, because ${plan.smpWhy}. `);
+    p.append(`The demo boots on one CPU although ${plan.cpusAsked ? "the address asks" : "the page would ask"} for more, because ${plan.smpWhy}. `);
   } else if (!window.crossOriginIsolated && !plan.worker) {
     p.append("Several CPUs need a cross-origin isolated page, which this one is not. ");
   }
@@ -280,15 +280,15 @@ function hasWebGL2() {
 function describe(choice, files) {
   const p = $("flavour");
   if (choice.flavour === "gpu") {
-    p.append("This page boots Debian 13 with Mesa and vtium as its console: vtium draws with its GPU path, "
+    p.append("This page boots Debian 13 with Mesa and vtium as its console: vtium renders with its GPU path, "
       + "through Mesa's virgl driver on your browser's WebGL2. ",
-      linkWith("Boot it without Mesa instead, where vtium draws with its CPU path.", { gpu: "0" }));
+      linkWith("Boot it without Mesa instead, where vtium renders with its CPU path.", { gpu: "0" }));
   } else if (choice.why === "no-webgl2") {
-    p.append("This page boots Debian 13 with vtium as its console: vtium draws with its CPU path, "
+    p.append("This page boots Debian 13 with vtium as its console: vtium renders with its CPU path, "
       + "because this browser gives no WebGL2 context for its GPU path.");
   } else {
-    p.append("This page boots Debian 13 with vtium as its console: vtium draws with its CPU path. ",
-      linkWith("Boot it with Mesa instead, where vtium draws with its GPU path.", { gpu: null }));
+    p.append("This page boots Debian 13 with vtium as its console: vtium renders with its CPU path. ",
+      linkWith("Boot it with Mesa instead, where vtium renders with its GPU path.", { gpu: null }));
   }
   describeSize(files);
 }
@@ -296,9 +296,9 @@ function describe(choice, files) {
 // Says how much a first visit downloads.
 function describeSize(files) {
   $("size").textContent = `A first visit downloads about ${megabytes(files.download)}: the kernel, `
-    + `the page code${files.gpu ? ", unkernel's GL renderer" : ""} and the parts of the `
-    + `${megabytes(files.rootBytes)} ${files.gpu ? "root with Mesa" : "Debian root"} that the boot `
-    + `reads, ${megabytes(files.boot.welcome)} of it by the welcome when measured on `
+    + `the page code${files.gpu ? ", unkernel's GL renderer" : ""}, and the parts of the `
+    + `${megabytes(files.rootBytes)} ${files.gpu ? "root with Mesa" : "Debian root"} that the boot reads. `
+    + `The boot read ${megabytes(files.boot.welcome)} of the root by the welcome when measured on `
     + `${files.boot.measured}. A later visit takes the kernel and the page code from the browser's cache.`;
 }
 
