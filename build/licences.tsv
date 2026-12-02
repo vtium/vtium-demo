@@ -75,9 +75,12 @@ path	usr/share/vtium/pointers.svg	vtium
 # Each file the package's dpkg list names takes that licence, the package's
 # version from dpkg's status file, and its source at that version on
 # snapshot.debian.org. A package of the root with no row stops the build,
-# and so does a row for a package the root lacks, unless the GPU flavour's
+# and so does a row for a package the root lacks, unless another flavour's
 # root installs it: the rows of trixie's Mesa and the packages Mesa depends
-# on (build/root.py's MESA) serve that root alone.
+# on (build/root.py's MESA) serve the GPU and VM roots alone, and those of
+# libdrm-intel1 and libpciaccess0, which Mesa needs on amd64 alone
+# (MESA_MORE), the VM root alone. libpciaccess0's copyright file is free
+# text, read by hand, and its packaging's bare GPL is GPL-1.0-or-later.
 #   package  name  licence
 #
 # A root row gives a file of the root that no package's list names to a
@@ -123,6 +126,7 @@ package	libdb5.3t64	Sleepycat AND BSD-3-Clause AND MS-PL AND (GPL-1.0-or-later O
 package	libdebconfclient0	BSD-2-Clause AND GPL-2.0-or-later
 package	libdrm-amdgpu1	MIT
 package	libdrm-common	MIT
+package	libdrm-intel1	MIT
 package	libdrm2	MIT
 package	libedit2	BSD-3-Clause
 package	libegl-mesa0	MIT AND GPL-2.0-only AND (GPL-2.0-only OR MIT) AND GPL-1.0-or-later AND LicenseRef-BSD-3-google AND LicenseRef-Khronos AND Apache-2.0 AND BSL-1.0 AND LicenseRef-MLAA AND SGI-B-2.0 AND BSD-2-Clause
@@ -146,6 +150,7 @@ package	libpam-modules	(BSD-3-Clause OR GPL-1.0-or-later) AND GPL-2.0-only AND G
 package	libpam-modules-bin	(BSD-3-Clause OR GPL-1.0-or-later) AND GPL-2.0-only AND GPL-2.0-or-later AND GPL-3.0-only AND GPL-3.0-or-later WITH Bison-exception-2.2 AND LicenseRef-BSD-tcp-wrappers AND LGPL-2.0-or-later AND LicenseRef-public-domain AND Beerware
 package	libpam-runtime	(BSD-3-Clause OR GPL-1.0-or-later) AND GPL-2.0-only AND GPL-2.0-or-later AND GPL-3.0-only AND GPL-3.0-or-later WITH Bison-exception-2.2 AND LicenseRef-BSD-tcp-wrappers AND LGPL-2.0-or-later AND LicenseRef-public-domain AND Beerware
 package	libpam0g	(BSD-3-Clause OR GPL-1.0-or-later) AND GPL-2.0-only AND GPL-2.0-or-later AND GPL-3.0-only AND GPL-3.0-or-later WITH Bison-exception-2.2 AND LicenseRef-BSD-tcp-wrappers AND LGPL-2.0-or-later AND LicenseRef-public-domain AND Beerware
+package	libpciaccess0	MIT AND ISC AND X11 AND GPL-1.0-or-later
 package	libpcre2-8-0	BSD-3-Clause WITH PCRE2-exception AND BSD-3-Clause AND X11 AND BSD-2-Clause AND LicenseRef-public-domain
 package	libseccomp2	LGPL-2.1-only
 package	libselinux1	LicenseRef-public-domain AND GPL-2.0-only

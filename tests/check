@@ -3,15 +3,17 @@
 # of its own and from the same vtium tree and pins, checks that the two are
 # the same bytes, and then checks the image with
 # check_image.py. The builds share OUT/target, so vtium's binaries are built
-# once for each flavour. vtium and its font helper are also built for this
-# machine with the flavour's features, in OUT/target-host/FLAVOUR, for
+# once for each flavour. For a flavour built for another machine, such as
+# the browser's aarch64 roots, vtium and its font helper are also built for
+# this machine with the flavour's features, in OUT/target-host/FLAVOUR, for
 # check_image.py's config check, which runs vtium check-config on the image's
-# vtium.conf.
+# vtium.conf; a root built for this machine, such as the VM flavour's, runs
+# its own.
 #
 #   tests/check OUT VTIUM_SRC FLAVOURS DEMO_ARGS...
 #
 # OUT is the build folder, VTIUM_SRC the vtium checkout the image is built
-# from, FLAVOURS the flavours to build, such as "debian gpu", and DEMO_ARGS
+# from, FLAVOURS the flavours to build, such as "debian gpu" or "vm", and DEMO_ARGS
 # what build/demo.py image is given to name the vtium. Each flavour's builds
 # go in OUT/check/FLAVOUR/a and OUT/check/FLAVOUR/b, under the file name make
 # image gives its image.
@@ -22,8 +24,8 @@ shift 3
 py="python3 -E -s"
 for flavour in $flavours; do
     case $flavour in
-    debian | gpu) dir=$out/check/$flavour ;;
-    *) echo "tests/check: no flavour $flavour; the flavours are debian and gpu" >&2; exit 1 ;;
+    debian | gpu | vm) dir=$out/check/$flavour ;;
+    *) echo "tests/check: no flavour $flavour; the flavours are debian, gpu and vm" >&2; exit 1 ;;
     esac
     # The image's file name, as build/flavours.py names it.
     image=$(cd "$here/../build" && $py -c 'import flavours, sys; print(flavours.named(sys.argv[1]).image)' "$flavour")
@@ -37,6 +39,11 @@ for flavour in $flavours; do
     else
         echo "FAIL reproducible: two builds of $image from the same vtium tree and pins differ"
         exit 1
+    fi
+    # A root built for this machine runs its own vtium in the config check.
+    if [ "$(cd "$here/../build" && $py -c 'import flavours, sys; print(flavours.named(sys.argv[1]).arch.triple)' "$flavour")" = "$(uname -m)-unknown-linux-gnu" ]; then
+        $py "$here/check_image.py" --vtium-src "$src" --flavour "$flavour" "$dir/a/$image"
+        continue
     fi
     # The flavour's features, as build/flavours.py names them.
     features=$(cd "$here/../build" && $py -c 'import flavours, sys; print(" ".join("vtium/" + f for f in flavours.named(sys.argv[1]).features.split()))' "$flavour")

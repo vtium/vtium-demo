@@ -104,7 +104,8 @@ class Archive:
                                self.source.get(n)) + "\n"
                         for n in mirror.PACKAGES).encode()
         index = b"Package: other\nVersion: 2\nFilename: pool/main/o/other.deb\nSHA256: 00\n\n" + index
-        for arch in mirror.ARCHES:
+        # amd64's index too, which the VM root's lists take.
+        for arch in mirror.ARCHES + ("amd64",):
             xz = lzma.compress(index, preset=0)
             self._write(os.path.join(dists, mirror.index_path(arch)), self.packages_xz.get(arch, xz))
             lines.append(f" {sha(xz)} {len(xz)} {mirror.index_path(arch)}")
@@ -134,5 +135,5 @@ class Archive:
         with open(path, "wb") as f:
             f.write(data)
 
-    def gather(self, downloads):
-        return mirror.gather(downloads, self.pins, keys()["public"])
+    def gather(self, downloads, arches=mirror.ARCHES):
+        return mirror.gather(downloads, self.pins, keys()["public"], arches)

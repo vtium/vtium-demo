@@ -11,6 +11,9 @@
     build     the sysroot is fetched, then cargo runs, and the binary it
               leaves is checked and staged as /usr/lib/vtium-demo/boing with
               its licence text
+    x86       for the VM flavour's root it is built for
+              x86_64-unknown-linux-gnu, with the amd64 sysroot and vtium's
+              x86_64 linker wrapper, and an aarch64 binary stops the build
     wrapper   /usr/bin/vtium-demo-boing, a file of guest/, runs the staged
               program with --fill 0.5 --fps 30 first and the visitor's arguments
               after, each as it was given, so the ball fills half the
@@ -45,6 +48,7 @@ sys.path.insert(0, os.path.join(REPO, "build"))
 sys.path.insert(0, HERE)
 import boing  # noqa: E402
 import demo  # noqa: E402
+import flavours  # noqa: E402
 import root as rootfs  # noqa: E402
 import test_root  # noqa: E402
 
@@ -197,6 +201,7 @@ class BuildTest(Fixture):
         with self.assertRaisesRegex(boing.BuildError, "not aarch64"):
             boing.build(self.src, self.build_dir, self.program, run=run)
 
+
     def test_stages_the_binary_and_its_licence(self):
         run, _ = self.fake_run()
         stage = FakeStage()
@@ -210,6 +215,39 @@ class BuildTest(Fixture):
         ])
 
 
+class X86Test(Fixture):
+    """The VM flavour's root is for x86_64, and its Boing Ball too."""
+
+    def fake_run(self, machine):
+        calls = []
+
+        def run(cmd, cwd=None, env=None, check=False):
+            calls.append((cmd, cwd, env))
+            if cmd[0] == "cargo":
+                out = os.path.join(self.build_dir, "x86_64-unknown-linux-gnu", "release")
+                os.makedirs(out, exist_ok=True)
+                with open(os.path.join(out, "boing"), "wb") as f:
+                    f.write(elf_header(machine))
+        return run, calls
+
+    def test_the_vm_root_builds_it_for_x86_64(self):
+        run, calls = self.fake_run(62)
+        binary = boing.build(self.src, self.build_dir, self.program, run=run, arch=flavours.AMD64)
+        self.assertEqual(binary, os.path.join(self.build_dir, "x86_64-unknown-linux-gnu/release/boing"))
+        self.assertEqual(calls[0][0], [os.path.join(self.src, "tools/arm/sysroot"), "fetch", "amd64"])
+        self.assertEqual(calls[1][0][calls[1][0].index("--target") + 1], "x86_64-unknown-linux-gnu")
+        env = calls[1][2]
+        self.assertEqual(env["CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"],
+                         os.path.join(self.src, "tools/arm/x86_64-unknown-linux-gnu-cc"))
+        self.assertNotEqual(env.get("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER"),
+                            os.path.join(self.src, "tools/arm/aarch64-unknown-linux-gnu-cc"))
+
+    def test_an_aarch64_binary_stops_the_vm_roots_build(self):
+        run, _ = self.fake_run(183)
+        with self.assertRaisesRegex(boing.BuildError, "machine 183, not x86_64"):
+            boing.build(self.src, self.build_dir, self.program, run=run, arch=flavours.AMD64)
+
+
 class DemoTest(Fixture):
     def test_stage_root_builds_the_program_in_its_inputs_folder(self):
         calls = []
@@ -221,16 +259,32 @@ class DemoTest(Fixture):
                 mock.patch.object(demo, "stage_fonts"), mock.patch.object(demo, "stage_from_vtium_source"), \
                 mock.patch.object(demo.frames, "stage_video"), \
                 mock.patch.object(rootfs, "stage_guest", return_value={}), \
-                mock.patch.object(boing, "stage", lambda *a: calls.append(a)):
+                mock.patch.object(boing, "stage", lambda *a, **k: calls.append((a, k))):
             demo.stage_root(stage, self.src, "TREE", {}, root_pins, "/work/inputs", "/out/downloads",
                             [("usr/lib/vtium-demo/boing", "vtium-demo-boing")], {})
         self.assertEqual(len(calls), 1)
-        staged, src, build_dir, classify = calls[0]
+        (staged, src, build_dir, classify), kwargs = calls[0]
         self.assertEqual((staged, src, build_dir), (stage, self.src, "/work/inputs/vtium-demo-boing"))
+        self.assertEqual(kwargs, {"arch": flavours.ARM64})
         self.assertEqual(classify("usr/lib/vtium-demo/boing"), "vtium-demo-boing")
 
+    def test_stage_root_builds_it_for_the_vm_roots_machine(self):
+        calls = []
+        stage = mock.Mock(root="/work/root")
+        root_pins = {rootfs.TARBALL: "tarball", **{name: name for name in rootfs.all_packages()}}
+        with mock.patch.object(demo.fetch, "fetch"), mock.patch.object(rootfs, "unpack_tarball"), \
+                mock.patch.object(rootfs, "install_package"), mock.patch.object(demo, "stage_tree"), \
+                mock.patch.object(rootfs, "stage_locales"), mock.patch.object(demo.reviewfonts, "stage"), \
+                mock.patch.object(demo, "stage_fonts"), mock.patch.object(demo, "stage_from_vtium_source"), \
+                mock.patch.object(demo.frames, "stage_video"), \
+                mock.patch.object(rootfs, "stage_guest", return_value={}), \
+                mock.patch.object(boing, "stage", lambda *a, **k: calls.append(k)):
+            demo.stage_root(stage, self.src, "TREE", {}, root_pins, "/work/inputs", "/out/downloads",
+                            [("usr/lib/vtium-demo/boing", "vtium-demo-boing")], {}, flavours.VM)
+        self.assertEqual(calls, [{"arch": flavours.AMD64}])
+
     def test_a_build_error_stops_the_image(self):
-        def fail(*_args):
+        def fail(*_args, **_kwargs):
             raise boing.BuildError("programs/boing/Cargo.lock is missing")
         with mock.patch.object(boing, "stage", fail), redirect_stderr(io.StringIO()) as err, \
                 self.assertRaises(SystemExit):

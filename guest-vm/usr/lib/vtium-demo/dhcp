@@ -1,0 +1,42 @@
+#!/bin/sh
+# busybox udhcpc's script in the demo's downloadable virtual machine, which
+# the start script rcS names with -s when it brings up eth0. udhcpc runs it
+# with the event as its argument and the lease in its environment, as
+# busybox's networking/udhcp/dhcpc.c sets them: interface, ip, mask (the
+# length of the address's prefix), router and dns (each a list of
+# addresses).
+#
+#   dhcp EVENT
+#
+#   deconfig       the interface is up with no address: before a lease, and
+#                  when one ends
+#   bound, renew   the interface takes the lease's address, a default route
+#                  through its first router, and its name servers in
+#                  /etc/resolv.conf
+#
+# Any other event changes nothing. RESOLV_CONF stands in for
+# /etc/resolv.conf; the tests name their own, with a busybox of their own on
+# PATH.
+resolv=${RESOLV_CONF:-/etc/resolv.conf}
+interface=${interface:?udhcpc names the interface}
+
+case ${1:-} in
+deconfig)
+	busybox ip -4 addr flush dev "$interface"
+	busybox ip link set "$interface" up
+	;;
+bound | renew)
+	busybox ip -4 addr flush dev "$interface"
+	busybox ip addr add "${ip:?udhcpc gives the address}/${mask:-24}" dev "$interface"
+	for r in ${router:-}; do
+		busybox ip route replace default via "$r" dev "$interface"
+		break
+	done
+	if [ -n "${dns:-}" ]; then
+		for d in $dns; do
+			echo "nameserver $d"
+		done >"$resolv.new" && mv "$resolv.new" "$resolv"
+	fi
+	;;
+esac
+exit 0

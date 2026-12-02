@@ -4,9 +4,9 @@
 #
 # On unkernel's base, the kw layer's shutdown stops every process, leaves the
 # data disk /data clean and syncs, as unkernel's guest/README.md, "Adding a
-# distro", asks of a distribution's init. The initramfs images have no kw
-# layer and no data disk, and there the script makes every file system
-# read-only.
+# distro", asks of a distribution's init. The downloadable virtual
+# machine's root has no kw layer, and there the script makes every file
+# system read-only, its own disk's too, before init stops every process.
 
 if [ -x /usr/lib/kw/shutdown ]; then
 	exec /usr/lib/kw/shutdown

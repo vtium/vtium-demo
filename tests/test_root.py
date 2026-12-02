@@ -34,10 +34,20 @@ no vtium build.
                fails on a disk with another label, no /sbin/init, a file
                of unkernel's base layer, or no name and image id for the
                base in /usr/lib/kw-distro and /usr/lib/kw-image
+    vm         the VM flavour's root takes root.tsv's NAME:amd64 rows in
+               place of the arm64 rows, keeps the rows of Architecture: all
+               packages and drops other arm64 packages; the repository pins
+               every package of it for amd64, with a licence row each, Mesa
+               with Intel's libdrm and libpciaccess on amd64 alone; its
+               guest-vm/ files take the place of guest/'s or join them; its
+               tar archive is the same bytes from the same tree whatever
+               its times, and check_image.py reads back the owners, modes
+               and links from it
 """
 
 import io
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -310,6 +320,31 @@ class GuestTest(unittest.TestCase):
         self.assertEqual(read(self.root, rootfs.KW_IMAGE), "vtiumdemo-aaaaaaaaaaaa-bbbbbbbbbbbb\n")
         self.assertEqual(self.stage.component[rootfs.KW_DISTRO], "vtium-demo")
 
+    def test_the_vm_roots_guest_files_take_the_place_of_guests_or_join_them(self):
+        with open(os.path.join(self.guest, "etc/inittab"), "w", encoding="utf-8") as f:
+            f.write("the browser's table\n")
+        overlay = os.path.join(self.tmp, "guest-vm")
+        for rel, text in (("etc/inittab", "the VM's table\n"), ("usr/lib/vtium-demo/dhcp", "#!/bin/sh\n")):
+            os.makedirs(os.path.dirname(os.path.join(overlay, rel)), exist_ok=True)
+            with open(os.path.join(overlay, rel), "w", encoding="utf-8") as f:
+                f.write(text)
+        os.chmod(os.path.join(overlay, "usr/lib/vtium-demo/dhcp"), 0o755)
+        rootfs.stage_guest(self.stage, self.guest, overlay=overlay)
+        self.assertEqual(read(self.root, "etc/inittab"), "the VM's table\n")
+        self.assertEqual(read(self.root, "usr/lib/vtium-demo/dhcp"), "#!/bin/sh\n")
+        self.assertTrue(os.access(os.path.join(self.root, "usr/lib/vtium-demo/dhcp"), os.X_OK))
+        self.assertEqual(self.stage.component["etc/inittab"], "vtium-demo")
+        self.assertEqual(self.stage.component["usr/lib/vtium-demo/dhcp"], "vtium-demo")
+        # The guest's own files still merge as before.
+        self.assertEqual(read(self.root, "etc/profile"), "the demo's\n")
+
+    def test_the_browsers_roots_take_guests_files_alone(self):
+        with open(os.path.join(self.guest, "etc/inittab"), "w", encoding="utf-8") as f:
+            f.write("the browser's table\n")
+        rootfs.stage_guest(self.stage, self.guest)
+        self.assertEqual(read(self.root, "etc/inittab"), "the browser's table\n")
+        self.assertFalse(os.path.lexists(os.path.join(self.root, "usr/lib/vtium-demo/dhcp")))
+
     def test_stops_on_a_new_user_with_an_id_debian_uses(self):
         with open(os.path.join(self.guest, "etc/passwd"), "a", encoding="utf-8") as f:
             f.write("clash:x:65534:65534::/:/bin/false\n")
@@ -579,6 +614,114 @@ class PackTest(unittest.TestCase):
         entries, label = self.entries("noimage.erofs")
         self.assertEqual(check_image.check_distro(entries, None, label=label),
                          [f"/{rootfs.KW_IMAGE} names no image id"])
+
+
+
+class TarTest(unittest.TestCase):
+    """The VM flavour's root, a tar archive that mkfs.ext4 -d reads."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.root = os.path.join(self.tmp, "root")
+        for rel in ("etc", "tmp", "home/demo", "usr/sbin", "usr/bin"):
+            os.makedirs(os.path.join(self.root, rel))
+        for rel, data in (("etc/shadow", b"root:*:::::::\n"), ("usr/bin/busybox", b"\x7fELF")):
+            with open(os.path.join(self.root, rel), "wb") as f:
+                f.write(data)
+        os.chmod(os.path.join(self.root, "usr/bin/busybox"), 0o755)
+        os.symlink("usr/sbin", os.path.join(self.root, "sbin"))
+        os.symlink("../bin/busybox", os.path.join(self.root, "usr/sbin/init"))
+        self.owners = {".": (0o755, 0, 0), "etc/shadow": (0o640, 0, 42), "tmp": (0o1777, 0, 0),
+                       "home/demo": (0o755, 1000, 1000)}
+
+    def pack(self, name, mtime=1_700_000_000):
+        image = os.path.join(self.tmp, name)
+        rootfs.pack_tar(self.root, self.owners, image, mtime)
+        with open(image, "rb") as f:
+            return f.read()
+
+    def test_the_same_tree_gives_the_same_bytes_whatever_its_times(self):
+        for when, name in ((1_000_000_000, "a.tar"), (1_900_000_000, "b.tar")):
+            for dirpath, dirnames, filenames in os.walk(self.root):
+                for n in dirnames + filenames:
+                    os.utime(os.path.join(dirpath, n), (when, when), follow_symlinks=False)
+            self.pack(name)
+        with open(os.path.join(self.tmp, "a.tar"), "rb") as a, open(os.path.join(self.tmp, "b.tar"), "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        self.assertNotEqual(self.pack("c.tar", 1_700_000_001), self.pack("d.tar"))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "a.tar.part")))
+
+    def test_check_image_reads_the_owners_modes_and_links_back(self):
+        self.pack("root.tar")
+        entries, label = check_image.root_entries(os.path.join(self.tmp, "root.tar"))
+        self.assertIsNone(label)
+        got = {e.path: (e.kind, e.mode, e.uid, e.gid, e.target) for e in entries}
+        self.assertEqual(got["."], ("dir", 0o755, 0, 0, ""))
+        self.assertEqual(got["etc/shadow"], ("file", 0o640, 0, 42, ""))
+        self.assertEqual(got["tmp"], ("dir", 0o1777, 0, 0, ""))
+        self.assertEqual(got["home/demo"], ("dir", 0o755, 1000, 1000, ""))
+        self.assertEqual(got["usr/bin/busybox"], ("file", 0o755, 0, 0, ""))
+        self.assertEqual(got["sbin"], ("link", 0o777, 0, 0, "usr/sbin"))
+        self.assertEqual({e.path: e.data for e in entries if e.kind == "file"},
+                         {"etc/shadow": b"root:*:::::::\n", "usr/bin/busybox": b"\x7fELF"})
+
+
+def pin(name, url, kind="deb"):
+    return fetch.Pin(kind, name, "1", url, "0" * 64, "MIT", "https://example.org/")
+
+
+class PinsForTest(unittest.TestCase):
+    """root.pins_for gives each flavour's root the rows of its machine."""
+
+    PINS = {p.name: p for p in (
+        pin("debian-trixie-slim", "https://example.org/arm64/rootfs.tar.gz", "file"),
+        pin("debian-trixie-slim:amd64", "https://example.org/amd64/rootfs.tar.gz", "file"),
+        pin("busybox-static", "https://example.org/busybox-static_1_arm64.deb"),
+        pin("busybox-static:amd64", "https://example.org/busybox-static_1_amd64.deb"),
+        pin("xkb-data", "https://example.org/xkb-data_1_all.deb"),
+        pin("libonly-arm", "https://example.org/libonly-arm_1_arm64.deb"),
+        pin("debian-trixie-inrelease", "https://example.org/InRelease", "file"),
+    )}
+
+    def test_arm64_takes_the_rows_without_a_machine(self):
+        got = rootfs.pins_for(self.PINS, "arm64")
+        self.assertEqual(sorted(got), ["busybox-static", "debian-trixie-inrelease", "debian-trixie-slim",
+                                       "libonly-arm", "xkb-data"])
+        self.assertTrue(got["busybox-static"].url.endswith("_arm64.deb"))
+        self.assertIn("/arm64/", got["debian-trixie-slim"].url)
+
+    def test_amd64_takes_its_own_rows_and_all_and_drops_arm64_packages(self):
+        got = rootfs.pins_for(self.PINS, "amd64")
+        self.assertEqual(sorted(got), ["busybox-static", "debian-trixie-inrelease", "debian-trixie-slim",
+                                       "xkb-data"])
+        self.assertTrue(got["busybox-static"].url.endswith("_amd64.deb"))
+        self.assertIn("/amd64/", got["debian-trixie-slim"].url)
+        self.assertTrue(got["xkb-data"].url.endswith("_all.deb"))
+
+    def test_mesa_needs_intels_libdrm_on_amd64_alone(self):
+        self.assertEqual(rootfs.mesa("arm64"), rootfs.MESA)
+        self.assertEqual(set(rootfs.mesa("amd64")) - set(rootfs.MESA), {"libdrm-intel1", "libpciaccess0"})
+        self.assertEqual(set(rootfs.all_packages()),
+                         set(rootfs.PACKAGES) | set(rootfs.MESA) | {"libdrm-intel1", "libpciaccess0"})
+
+    def test_the_repository_pins_the_vm_root_for_amd64(self):
+        pins = rootfs.pins_for(rootfs.read_pins(), "amd64")
+        arm64 = rootfs.read_pins()
+        packages, _ = rootfs.read_licences(os.path.join(HERE, "..", "build", "licences.tsv"))
+        self.assertTrue(pins[rootfs.TARBALL].url.endswith("/trixie/slim/oci/blobs/rootfs.tar.gz"))
+        self.assertNotEqual(pins[rootfs.TARBALL].sha256, arm64[rootfs.TARBALL].sha256)
+        self.assertEqual(pins[rootfs.TARBALL].version, arm64[rootfs.TARBALL].version)
+        for name in (rootfs.LOCALES,) + rootfs.PACKAGES + rootfs.mesa("amd64"):
+            self.assertIn(name, pins, name)
+            self.assertEqual(pins[name].kind, "deb", name)
+            self.assertRegex(pins[name].url, rf"/{re.escape(name)}_[^/]+_(amd64|all)\.deb$", name)
+            # The same version as the arm64 root's, from the same snapshot.
+            if name in arm64:
+                self.assertEqual(pins[name].version, arm64[name].version, name)
+        # Each package of Mesa's has its licence row, which its pin repeats.
+        for name in rootfs.mesa("amd64"):
+            self.assertEqual(pins[name].licence, packages.get(name), name)
 
 
 if __name__ == "__main__":

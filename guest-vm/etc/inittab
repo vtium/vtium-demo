@@ -1,0 +1,20 @@
+# busybox init's table for the vtium demo's downloadable virtual machine,
+# which build/demo.py stages in place of guest/etc/inittab in the VM
+# flavour's root. init runs rcS once, then starts a vtium on tty1 and one on
+# tty2 and starts each again whenever it exits, keeps the font service
+# running, which installs the review's fonts when the demo user asks
+# (vtium-review), and runs rcK at poweroff and reboot.
+#
+# The virtual machine boots Debian's own kernel, which has VTs. Each vtium
+# is given its VT as vtium's docs/systemd.md says an init without systemd
+# gives it, with --vt=ttyN --no-switchvt, so that neither switches to its VT
+# when it starts: tty1 is the one shown at boot, and Ctrl+Alt+F2 shows tty2.
+# The vtium on the VT that is shown holds the display card, and the other
+# lets it go until its own VT is shown. The root has no reboot command of its
+# own, so Ctrl+Alt+Del runs busybox's.
+::sysinit:/etc/init.d/rcS
+::respawn:/usr/bin/vtium --vt=tty1 --no-switchvt
+::respawn:/usr/bin/vtium --vt=tty2 --no-switchvt
+::respawn:/usr/lib/vtium-demo/review-fonts-service
+::ctrlaltdel:/usr/bin/busybox reboot
+::shutdown:/etc/init.d/rcK
