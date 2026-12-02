@@ -29,6 +29,11 @@ vtium build.
                /etc/profile does, the welcome's things to try name it, and
                the builder stages it from guest/ so that the image holds it
                at mode 0755
+    start      on unkernel's base, the start script runs the kw layer's rc,
+               welcome and net, then set-lang, and mounts nothing; busybox
+               init's table runs it first and the stop script at the end;
+               check_image.py's init check fails on a table that starts a
+               program the image lacks
     review     vtium-review says which guides run in the image and what the
                others need, refuses to run one that cannot, and walks the
                pages that name vtium's acceptance font sets in the demo's;
@@ -763,6 +768,83 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(len(check_image.check_review(entries[1:], src)), 1)
         extra = entries + [newc.Entry(f"{demo.REVIEW}/sections/99-new.sh", "file", 0o644, data=b"")]
         self.assertEqual(len(check_image.check_review(extra, src)), 1)
+
+
+RCS = os.path.join(GUEST, "etc/init.d/rcS")
+INITTAB = os.path.join(GUEST, "etc/inittab")
+
+
+class StartTest(unittest.TestCase):
+    """The start script rcS on unkernel's base, given a folder of stand-ins
+    for the kw layer's rc, welcome and net and for set-lang, each of which
+    writes its name and arguments to a log, and a PATH whose mount, mdev,
+    hostname, ln and mkdir write theirs too."""
+
+    STANDINS = ("usr/lib/kw/rc", "usr/lib/kw/welcome", "usr/lib/kw/net", "usr/lib/vtium-demo/set-lang")
+    COMMANDS = ("mount", "mdev", "hostname", "ln", "mkdir")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.root = os.path.join(self.tmp, "root")
+        self.bin = os.path.join(self.tmp, "bin")
+        self.log = os.path.join(self.tmp, "log")
+        os.makedirs(self.bin)
+        for rel in self.STANDINS:
+            self.standin(os.path.join(self.root, rel), os.path.basename(rel))
+        for name in self.COMMANDS:
+            self.standin(os.path.join(self.bin, name), "host " + name)
+
+    def standin(self, path, name):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(f'#!/bin/sh\necho "{name}${{1:+ $*}}" >> {self.log}\n')
+        os.chmod(path, 0o755)
+
+    def run_rcs(self):
+        shell = ["busybox", "sh"] if shutil.which("busybox") else ["sh"]
+        env = {"PATH": self.bin + os.pathsep + "/usr/bin:/bin"}
+        done = subprocess.run(shell + [RCS, self.root], env=env, capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        with open(self.log) as f:
+            return f.read().splitlines()
+
+    def test_on_unkernels_base_it_runs_the_kw_layers_start_then_set_lang(self):
+        # The base has mounted the kernel's file systems, so rcS mounts
+        # nothing, and the kw layer's rc names the machine.
+        self.assertEqual(self.run_rcs(), ["rc", "welcome", "net background", "set-lang"])
+
+    def test_init_runs_it_first_and_rck_at_the_end(self):
+        with open(INITTAB, encoding="utf-8") as f:
+            lines = [line for line in f.read().splitlines() if line and not line.startswith("#")]
+        self.assertEqual(lines[0], "::sysinit:/etc/init.d/rcS")
+        self.assertIn("::shutdown:/etc/init.d/rcK", lines)
+        for rel in ("etc/init.d/rcS", "etc/init.d/rcK"):
+            self.assertTrue(os.access(os.path.join(GUEST, rel), os.X_OK), rel)
+
+
+class InitCheckTest(unittest.TestCase):
+    """check_image.py's init check reads busybox init's table in an image."""
+
+    def image(self, table, programs=("usr/bin/busybox", "usr/bin/vtium", "etc/init.d/rcS", "etc/init.d/rcK")):
+        entries = [newc.Entry(d, "dir", 0o755) for d in ("etc", "etc/init.d", "usr", "usr/bin", "usr/sbin")]
+        entries += [newc.Entry("etc/inittab", "file", 0o644, data=table.encode()),
+                   newc.Entry("usr/sbin/init", "link", 0o777, target="../bin/busybox")]
+        return entries + [newc.Entry(p, "file", 0o755, data=b"#!/bin/sh\n") for p in programs]
+
+    def test_the_guests_table_passes_on_an_image_with_its_programs(self):
+        with open(INITTAB, encoding="utf-8") as f:
+            self.assertEqual(check_image.check_init(self.image(f.read()), None), [])
+
+    def test_fails_on_a_program_the_image_lacks(self):
+        failures = check_image.check_init(self.image("::ctrlaltdel:/sbin/reboot\n"), None)
+        self.assertEqual(failures, ["/etc/inittab:1 starts /sbin/reboot, which is no program in the image"])
+
+    def test_follows_links_and_fails_on_a_file_that_is_no_program(self):
+        entries = self.image("::sysinit:/usr/sbin/init\n::respawn:/etc/hostname\n")
+        entries.append(newc.Entry("etc/hostname", "file", 0o644, data=b"vtium\n"))
+        self.assertEqual(check_image.check_init(entries, None),
+                         ["/etc/inittab:2 starts /etc/hostname, which is no program in the image"])
 
 
 if __name__ == "__main__":

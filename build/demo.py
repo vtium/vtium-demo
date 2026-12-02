@@ -736,6 +736,7 @@ def build_debian_root(stage, src, tree, pins, components, rules, work, downloads
         root_pins = rootfs.read_pins()
         stage_debian_root(stage, src, tree, pins, root_pins, os.path.join(work, "inputs"), downloads,
                           rules, owners)
+        rootfs.stage_distro(stage, vtium_rev, demo_rev)
         packages, root_rules = rootfs.read_licences(os.path.join(HERE, "licences.tsv"))
         rows = rootfs.licence_rows(stage, root_rules)
         known = set(components) | set(root_pins) | set(pins)

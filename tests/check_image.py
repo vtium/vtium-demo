@@ -43,9 +43,13 @@ The checks, all of them unless CHECK names some:
               --vtium-bin DIR, a folder that holds vtium and vtium-font-helper
               built for this machine from the image's vtium tree, unshare,
               and subordinate ids for the user in /etc/subuid and /etc/subgid
+    init      each program busybox init's table, /etc/inittab, starts is a
+              program in the image
     distro    the Debian root only: its label is kwroot, /sbin/init leads to
-              a program, and it holds nothing under /usr/lib/kw, where
-              unkernel's base puts its own layer
+              a program, it holds nothing under /usr/lib/kw, where
+              unkernel's base puts its own layer, and /usr/lib/kw-distro and
+              /usr/lib/kw-image name it for the base, which keeps the
+              visitor's changes only for a root with a name
 
 Each failure is a line that starts with FAIL, and the status is 1 when any
 check fails.
@@ -405,6 +409,32 @@ def lookup(by_path, path):
     return None
 
 
+INITTAB = "etc/inittab"
+
+
+def check_init(entries, _src):
+    """Each program busybox init's table starts is a program in the image.
+    A table that names one the image lacks starts nothing at that point: the
+    Debian root has no /sbin/reboot, for one."""
+    by_path = {e.path: e for e in entries}
+    table = lookup(by_path, INITTAB)
+    if table is None or table.kind != "file":
+        return [f"the image has no /{INITTAB}"]
+    failures = []
+    for n, line in enumerate(table.data.decode("utf-8", "replace").splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        fields = line.split(":", 3)
+        if len(fields) != 4 or not fields[3].split():
+            failures.append(f"/{INITTAB}:{n} is not a line of busybox init's table: {line}")
+            continue
+        program = fields[3].split()[0].lstrip("-")
+        found = lookup(by_path, program.lstrip("/"))
+        if not program.startswith("/") or found is None or found.kind != "file" or not found.mode & 0o111:
+            failures.append(f"/{INITTAB}:{n} starts {program}, which is no program in the image")
+    return failures
+
+
 def check_distro(entries, _src, label=None):
     """The Debian root carries what unkernel's base needs of a distribution's
     root, and none of the base's own files."""
@@ -417,6 +447,15 @@ def check_distro(entries, _src, label=None):
         failures.append("/sbin/init leads to no program")
     failures += [f"/{e.path} is in unkernel's base layer's folder /usr/lib/kw" for e in entries
                  if e.path == "usr/lib/kw" or e.path.startswith("usr/lib/kw/")]
+    # Without a name the base keeps none of the visitor's changes.
+    name = by_path.get(rootfs.KW_DISTRO)
+    text = name.data.decode("utf-8", "replace").strip() if name and name.kind == "file" else ""
+    if not rootfs.DISTRO_NAME.match(text):
+        failures.append(f"/{rootfs.KW_DISTRO} names no distribution of a-z and 0-9 ({text!r}), "
+                        "so unkernel's base would keep none of the visitor's changes")
+    image = by_path.get(rootfs.KW_IMAGE)
+    if image is None or image.kind != "file" or not image.data.strip():
+        failures.append(f"/{rootfs.KW_IMAGE} names no image id")
     return failures
 
 
@@ -446,7 +485,8 @@ def root_entries(image):
 
 CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_machine,
           "texts": check_texts, "modes": check_modes, "review": check_review, "lang": check_lang,
-          "welcome": check_welcome, "config": check_config, "distro": check_distro}
+          "welcome": check_welcome, "config": check_config, "init": check_init,
+          "distro": check_distro}
 
 
 def main():
