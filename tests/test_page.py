@@ -1,9 +1,11 @@
 """make test: the launch page's choices, page/choose.js, run under Node with
 no browser.
 
-    flavour    the page boots the Debian root when the site carries it,
-               ?cpu the CPU image and ?gpu the GPU root; without the
-               Debian root it chooses as before
+    flavour    the page boots the GPU root where the browser gives a
+               WebGL2 context, and the Debian root, the CPU choice,
+               otherwise; ?gpu=0 boots the Debian root and ?gpu the GPU
+               root whatever the browser gives; the CPU choice boots the
+               Debian root with the routes to the copy of Debian
     files      a root's files name the root, its data disk and what the
                boot reads, and no initramfs; the GPU root's ask for
                unkernel's virtio-gpu card and its guest memory
@@ -17,8 +19,7 @@ no browser.
                another address
     net        the guest's network routes the copy's host to the copy and
                nothing else, for the Debian root and for the GPU root, ?net=0
-               and a site without the copy give no
-               network, and a worker's spec names a Wisp server the
+               and a site without the copy give no network, and a worker's spec names a Wisp server the
                browser refuses at once, so an unrouted host is refused
     page       the page passes the root as unkernel's distro and no
                initramfs of its own, from the large files' address, with
@@ -43,8 +44,6 @@ CHOOSE = os.path.join(PAGE, "choose.js")
 NODE = shutil.which("node")
 
 SITE = {
-    "image": {"file": "image/vtium-demo-aarch64.cpio.gz", "bytes": 50},
-    "download": {"bytes": 60},
     "debian": {
         "image": {"file": "image/vtium-demo-debian-aarch64.erofs", "bytes": 78},
         "disk": {"name": "vtium-demo-0123456789abcdef"},
@@ -54,7 +53,7 @@ SITE = {
     },
     "largeFiles": "./",
 }
-PAGE_URL = "https://vtium.github.io/vtium-demo/?debian"
+PAGE_URL = "https://vtium.github.io/vtium-demo/?gpu=0"
 R2 = "https://files.example/vtium-demo/"
 GPU = {
     "image": {"file": "image/vtium-demo-gpu-aarch64.erofs", "bytes": 120},
@@ -64,6 +63,7 @@ GPU = {
     "download": {"bytes": 70},
     "apt": {"host": "deb.debian.org", "path": "apt", "packages": ["fonts-dejavu-mono"], "bytes": 5},
 }
+SITE["gpu"] = GPU
 
 
 def choose(expression):
@@ -77,25 +77,33 @@ def choose(expression):
 
 @unittest.skipUnless(NODE, "the page's tests need Node")
 class FlavourTest(unittest.TestCase):
-    def flavour(self, site, search="", webgl2=True):
-        return choose(f"c.chooseFlavour({json.dumps(site)}, {json.dumps(search)}, {json.dumps(webgl2)})")
+    def flavour(self, search="", webgl2=True):
+        return choose(f"c.chooseFlavour({json.dumps(search)}, {json.dumps(webgl2)})")
 
-    def test_the_debian_root_is_the_default(self):
-        self.assertEqual(self.flavour(SITE), {"flavour": "debian", "why": "debian"})
-        self.assertEqual(self.flavour(dict(SITE, gpu=GPU)), {"flavour": "debian", "why": "debian"})
-        self.assertEqual(self.flavour(SITE, "?debian"), {"flavour": "debian", "why": "asked"})
+    def test_the_gpu_root_where_the_browser_has_webgl2(self):
+        self.assertEqual(self.flavour(), {"flavour": "gpu", "why": "webgl2"})
 
-    def test_cpu_boots_the_initramfs_and_gpu_the_gpu_root(self):
-        self.assertEqual(self.flavour(SITE, "?cpu"), {"flavour": "cpu", "why": "asked"})
-        self.assertEqual(self.flavour(dict(SITE, gpu=GPU), "?gpu"), {"flavour": "gpu", "why": "asked"})
-        # A site without the GPU root boots the Debian root for ?gpu.
-        self.assertEqual(self.flavour(SITE, "?gpu"), {"flavour": "debian", "why": "debian"})
+    def test_the_cpu_choice_is_the_debian_root(self):
+        self.assertEqual(self.flavour(webgl2=False), {"flavour": "debian", "why": "no-webgl2"})
+        self.assertEqual(self.flavour("?gpu=0"), {"flavour": "debian", "why": "asked"})
+        self.assertEqual(self.flavour("?net=0&gpu=0", webgl2=False), {"flavour": "debian", "why": "asked"})
 
-    def test_a_site_without_the_root_chooses_as_before(self):
-        old = {k: v for k, v in SITE.items() if k != "debian"}
-        self.assertEqual(self.flavour(old), {"flavour": "cpu", "why": "no-gpu"})
-        self.assertEqual(self.flavour(dict(old, gpu=GPU)), {"flavour": "gpu", "why": "webgl2"})
-        self.assertEqual(self.flavour(dict(old, gpu=GPU), webgl2=False), {"flavour": "cpu", "why": "no-webgl2"})
+    def test_gpu_asks_for_the_gpu_root_whatever_the_browser_gives(self):
+        for search in ("?gpu", "?gpu=1", "?gpu=&cpus=2"):
+            self.assertEqual(self.flavour(search, webgl2=False), {"flavour": "gpu", "why": "asked"}, search)
+
+    def test_the_cpu_choice_boots_the_debian_root_with_the_routes(self):
+        # What page.js passes unkernel for the root it chose: the root, its
+        # data disk and the routes of the copy of Debian.
+        for search, webgl2 in (("", False), ("?gpu=0", True)):
+            got = choose(f"(() => {{ const f = c.chooseFlavour({json.dumps(search)}, {json.dumps(webgl2)}).flavour; "
+                         f"const files = c.flavourFiles({json.dumps(SITE)}, f); "
+                         f"return {{ root: files.root, gpu: files.gpu, disk: c.dataDiskSpec(files, true, true).name, "
+                         f"routes: c.aptRoutes({json.dumps(SITE)}, {json.dumps(PAGE_URL)}, {json.dumps(search)}, f) }}; }})()")
+            self.assertEqual(got, {"root": "image/vtium-demo-debian-aarch64.erofs", "gpu": False,
+                                   "disk": "vtium-demo-0123456789abcdef",
+                                   "routes": {"deb.debian.org": "https://vtium.github.io/vtium-demo/apt"}},
+                             (search, webgl2))
 
 
 @unittest.skipUnless(NODE, "the page's tests need Node")
@@ -108,13 +116,10 @@ class DiskTest(unittest.TestCase):
                       f"{json.dumps(held)}, {json.dumps(worker)})")
 
     def test_the_roots_files(self):
-        f = self.files()
-        self.assertIsNone(f["image"])
-        self.assertEqual(f["root"], "image/vtium-demo-debian-aarch64.erofs")
-        self.assertEqual(f["rootBytes"], 78)
-        self.assertEqual(f["dataDisk"], "vtium-demo-0123456789abcdef")
-        self.assertEqual(f["boot"]["welcome"], 35)
-        self.assertEqual(f["download"], 40)
+        self.assertEqual(self.files(), {
+            "root": "image/vtium-demo-debian-aarch64.erofs", "rootBytes": 78, "gpu": False,
+            "dataDisk": "vtium-demo-0123456789abcdef", "boot": SITE["debian"]["boot"], "memoryMiB": None,
+            "download": 40})
 
     def test_in_a_worker_the_disk_lives_in_opfs(self):
         self.assertEqual(self.spec(True, True), {
@@ -128,25 +133,12 @@ class DiskTest(unittest.TestCase):
         self.assertIsNone(self.spec(False, True))
         self.assertIsNone(self.spec(False, False))
 
-    def test_an_initramfs_image_gets_no_disk(self):
-        self.assertIsNone(self.spec(True, True, "cpu"))
-        self.assertIsNone(self.files("cpu")["root"])
-        self.assertFalse(self.files("cpu")["gpu"])
-
     def test_the_gpu_roots_files(self):
-        f = choose(f"c.flavourFiles({json.dumps(dict(SITE, gpu=GPU))}, 'gpu')")
-        self.assertIsNone(f["image"])
-        self.assertEqual(f["root"], "image/vtium-demo-gpu-aarch64.erofs")
-        self.assertEqual(f["rootBytes"], 120)
-        self.assertTrue(f["gpu"])
-        self.assertEqual(f["dataDisk"], "vtium-demo-fedcba9876543210")
-        self.assertEqual(f["boot"]["welcome"], 55)
-        self.assertEqual(f["memoryMiB"], 1024)
-        self.assertEqual(f["download"], 70)
-        self.assertFalse(self.files()["gpu"])
-        self.assertIsNone(self.files()["memoryMiB"])
-        spec = choose(f"c.dataDiskSpec(c.flavourFiles({json.dumps(dict(SITE, gpu=GPU))}, 'gpu'), true, true)")
-        self.assertEqual(spec["name"], "vtium-demo-fedcba9876543210")
+        self.assertEqual(self.files("gpu"), {
+            "root": "image/vtium-demo-gpu-aarch64.erofs", "rootBytes": 120, "gpu": True,
+            "dataDisk": "vtium-demo-fedcba9876543210", "boot": GPU["boot"], "memoryMiB": 1024,
+            "download": 70})
+        self.assertEqual(self.spec(True, True, "gpu")["name"], "vtium-demo-fedcba9876543210")
 
     def test_the_lock_is_named_after_the_disk(self):
         self.assertEqual(choose('c.diskLock("vtium-demo-0123456789abcdef")'), "kwdisk:vtium-demo-0123456789abcdef")
@@ -170,20 +162,16 @@ class LargeFilesTest(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "the page's tests need Node")
 class NetTest(unittest.TestCase):
-    def routes(self, site=SITE, search="", flavour=None):
-        extra = f", {json.dumps(flavour)}" if flavour else ""
-        return choose(f"c.aptRoutes({json.dumps(site)}, {json.dumps(PAGE_URL)}, {json.dumps(search)}{extra})")
+    def routes(self, site=SITE, search="", flavour="debian"):
+        return choose(f"c.aptRoutes({json.dumps(site)}, {json.dumps(PAGE_URL)}, {json.dumps(search)}, "
+                      f"{json.dumps(flavour)})")
 
     def test_routes_the_copys_host_to_the_copy_alone(self):
         self.assertEqual(self.routes(), {"deb.debian.org": "https://vtium.github.io/vtium-demo/apt"})
 
     def test_the_gpu_root_routes_to_the_copy_too(self):
-        gpu_only = dict({k: v for k, v in SITE.items() if k != "debian"}, gpu=GPU)
-        self.assertEqual(self.routes(gpu_only, flavour="gpu"),
-                         {"deb.debian.org": "https://vtium.github.io/vtium-demo/apt"})
-        self.assertIsNone(self.routes(gpu_only, "?net=0", "gpu"))
-        # The CPU image has no apt, so no network.
-        self.assertIsNone(self.routes(dict(SITE, gpu=GPU), flavour="cpu"))
+        self.assertEqual(self.routes(flavour="gpu"), {"deb.debian.org": "https://vtium.github.io/vtium-demo/apt"})
+        self.assertIsNone(self.routes(search="?net=0", flavour="gpu"))
 
     def test_routes_to_a_changed_address(self):
         self.assertEqual(self.routes(dict(SITE, largeFiles=R2)), {"deb.debian.org": R2 + "apt"})
@@ -192,10 +180,9 @@ class NetTest(unittest.TestCase):
         self.assertIsNone(self.routes(search="?net=0"))
         debian = {k: v for k, v in SITE["debian"].items() if k != "apt"}
         self.assertIsNone(self.routes(dict(SITE, debian=debian)))
-        self.assertIsNone(self.routes({k: v for k, v in SITE.items() if k != "debian"}))
 
     def test_a_workers_spec(self):
-        spec = choose(f"c.netSpec(c.aptRoutes({json.dumps(SITE)}, {json.dumps(PAGE_URL)}, ''))")
+        spec = choose(f"c.netSpec(c.aptRoutes({json.dumps(SITE)}, {json.dumps(PAGE_URL)}, '', 'debian'))")
         self.assertEqual(spec, {"kind": "net", "backend": {"kind": "wisp", "servers": ["none:"],
                                 "routes": {"deb.debian.org": "https://vtium.github.io/vtium-demo/apt"}}})
 
@@ -220,8 +207,14 @@ class PageTest(unittest.TestCase):
 
     def test_the_root_boots_as_unkernels_distro_with_no_initramfs_of_the_pages(self):
         self.assertIn("const root = largeFileUrl(site, files.root, location.href);", self.page)
-        self.assertIn("boot = { distro: rootDisk ?? root", self.page)
-        self.assertNotIn("initrd: url(files.image),\n", self.page)
+        self.assertIn("const boot = { distro: rootDisk ?? root", self.page)
+        self.assertNotIn("initrd", self.page)
+        self.assertNotIn("files.image", self.page)
+
+    def test_the_page_chooses_by_webgl2_and_links_the_other_root(self):
+        self.assertIn("const choice = chooseFlavour(location.search, hasWebGL2());", self.page)
+        self.assertIn('{ gpu: "0" }', self.page)
+        self.assertNotIn("?cpu", self.page)
 
     def test_the_root_boots_with_the_routes(self):
         self.assertIn("state.routes = aptRoutes(site, location.href, location.search, state.flavour);", self.page)

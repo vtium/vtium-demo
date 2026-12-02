@@ -211,11 +211,11 @@ jobs:
         working-directory: release
         run: |
           cat > "$RUNNER_TEMP/notes.md" <<EOF
-          The demo images of [vtium $TAG]($VTIUM_URL): an initramfs and a Debian root for 64-bit ARM that boot into vtium, built by vtium-demo at $GITHUB_SHA from vtium's signed tag $TAG. make check built each image twice, found both builds the same bytes, and checked its licence list, licence texts, locale mode scripts, binaries, owners and modes.
+          The demo images of [vtium $TAG]($VTIUM_URL): two Debian 13 roots for 64-bit ARM that boot into vtium, built by vtium-demo at $GITHUB_SHA from vtium's signed tag $TAG. make check built each root twice, found both builds the same bytes, and checked its licence list, licence texts, locale mode scripts, binaries, owners and modes.
 
-          - \`vtium-demo-aarch64.cpio.gz\`: the CPU image, in which vtium draws with its CPU path.
-          - \`licences.tsv\`: the CPU image's licence list, which names every file's licence and where its source is. The image carries it as \`/usr/share/vtium-demo/licences.tsv\`.
-          - \`vtium-demo-gpu-aarch64.erofs\`: the GPU root, Debian 13's root with trixie's Mesa on an EROFS disk labelled kwroot, in which vtium draws with its GPU path through Mesa's virgl driver.
+          - \`vtium-demo-debian-aarch64.erofs\`: the Debian root, Debian 13's root on an EROFS disk labelled kwroot, in which vtium draws with its CPU path.
+          - \`licences-debian.tsv\`: the Debian root's licence list, which names every file's licence and where its source is. The Debian root carries it as \`/usr/share/vtium-demo/licences.tsv\`.
+          - \`vtium-demo-gpu-aarch64.erofs\`: the GPU root, the same root with trixie's Mesa, in which vtium draws with its GPU path through Mesa's virgl driver.
           - \`licences-gpu.tsv\`: the GPU root's licence list, Mesa's packages included. The GPU root carries it as \`/usr/share/vtium-demo/licences.tsv\`.
           - \`SHA256SUMS\`: the SHA-256 of each file.
 
@@ -225,13 +225,13 @@ jobs:
           if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "vtium-demo for vtium $TAG" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" \
-            vtium-demo-aarch64.cpio.gz licences.tsv \
+            vtium-demo-debian-aarch64.erofs licences-debian.tsv \
             vtium-demo-gpu-aarch64.erofs licences-gpu.tsv SHA256SUMS
 
-  # The launch page on GitHub Pages (ADR-1511 D4, D5, D6): make site
+  # The launch page on GitHub Pages (ADR-1511 D4, D5, D6, D7): make site
   # assembles page/ at this commit, unkernel's pinned kernels and page code,
-  # and the images, licence lists and SHA256SUMS of the build's artifact, and
-  # the job deploys the site. It deploys in this run, because a release that
+  # the roots, licence lists and SHA256SUMS of the build's artifact, and the
+  # site's copy of Debian, and the job deploys the site. It deploys in this run, because a release that
   # a workflow's own token publishes starts no other workflow. After a tag's
   # build it needs the release, so the boot check that release will need
   # also comes before the deploy; after a commit's build, which publishes no
@@ -267,9 +267,15 @@ jobs:
       - name: Assemble the site
         env:
           VTIUM: ${{ needs.find.outputs.tag || needs.build.outputs.describe }}
+          # Where the page fetches the large files from, the roots and the
+          # copy of Debian: ./, this site, or an https address ending in /
+          # that serves the same files at the same paths, such as a
+          # Cloudflare R2 bucket. This line is the switch; the site carries
+          # the files either way.
+          LARGE_FILES: ./
         run: |
           test -n "$VTIUM"
-          make site IMAGE="$RUNNER_TEMP/release" SITE="$RUNNER_TEMP/site" OUT="$RUNNER_TEMP/out" VTIUM_TAG="$VTIUM"
+          make site IMAGE="$RUNNER_TEMP/release" SITE="$RUNNER_TEMP/site" OUT="$RUNNER_TEMP/out" VTIUM_TAG="$VTIUM" LARGE_FILES="$LARGE_FILES"
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

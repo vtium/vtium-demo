@@ -1,12 +1,13 @@
 """make test: the site assembly, build/pages.py, with no network.
 
-Each test makes the pinned unkernel files, a release's three files and a
-page in a folder of its own. unkernel's files are fetched from file: URLs
-through build/fetch.py, so a pin whose SHA-256 differs goes through the
-same check as a download.
+Each test makes the pinned unkernel files, a release's five files, a small
+copy of Debian's archive (fakeapt.py) and a page in a folder of its own.
+unkernel's files are fetched from file: URLs through build/fetch.py, so a
+pin whose SHA-256 differs goes through the same check as a download.
 
     good        a site from good inputs holds the page, unkernel's files,
-                the image and a site.json that gives the download's size
+                both roots and their licence lists, and a site.json that
+                gives each root's download
     pins        a file whose SHA-256 differs from its pin stops the
                 assembly, and so does a page.json that names another tag,
                 abi, kernel or SMP kernel, or a package of another version
@@ -15,34 +16,32 @@ same check as a download.
     page        a page without its service worker stops the assembly
     serve       build/serve.py sends COOP and COEP, and leaves them out
                 with --no-isolation
-    image       a missing image or licence list, a file that differs from
-                SHA256SUMS, and a SHA256SUMS that names another set of
-                files each stop the assembly
+    image       a missing root or licence list, a file that differs from
+                SHA256SUMS, a SHA256SUMS that names another set of files,
+                and a release that carries the CPU initramfs, beside the
+                roots or in their place, each stop the assembly
     site        a stopped assembly leaves the site as it was, and a folder
                 that is not a site is never replaced
-    debian      a release with the Debian root gives site.json the root, a
-                data disk named for the root's SHA-256, so that each root
-                gets a fresh one, and a first visit of the kernel, the page
-                code and what build/boot.tsv says the boot reads; a
-                missing or unmeasured boot.tsv and a root without its
-                licence list stop the assembly
-    apt         with the Debian root, the site serves the copy of Debian
-                that build/mirror.py checks, with its licence list, which
-                sources.html links, and site.json names the host the page
-                routes to it; a copy whose signature fails stops the
-                assembly
-    sources     sources.html links each GPL or LGPL package of the Debian
-                root at the source its licence row names, and each package
-                of the copy of Debian at its source package's exact version
-                on snapshot.debian.org, as its record gives it; a GPL or
-                LGPL row with no link to its source, and a copy's pin that
-                names another source than its record, stop the assembly
-    gpu         a release with the GPU root gives site.json the root, a data
-                disk named for it, the guest memory, the copy of Debian and
-                a first visit of the kernel, the page code, unkernel's GL
-                renderer and what build/boot.tsv's gpu- rows say the boot
-                reads, with or without the Debian root; sources.html links
-                each GPL or LGPL package of Mesa that licences-gpu.tsv
+    debian      site.json gives the Debian root, a data disk named for the
+                root's SHA-256, so that each root gets a fresh one, and a
+                first visit of the kernel, the page code and what
+                build/boot.tsv says the boot reads; a missing or unmeasured
+                boot.tsv stops the assembly
+    apt         the site serves the copy of Debian that build/mirror.py
+                checks, with its licence list, which sources.html links,
+                and site.json names the host the page routes to it; a copy
+                whose signature fails stops the assembly
+    sources     sources.html links each GPL or LGPL package of the roots at
+                the source its licence row names, and each package of the
+                copy of Debian at its source package's exact version on
+                snapshot.debian.org, as its record gives it; a GPL or LGPL
+                row with no link to its source, and a copy's pin that names
+                another source than its record, stop the assembly
+    gpu         site.json gives the GPU root, a data disk of its own, the
+                guest memory, the copy of Debian and a first visit of the
+                kernel, the page code, unkernel's GL renderer and what
+                build/boot.tsv's gpu- rows say the boot reads; sources.html
+                links each GPL or LGPL package of Mesa that licences-gpu.tsv
                 lists; a release that names a Mesa disk, or a GPU root
                 without its measurement, stops the assembly
     large       site.json gives the large files' address: ./, the site
@@ -92,6 +91,21 @@ DEBIAN_ROWS = (
 )
 
 
+# Rows of the GPU root's licence list: Mesa's driver, and an LGPL package
+# Mesa depends on, whose source has another name.
+GPU_ROWS = (
+    "/usr/lib/aarch64-linux-gnu/libgallium-25.0.7-2+deb13u1.so\tmesa-libgallium\t25.0.7-2+deb13u1\t"
+    "MIT AND GPL-2.0-only\thttps://snapshot.debian.org/package/mesa/25.0.7-2+deb13u1/\n"
+    "/usr/lib/aarch64-linux-gnu/libsensors.so.5\tlibsensors5\t1:3.6.2-2\tGPL-2.0-or-later AND LGPL-2.1-or-later\t"
+    "https://snapshot.debian.org/package/lm-sensors/1:3.6.2-2/\n"
+)
+
+DEBIAN_ROOT = b"\0" * 1024 + b"kwroot erofs"
+GPU_ROOT = b"\0" * 1024 + b"kwroot erofs with mesa"
+BOOT = ("login\t30000000\nwelcome\t35000000\nmeasured\t2026-12-01\nvtium\t" + "c" * 40 + "\n"
+        "gpu-login\t50000000\ngpu-welcome\t55000000\ngpu-measured\t2026-12-02\ngpu-vtium\t" + "d" * 40 + "\n")
+
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -130,10 +144,13 @@ class Inputs:
                           "kernelSmp": {"gz": {"file": "unkernel-smp.wasm.gz", "sha256": sha(self.kernel_smp)}},
                           "gl": [{"file": "virgl.mjs", "sha256": sha(self.package["package/dist/virgl.mjs"])},
                                  {"file": "virgl.wasm", "sha256": sha(self.package["package/dist/virgl.wasm"])}]}
-        self.image = gzip.compress(b"070701 cpio", mtime=0)
-        self.licences = LICENCES.encode()
-        # The GPU flavour's two files, or None for a release without it.
-        self.gpu = None
+        # The release's files: each root and its licence list, and any
+        # other file the release carries. A value of None leaves the file
+        # out of the release and out of SHA256SUMS.
+        self.release_files = {
+            site_py.DEBIAN_ROOT: DEBIAN_ROOT, site_py.DEBIAN_LICENCES: LICENCES.encode(),
+            site_py.GPU_ROOT: GPU_ROOT, site_py.GPU_LICENCES: (LICENCES + GPU_ROWS).encode(),
+        }
         self.page = {"index.html": b"<!doctype html>\n", "page.css": b"body{}\n", "page.js": b"// page\n",
                      "coi-sw.js": b"// service worker\n"}
         self.release = os.path.join(tmp, "release")
@@ -142,14 +159,12 @@ class Inputs:
         self.pins = os.path.join(tmp, "unkernel.tsv")
         self.page_dir = os.path.join(tmp, "page")
         self.pin_overrides = {}
-        # The Debian flavour's two files, or None for a release without it,
-        # and build/boot.tsv's text.
-        self.debian = None
-        self.boot = "login\t30000000\nwelcome\t35000000\nmeasured\t2026-12-01\nvtium\t" + "c" * 40 + "\n"
+        # build/boot.tsv's text.
+        self.boot = BOOT
         self.boot_path = os.path.join(tmp, "boot.tsv")
-        # The copy of Debian's archive (fakeapt.py), which a release with
-        # the Debian root needs, and the large files' address.
-        self.apt = None
+        # The copy of Debian's archive (fakeapt.py), and the large files'
+        # address.
+        self.apt = fakeapt.Archive(os.path.join(tmp, "archive"))
         self.large_files = site_py.LARGE_FILES
 
     def write(self, path, data):
@@ -178,17 +193,11 @@ class Inputs:
             rows.append("\t".join(["file", name, RELEASE, "file://" + path, pinned, "MIT",
                                    "https://example.org/unkernel/" + RELEASE]))
         self.write(self.pins, ("\n".join(rows) + "\n").encode())
-        if self.image is not None:
-            self.write(os.path.join(self.release, site_py.IMAGE), self.image)
-        if self.licences is not None:
-            self.write(os.path.join(self.release, site_py.LICENCES), self.licences)
-        extra = dict(self.gpu or {}, **(self.debian or {}))
-        for name, data in extra.items():
+        released = {name: data for name, data in self.release_files.items() if data is not None}
+        for name, data in released.items():
             self.write(os.path.join(self.release, name), data)
         if sums is None:
-            sums = (f"{sha(self.image or b'')}  {site_py.IMAGE}\n"
-                    f"{sha(self.licences or b'')}  {site_py.LICENCES}\n")
-            sums += "".join(f"{sha(data)}  {name}\n" for name, data in extra.items())
+            sums = "".join(f"{sha(data)}  {name}\n" for name, data in released.items())
         if self.boot is not None:
             self.write(self.boot_path, self.boot.encode())
         self.write(os.path.join(self.release, site_py.SUMS), sums.encode())
@@ -196,15 +205,14 @@ class Inputs:
             self.write(os.path.join(self.page_dir, name), data)
 
     def assemble(self):
-        if self.apt:
-            self.apt.make()
+        self.apt.make()
         return site_py.assemble(self.release, self.site, self.out, "v1.0",
                                 pins_path=self.pins, page_dir=self.page_dir, boot_path=self.boot_path,
-                                large_files=self.large_files,
-                                mirror_pins=self.apt.pins if self.apt else os.path.join(self.tmp, "no-pins"),
-                                gnupghome=fakeapt.keys()["public"] if self.apt else None)
+                                large_files=self.large_files, mirror_pins=self.apt.pins,
+                                gnupghome=fakeapt.keys()["public"])
 
 
+@unittest.skipUnless(fakeapt.GPG, "the site needs gpg for its copy of Debian")
 class SiteTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -228,8 +236,12 @@ class GoodTest(SiteTest):
         for name in ("index.html", "page.css", "page.js", "coi-sw.js", "site.json", "sources.html",
                      "unkernel/unkernel-up.wasm.gz", "unkernel/unkernel-smp.wasm.gz", "unkernel/web.mjs", "unkernel/_chunks/core.mjs",
                      "unkernel/LICENSE", "unkernel/LICENSE-MIT", "unkernel/THIRD-PARTY.md",
-                     "image/vtium-demo-aarch64.cpio.gz", "image/licences.tsv", "image/SHA256SUMS"):
+                     "image/vtium-demo-debian-aarch64.erofs", "image/licences-debian.tsv",
+                     "image/vtium-demo-gpu-aarch64.erofs", "image/licences-gpu.tsv", "image/SHA256SUMS",
+                     "apt/licences.tsv"):
             self.assertTrue(os.path.isfile(os.path.join(site, name)), name)
+        self.assertEqual(sorted(os.listdir(os.path.join(site, "image"))),
+                         sorted(site_py.RELEASE_FILES + (site_py.SUMS,)))
         with open(os.path.join(site, "site.json")) as f:
             on_disk = json.load(f)
         self.assertEqual(on_disk, m)
@@ -240,8 +252,8 @@ class GoodTest(SiteTest):
         self.assertEqual(m["unkernel"]["kernelSmpBytes"], len(self.inputs.kernel_smp))
         with open(os.path.join(site, "unkernel/unkernel-smp.wasm.gz"), "rb") as f:
             self.assertEqual(f.read(), self.inputs.kernel_smp)
-        self.assertEqual(m["image"]["bytes"], len(self.inputs.image))
-        self.assertGreater(m["download"]["bytes"], len(self.inputs.image) + len(self.inputs.kernel))
+        # The page boots one of the two roots, and no image of another kind.
+        self.assertEqual(sorted(m), ["debian", "gpu", "largeFiles", "unkernel", "vtium"])
         with open(os.path.join(site, "unkernel/_chunks/core.mjs"), "rb") as f:
             self.assertEqual(f.read(), self.inputs.package["package/dist/_chunks/core.mjs"])
 
@@ -321,33 +333,49 @@ class PinsTest(SiteTest):
         self.stops()
 
 
+# The CPU initramfs and its licence list, which releases carried before
+# the Debian root took its place.
+CPU_INITRAMFS = {"vtium-demo-aarch64.cpio.gz": gzip.compress(b"070701 cpio", mtime=0),
+                 "licences.tsv": LICENCES.encode()}
+
+
 class ImageTest(SiteTest):
-    def test_stops_on_a_missing_image(self):
-        self.inputs.image = None
-        self.stops()
+    def test_stops_on_a_missing_root_or_licence_list(self):
+        for name in site_py.RELEASE_FILES:
+            saved = self.inputs.release_files[name]
+            self.inputs.release_files[name] = None
+            self.stops()
+            self.inputs.release_files[name] = saved
 
-    def test_stops_on_a_missing_licence_list(self):
-        self.inputs.licences = None
-        self.stops()
-
-    def test_stops_on_an_image_that_differs_from_sha256sums(self):
-        self.inputs.make()
-        with open(os.path.join(self.inputs.release, site_py.IMAGE), "ab") as f:
-            f.write(b"x")
-        with self.assertRaises(site_py.SiteError):
-            self.inputs.assemble()
+    def test_stops_on_a_root_that_differs_from_sha256sums(self):
+        for name in (site_py.DEBIAN_ROOT, site_py.GPU_ROOT):
+            self.inputs.make()
+            with open(os.path.join(self.inputs.release, name), "ab") as f:
+                f.write(b"x")
+            with self.assertRaises(site_py.SiteError, msg=name):
+                self.inputs.assemble()
 
     def test_stops_on_sha256sums_that_lack_a_file(self):
-        self.inputs.make(sums=f"{sha(self.inputs.image)}  {site_py.IMAGE}\n")
+        files = self.inputs.release_files
+        self.inputs.make(sums="".join(f"{sha(files[n])}  {n}\n" for n in site_py.RELEASE_FILES[:3]))
         with self.assertRaises(site_py.SiteError):
             self.inputs.assemble()
 
     def test_stops_on_sha256sums_that_name_another_file(self):
-        self.inputs.make(sums=f"{sha(self.inputs.image)}  {site_py.IMAGE}\n"
-                         f"{sha(self.inputs.licences)}  {site_py.LICENCES}\n"
-                         f"{sha(b'')}  extra.txt\n")
-        with self.assertRaises(site_py.SiteError):
-            self.inputs.assemble()
+        self.inputs.release_files["extra.txt"] = b""
+        self.stops()
+
+    def test_stops_on_a_release_that_carries_the_cpu_initramfs(self):
+        self.inputs.release_files.update(CPU_INITRAMFS)
+        self.stops()
+
+    def test_stops_on_a_release_of_the_cpu_initramfs_alone(self):
+        # A release as they were before the Debian root: the initramfs,
+        # its list and the GPU root.
+        self.inputs.release_files.update(CPU_INITRAMFS)
+        self.inputs.release_files[site_py.DEBIAN_ROOT] = None
+        self.inputs.release_files[site_py.DEBIAN_LICENCES] = None
+        self.stops()
 
     def test_stops_on_a_missing_sha256sums(self):
         self.inputs.make()
@@ -397,14 +425,18 @@ class ServeTest(unittest.TestCase):
         self.assertNotIn("Cross-Origin-Embedder-Policy", h)
 
 
-@unittest.skipUnless(fakeapt.GPG, "the Debian root's site needs gpg for its copy of Debian")
-class DebianTest(SiteTest):
-    ROOT = b"\0" * 1024 + b"kwroot erofs"
+def first_visit(site, text, raw):
+    """The bytes the site's files of text, gzipped, and of raw cost a first
+    visit, as pages.py counts them."""
+    files = {}
+    for name in text + raw:
+        with open(os.path.join(site, name), "rb") as f:
+            files[name] = f.read()
+    return site_py.first_visit(files, text, raw)
 
-    def setUp(self):
-        super().setUp()
-        self.inputs.debian = {site_py.DEBIAN_ROOT: self.ROOT, site_py.DEBIAN_LICENCES: LICENCES.encode()}
-        self.inputs.apt = fakeapt.Archive(os.path.join(self.inputs.tmp, "archive"))
+
+class DebianTest(SiteTest):
+    ROOT = DEBIAN_ROOT
 
     def test_site_json_gives_the_root_its_disk_and_its_first_visit(self):
         self.inputs.make()
@@ -415,11 +447,13 @@ class DebianTest(SiteTest):
         self.assertEqual(d["disk"], {"name": "vtium-demo-" + sha(self.ROOT)[:16]})
         self.assertEqual(d["boot"], {"login": 30000000, "welcome": 35000000, "measured": "2026-12-01",
                                      "vtium": "c" * 40})
-        # The kernel and the page code, which the CPU image's first visit
-        # also downloads, and what the boot reads by the welcome in place
-        # of the CPU image.
-        self.assertEqual(d["download"]["bytes"],
-                         m["download"]["bytes"] - len(self.inputs.image) + 35000000)
+        # The kernel and the page code, and what the boot reads by the
+        # welcome. site.json carries its own figure, so its gzipped size is
+        # that of the copy before the last figure went in, a byte or so off.
+        want = first_visit(self.inputs.site, ("index.html", "page.css", "page.js", "coi-sw.js", "site.json",
+                                              "unkernel/web.mjs", "unkernel/_chunks/core.mjs"),
+                           ("unkernel/unkernel-up.wasm.gz",)) + 35000000
+        self.assertLessEqual(abs(d["download"]["bytes"] - want), 4)
         for name in ("image/vtium-demo-debian-aarch64.erofs", "image/licences-debian.tsv"):
             self.assertTrue(os.path.isfile(os.path.join(self.inputs.site, name)), name)
         with open(os.path.join(self.inputs.site, "sources.html")) as f:
@@ -428,28 +462,18 @@ class DebianTest(SiteTest):
     def test_each_root_gets_a_disk_of_its_own(self):
         self.inputs.make()
         first = self.inputs.assemble()["debian"]["disk"]["name"]
-        self.inputs.debian[site_py.DEBIAN_ROOT] = self.ROOT + b"!"
+        self.inputs.release_files[site_py.DEBIAN_ROOT] = self.ROOT + b"!"
         self.inputs.make()
         second = self.inputs.assemble()["debian"]["disk"]["name"]
         self.assertNotEqual(first, second)
         self.assertRegex(second, "^vtium-demo-[0-9a-f]{16}$")
-
-    def test_a_release_without_the_root_needs_no_measurement(self):
-        self.inputs.debian = None
-        self.inputs.boot = None
-        self.inputs.make()
-        self.assertNotIn("debian", self.inputs.assemble())
 
     def test_stops_without_a_measurement(self):
         self.inputs.boot = None
         self.stops()
 
     def test_stops_on_a_measurement_without_the_welcome(self):
-        self.inputs.boot = "login\t30000000\nmeasured\t2026-12-01\nvtium\t" + "c" * 40 + "\n"
-        self.stops()
-
-    def test_stops_on_a_root_without_its_licence_list(self):
-        del self.inputs.debian[site_py.DEBIAN_LICENCES]
+        self.inputs.boot = self.inputs.boot.replace("\nwelcome\t35000000\n", "\n")
         self.stops()
 
     def test_the_site_serves_the_copy_of_debian(self):
@@ -478,7 +502,7 @@ class DebianTest(SiteTest):
             return f.read()
 
     def test_sources_link_each_gpl_or_lgpl_package_of_the_root(self):
-        self.inputs.debian[site_py.DEBIAN_LICENCES] = (LICENCES + DEBIAN_ROWS).encode()
+        self.inputs.release_files[site_py.DEBIAN_LICENCES] = (LICENCES + DEBIAN_ROWS).encode()
         self.inputs.make()
         self.inputs.assemble()
         page = self.sources()
@@ -487,14 +511,14 @@ class DebianTest(SiteTest):
         self.assertIn('/">https://snapshot.debian.org/package/glibc/2.41-12/</a></td>'
                       '<td><a href="image/licences-debian.tsv">licences-debian.tsv</a></td></tr>', page)
         # A row both lists hold names both.
-        self.assertIn('<td><a href="image/licences.tsv">licences.tsv</a>, '
-                      '<a href="image/licences-debian.tsv">licences-debian.tsv</a></td></tr>', page)
+        self.assertIn('<td><a href="image/licences-debian.tsv">licences-debian.tsv</a>, '
+                      '<a href="image/licences-gpu.tsv">licences-gpu.tsv</a></td></tr>', page)
         self.assertIn("<tr><td>bash</td><td>5.2.37-2</td>", page)
         self.assertIn("https://snapshot.debian.org/package/bash/5.2.37-2/", page)
         self.assertNotIn("<td>zlib1g</td>", page.split('id="copy"')[0])
 
     def test_stops_on_a_gpl_package_with_no_link_to_its_source(self):
-        self.inputs.debian[site_py.DEBIAN_LICENCES] = (
+        self.inputs.release_files[site_py.DEBIAN_LICENCES] = (
             LICENCES + DEBIAN_ROWS.replace("https://snapshot.debian.org/package/bash/5.2.37-2/", "-")).encode()
         self.stops()
 
@@ -557,25 +581,8 @@ class DebianTest(SiteTest):
         self.assertRegex(boot["vtium"], "^[0-9a-f]{40}$")
 
 
-# Rows of the GPU root's licence list: Mesa's driver, and an LGPL package
-# Mesa depends on, whose source has another name.
-GPU_ROWS = (
-    "/usr/lib/aarch64-linux-gnu/libgallium-25.0.7-2+deb13u1.so\tmesa-libgallium\t25.0.7-2+deb13u1\t"
-    "MIT AND GPL-2.0-only\thttps://snapshot.debian.org/package/mesa/25.0.7-2+deb13u1/\n"
-    "/usr/lib/aarch64-linux-gnu/libsensors.so.5\tlibsensors5\t1:3.6.2-2\tGPL-2.0-or-later AND LGPL-2.1-or-later\t"
-    "https://snapshot.debian.org/package/lm-sensors/1:3.6.2-2/\n"
-)
-
-
 class GpuTest(SiteTest):
-    ROOT = b"\0" * 1024 + b"kwroot erofs with mesa"
-    BOOT = ("gpu-login\t50000000\ngpu-welcome\t55000000\ngpu-measured\t2026-12-02\ngpu-vtium\t" + "d" * 40 + "\n")
-
-    def setUp(self):
-        super().setUp()
-        self.inputs.gpu = {site_py.GPU_ROOT: self.ROOT, site_py.GPU_LICENCES: (LICENCES + GPU_ROWS).encode()}
-        self.inputs.apt = fakeapt.Archive(os.path.join(self.inputs.tmp, "archive"))
-        self.inputs.boot = self.inputs.boot + self.BOOT
+    ROOT = GPU_ROOT
 
     def test_site_json_gives_the_root_its_disk_its_renderer_and_its_first_visit(self):
         self.inputs.make()
@@ -588,20 +595,18 @@ class GpuTest(SiteTest):
                                      "vtium": "d" * 40})
         self.assertEqual(g["memoryMiB"], 1024)
         self.assertEqual(g["apt"]["host"], "deb.debian.org")
-        self.assertNotIn("debian", m)
-        # The CPU image's first visit, with unkernel's GL renderer and what
-        # the boot reads by the welcome in place of the CPU image.
+        # The Debian root's first visit, with unkernel's GL renderer and
+        # what the boot reads of this root by the welcome.
         site = self.inputs.site
         renderer = (len(gzip.compress(self.inputs.package["package/dist/virgl.mjs"], 6, mtime=0))
                     + len(self.inputs.package["package/dist/virgl.wasm"]))
         self.assertEqual(g["download"]["bytes"],
-                         m["download"]["bytes"] - len(self.inputs.image) + renderer + 55000000)
+                         m["debian"]["download"]["bytes"] - 35000000 + renderer + 55000000)
         for name in ("image/vtium-demo-gpu-aarch64.erofs", "image/licences-gpu.tsv",
                      "apt/debian/dists/trixie/InRelease", "apt/licences.tsv"):
             self.assertTrue(os.path.isfile(os.path.join(site, name)), name)
 
-    def test_with_the_debian_root_each_root_has_its_own_disk_and_measurement(self):
-        self.inputs.debian = {site_py.DEBIAN_ROOT: DebianTest.ROOT, site_py.DEBIAN_LICENCES: LICENCES.encode()}
+    def test_each_root_has_its_own_disk_and_measurement(self):
         self.inputs.make()
         m = self.inputs.assemble()
         self.assertNotEqual(m["gpu"]["disk"], m["debian"]["disk"])
@@ -626,7 +631,7 @@ class GpuTest(SiteTest):
         self.stops()
 
     def test_stops_on_a_release_that_names_a_mesa_disk(self):
-        self.inputs.gpu["vtium-demo-gpu-mesa.erofs"] = b"mesa"
+        self.inputs.release_files["vtium-demo-gpu-mesa.erofs"] = b"mesa"
         self.stops()
 
     def test_the_repositorys_measurement_reads(self):

@@ -1,15 +1,14 @@
-# The inputs of the Debian flavour's root (build/root.py), each pinned by the
-# SHA-256 of its download, in pins.tsv's format. The root is Debian 13
-# (trixie), where the CPU and GPU flavours take their packages from Debian 12
-# (bookworm), so its rows live in a file of their own and leave those
-# flavours' pins as they are.
+# The Debian inputs of the roots (build/root.py), the Debian flavour's and
+# the GPU flavour's, each pinned by the SHA-256 of its download, in
+# pins.tsv's format. The roots are Debian 13 (trixie). The site's copy of
+# Debian (build/mirror.py) takes its packages from here too.
 #
-# The settings rows name the archive the deb rows come from, as in
-# pins.tsv: `archive` is Debian's main archive, `snapshot` the dated copy a
-# deb is fetched from once the main archive drops it, and `key` the Debian
-# archive key that signs trixie's InRelease, which `build/resolve
-# build/root.tsv` checks before it reads the deb rows again from the
-# snapshot's index. The snapshot is the date of the root's tarball.
+# The settings rows name the archive the deb rows come from: `archive` is
+# Debian's main archive, `snapshot` the dated copy a deb is fetched from once
+# the main archive drops it, and `key` the Debian archive key that signs
+# trixie's InRelease, which `build/resolve` checks before it reads the deb
+# rows again from the snapshot's index. The snapshot is the date of the
+# root's tarball.
 #
 # The root's tarball is Debian's own trixie-slim root for arm64, as
 # debuerreotype publishes it for the official debian:trixie-slim image: a

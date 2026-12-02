@@ -1,4 +1,4 @@
-"""The pinned inputs: reading pins.tsv, fetching each input and checking it.
+"""The pinned inputs: reading a pin file, fetching each input and checking it.
 
 Each input is downloaded into a folder of its own under the downloads
 folder, named for the input and its SHA-256, and is used only once its
@@ -16,7 +16,6 @@ import hashlib
 import io
 import lzma
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -45,7 +44,7 @@ class PinError(Exception):
 
 
 def read_settings(path):
-    """The settings rows of pins.tsv, the rows of two columns: name ->
+    """The settings rows of a pin file, the rows of two columns: name ->
     value."""
     settings = {}
     with open(path, encoding="utf-8") as f:
@@ -56,11 +55,11 @@ def read_settings(path):
     return settings
 
 
-def read_pins(path, vtium_pins=None):
-    """Reads pins.tsv into a dict of Pin by name. A vtium row takes its
-    version, URL and SHA-256 from the arm64 row of vtium's tools/arm/pin.tsv,
-    vtium_pins, and its source column names the source package's folder on
-    the snapshot, to which the version is added."""
+def read_pins(path):
+    """Reads a pin file, pins.tsv, root.tsv or unkernel.tsv, into a dict of
+    Pin by name. A deb row the main archive, the settings row archive, no
+    longer serves is fetched from the dated copy, the settings row
+    snapshot."""
     settings = read_settings(path)
     pins = {}
     with open(path, encoding="utf-8") as f:
@@ -76,35 +75,15 @@ def read_pins(path, vtium_pins=None):
             pin = Pin(*cols)
             if pin.name in pins:
                 raise PinError(f"{path}:{n}: {pin.name} is pinned twice")
+            if pin.kind not in ("deb", "file"):
+                raise PinError(f"{path}: {pin.name} has the kind {pin.kind}, not deb or file")
             pins[pin.name] = pin
     archive = settings.get("archive", "").rstrip("/")
     snapshot = settings.get("snapshot", "").rstrip("/")
-    vtium_rows = read_vtium_pins(vtium_pins) if vtium_pins else {}
     for pin in pins.values():
-        if pin.kind == "vtium":
-            if pin.name not in vtium_rows:
-                raise PinError(f"vtium's {vtium_pins} pins no arm64 {pin.name}")
-            pin.version, pool, pin.sha256 = vtium_rows[pin.name]
-            pin.url = f"{archive}/{pool}"
-            # The source package's version: a binary-only rebuild, +bN,
-            # has the source of the version without it.
-            pin.source = f"{pin.source.rstrip('/')}/{re.sub(r'[+]b[0-9]+$', '', pin.version)}/"
-        elif pin.kind not in ("deb", "file"):
-            raise PinError(f"{path}: {pin.name} has the kind {pin.kind}, not deb, vtium or file")
-        if pin.kind in ("deb", "vtium") and pin.url.startswith(archive + "/"):
+        if pin.kind == "deb" and archive and pin.url.startswith(archive + "/"):
             pin.fallback = snapshot + pin.url[len(archive):]
     return pins
-
-
-def read_vtium_pins(path):
-    """vtium's arm64 deb rows: name -> (version, pool path, SHA-256)."""
-    rows = {}
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            cols = line.rstrip("\n").split("\t")
-            if len(cols) == 6 and cols[0] == "deb" and cols[1] == "arm64":
-                rows[cols[2]] = (cols[3], cols[5], cols[4])
-    return rows
 
 
 def sha256_of(path):

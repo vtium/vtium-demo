@@ -31,8 +31,8 @@ GBM_BACKEND = f"{LIBDIR}/gbm/dri_gbm.so"
 LOADER_DIRS = (LIBDIR, "lib/aarch64-linux-gnu", "usr/lib", "lib")
 
 
-# The guest's vtium.conf, and its rule for the CPU image's one display, the
-# framebuffer. In the GPU root that rule would light the framebuffer beside
+# The guest's vtium.conf, and its rule for the Debian root's one display,
+# the framebuffer, on which vtium draws with its CPU path. In the GPU root that rule would light the framebuffer beside
 # the virtio-gpu card's Virtual-1, so the GPU root's copy turns it off.
 VTIUM_CONF = "etc/vtium/vtium.conf"
 CPU_RULE = b"display * -> demo\n"

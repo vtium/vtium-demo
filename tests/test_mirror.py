@@ -34,7 +34,7 @@ import check_image  # noqa: E402
 import fakeapt  # noqa: E402
 import fetch  # noqa: E402
 import mirror  # noqa: E402
-import newc  # noqa: E402
+import erofs  # noqa: E402
 
 
 @unittest.skipUnless(fakeapt.GPG, "the copy's tests need gpg")
@@ -152,8 +152,8 @@ class AptCheckTest(MirrorTest):
     """check_image.py's apt check, on the root's entries."""
 
     def entries(self, m, change=None):
-        out = [newc.Entry(f"{mirror.LISTS}/{name}", "file", 0o644, data=data) for name, data in m.lists().items()]
-        out.append(newc.Entry(mirror.SOURCES, "file", 0o644, data=m.sources()))
+        out = [erofs.Entry(f"{mirror.LISTS}/{name}", "file", 0o644, data=data) for name, data in m.lists().items()]
+        out.append(erofs.Entry(mirror.SOURCES, "file", 0o644, data=m.sources()))
         if change:
             out = [change(e) or e for e in out]
         return out
@@ -164,7 +164,7 @@ class AptCheckTest(MirrorTest):
     def test_fails_on_a_list_that_differs_from_inrelease(self):
         def change(e):
             if e.path.endswith("binary-arm64_Packages"):
-                return newc.Entry(e.path, "file", 0o644, data=e.data + b"\n")
+                return erofs.Entry(e.path, "file", 0o644, data=e.data + b"\n")
         failures = check_image.check_apt(self.entries(self.gather(), change), None)
         self.assertEqual(len(failures), 1)
         self.assertIn("binary-arm64", failures[0])
@@ -172,7 +172,7 @@ class AptCheckTest(MirrorTest):
     def test_fails_on_sources_that_name_another_suite(self):
         def change(e):
             if e.path == mirror.SOURCES:
-                return newc.Entry(e.path, "file", 0o644, data=e.data.replace(b"Suites: trixie", b"Suites: trixie trixie-updates"))
+                return erofs.Entry(e.path, "file", 0o644, data=e.data.replace(b"Suites: trixie", b"Suites: trixie trixie-updates"))
         self.assertTrue(check_image.check_apt(self.entries(self.gather(), change), None))
 
     def test_fails_on_a_root_without_lists(self):

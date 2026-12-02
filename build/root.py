@@ -26,8 +26,7 @@ demo.py builds the root in these steps, with the functions below:
    package that waits on it, so the guest's next dpkg run handles it:
    libxkbcommon0 leaves ldconfig pending for libc-bin.
 3. demo.py stages vtium's install tree, the fonts, the pictures, the
-   review's files, the video and the Boing Ball into the root, as it
-   stages them into the initramfs.
+   review's files, the video and the Boing Ball into the root.
 4. stage_locales takes the folders of the locale mode scripts' locales
    from trixie's locales-all, which the root does not install whole.
 5. stage_guest stages the demo's guest/ files. Two of them replace
@@ -584,10 +583,10 @@ def write_tar(root, owners, out, mtime):
 
 def pack(root, owners, image, mtime):
     """Packs root as the EROFS image at image, labelled kwroot: compressed
-    with microLZMA, which unkernel's kernel reads, as the GPU flavour's disk
-    is, every time mtime, the UUID zero, and the owners and modes of
-    write_tar. mkfs.erofs comes from erofs-utils. Returns the bytes of the
-    root's files and link targets, uncompressed."""
+    with microLZMA, which unkernel's kernel reads, every time mtime, the
+    UUID zero, and the owners and modes of write_tar. mkfs.erofs comes from
+    erofs-utils. Returns the bytes of the root's files and link targets,
+    uncompressed."""
     archive = image + ".tar"
     part = image + ".part"
     size = write_tar(root, owners, archive, mtime)
@@ -595,7 +594,7 @@ def pack(root, owners, image, mtime):
         subprocess.run(["mkfs.erofs", "--quiet", "--tar=f", "-zlzma", "-C65536", f"-T{mtime}",
                         "-U", UUID, f"-L{LABEL}", part, archive], check=True)
     except FileNotFoundError:
-        raise RootError("the Debian flavour's root needs mkfs.erofs, from erofs-utils") from None
+        raise RootError("a root needs mkfs.erofs, from erofs-utils") from None
     finally:
         os.remove(archive)
     os.rename(part, image)

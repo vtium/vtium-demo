@@ -3,22 +3,22 @@
     pages.py --image DIR --site DIR [--out DIR] [--tag TAG]
 
 The site holds the page from page/, the files of the pinned unkernel
-release that build/unkernel.tsv names, and the built images with their
-licence lists. DIR of --image holds the files of a vtium-demo release:
-the CPU image vtium-demo-aarch64.cpio.gz, licences.tsv and SHA256SUMS,
-with the Debian flavour also its root vtium-demo-debian-aarch64.erofs and
-its licence list licences-debian.tsv, and with the GPU flavour also its
-root vtium-demo-gpu-aarch64.erofs and its licence list licences-gpu.tsv.
-The page boots the Debian root when the site carries it, and the GPU root
-for ?gpu.
+release that build/unkernel.tsv names, the built roots with their licence
+lists, and the copy of Debian that apt in the roots installs from. DIR of
+--image holds the files of a vtium-demo release: the Debian root
+vtium-demo-debian-aarch64.erofs and its licence list licences-debian.tsv,
+the GPU root vtium-demo-gpu-aarch64.erofs and its licence list
+licences-gpu.tsv, and SHA256SUMS. The page boots the GPU root where the
+browser gives a WebGL2 context, and the Debian root otherwise or for
+?gpu=0.
 --tag names the vtium the images were built from, which the page shows: a
 release tag, or a commit's git describe, such as
 v0.1.0-alpha.13-322-g9318fef4b.
 
-Every file is checked before it is used. The images and the licence lists
-must match SHA256SUMS, which must name the CPU flavour's two files, the
-Debian flavour's two and the GPU flavour's two that the release carries,
-and nothing else. unkernel's
+Every file is checked before it is used. The roots and the licence lists
+must match SHA256SUMS, which must name those four files and nothing else,
+so a release with any other image, such as an initramfs, stops the
+assembly. unkernel's
 files come through build/fetch.py, which refuses one whose SHA-256 differs
 from its pin, and the release's page.json must name the pinned tag, abi and
 kernel. Any missing or mismatched file stops the assembly, and the site is
@@ -33,18 +33,18 @@ The site's layout:
     site.json                       what the page loads and how much it
                                     downloads, which the page reads
     sources.html                    the licences, and the source of each
-                                    GPL or LGPL component of the images, of
+                                    GPL or LGPL component of the roots, of
                                     each package of the copy of Debian, and
                                     of unkernel
     unkernel/                       unkernel's kernels, for one CPU and for
                                     several, page code, GL renderer and
                                     licence texts
-    image/                          the CPU image, the Debian and GPU
-                                    roots, the licence lists and SHA256SUMS
-    apt/                            with a Debian root, the site's copy
-                                    of Debian, which build/mirror.py
-                                    describes, and apt/licences.tsv, the
-                                    licence of each package it serves
+    image/                          the Debian and GPU roots, their
+                                    licence lists and SHA256SUMS
+    apt/                            the site's copy of Debian, which
+                                    build/mirror.py describes, and
+                                    apt/licences.tsv, the licence of each
+                                    package it serves
 
 A root is read by range as the guest reads it, so a first visit downloads
 the kernel, the page code and the parts of the root the boot reads, with
@@ -83,12 +83,17 @@ import flavours  # noqa: E402
 import mirror  # noqa: E402
 import root as rootfs  # noqa: E402
 
-IMAGE = flavours.CPU.image
-LICENCES = "licences.tsv"
-GPU_ROOT = flavours.GPU.image
-GPU_LICENCES = "licences-gpu.tsv"
 DEBIAN_ROOT = flavours.DEBIAN.image
 DEBIAN_LICENCES = "licences-debian.tsv"
+GPU_ROOT = flavours.GPU.image
+GPU_LICENCES = "licences-gpu.tsv"
+SUMS = "SHA256SUMS"
+# The files of a release beside SHA256SUMS, each root with its licence
+# list, which SHA256SUMS must name and nothing else.
+RELEASE_FILES = (DEBIAN_ROOT, DEBIAN_LICENCES, GPU_ROOT, GPU_LICENCES)
+# The name each root carries its licence list under, in
+# /usr/share/vtium-demo.
+LICENCES = "licences.tsv"
 # What a first visit's boot reads of each root, as last measured: the
 # Debian root's rows have no prefix, and the GPU root's start with gpu-.
 BOOT_READS = os.path.join(HERE, "boot.tsv")
@@ -97,7 +102,6 @@ GPU_BOOT = "gpu-"
 # root: this, then the first DISK_HASH hex digits of its SHA-256.
 DISK_PREFIX = "vtium-demo-"
 DISK_HASH = 16
-SUMS = "SHA256SUMS"
 # The guest memory the GPU root boots with, in MiB: the measured need with
 # room to spare (README.md, The launch page).
 GPU_MEMORY_MIB = 1024
@@ -120,18 +124,16 @@ PACKAGE_MEMBERS = {
     "package/LICENSE-MIT": "unkernel/LICENSE-MIT",
     "package/THIRD-PARTY.md": "unkernel/THIRD-PARTY.md",
 }
-# The files a first visit downloads before vtium's first frame. The page
-# code travels gzipped, as GitHub Pages sends text; the kernel and the
-# image are gzip files already.
+# The files a first visit downloads before vtium's first frame, besides
+# the parts of the root the boot reads, which build/boot.tsv gives. The
+# page code travels gzipped, as GitHub Pages sends text; the kernel is a
+# gzip file already. The GPU root's first visit adds unkernel's GL
+# renderer, counted as it is.
 FIRST_VISIT_TEXT = ("index.html", "page.css", "page.js", SERVICE_WORKER, "site.json",
                     "unkernel/web.mjs", "unkernel/_chunks/core.mjs")
-FIRST_VISIT_GZIP = ("unkernel/" + KERNEL, "image/" + IMAGE)
-# A root's first visit downloads the kernel and the parts of the root the
-# boot reads, which build/boot.tsv gives, in place of the CPU image. The
-# GPU root's adds unkernel's GL renderer, counted as it is.
-DEBIAN_FIRST_VISIT_RAW = ("unkernel/" + KERNEL,)
+FIRST_VISIT_RAW = ("unkernel/" + KERNEL,)
 GPU_FIRST_VISIT_TEXT = FIRST_VISIT_TEXT + ("unkernel/virgl.mjs",)
-GPU_FIRST_VISIT_RAW = DEBIAN_FIRST_VISIT_RAW + ("unkernel/virgl.wasm",)
+GPU_FIRST_VISIT_RAW = FIRST_VISIT_RAW + ("unkernel/virgl.wasm",)
 # Where the page fetches the large files from by default: the site itself.
 LARGE_FILES = "./"
 # A file of the site that marks a folder as one this script wrote, so that
@@ -216,9 +218,7 @@ def read_package(path, release):
 
 def read_image(folder):
     """The release's files, checked against SHA256SUMS: name -> bytes.
-    SHA256SUMS must name the CPU flavour's image and licence list, with
-    or without the Debian flavour's root and licence list and the GPU
-    flavour's root and licence list, and nothing else."""
+    SHA256SUMS must name RELEASE_FILES and nothing else."""
     sums_path = os.path.join(folder, SUMS)
     if not os.path.isfile(sums_path):
         raise SiteError(f"{folder} has no {SUMS}")
@@ -236,11 +236,9 @@ def read_image(folder):
             if name in sums:
                 raise SiteError(f"{sums_path} names {name} twice")
             sums[name] = digest.lower()
-    cpu, gpu, debian = {IMAGE, LICENCES}, {GPU_ROOT, GPU_LICENCES}, {DEBIAN_ROOT, DEBIAN_LICENCES}
-    if set(sums) not in (cpu, cpu | gpu, cpu | debian, cpu | gpu | debian):
+    if set(sums) != set(RELEASE_FILES):
         raise SiteError(f"{sums_path} names {', '.join(sorted(sums)) or 'nothing'}, "
-                        f"and must name {' and '.join(sorted(cpu))}, with or without "
-                        f"{', '.join(sorted(gpu))} and with or without {' and '.join(sorted(debian))}")
+                        f"and must name {', '.join(RELEASE_FILES)} and nothing else")
     out = {}
     for name, digest in sums.items():
         path = os.path.join(folder, name)
@@ -293,16 +291,16 @@ def disk_name(root):
     return DISK_PREFIX + sha256_bytes(root)[:DISK_HASH]
 
 
-def read_licences(data):
-    """The rows of licences.tsv: (path, component, version, licence,
-    source)."""
+def read_licences(name, data):
+    """The rows of a root's licence list, named name: (path, component,
+    version, licence, source)."""
     rows = []
     for line in data.decode("utf-8").splitlines():
         if not line or line.startswith("#"):
             continue
         cols = line.split("\t")
         if len(cols) != 5:
-            raise SiteError(f"{LICENCES}: a row has 5 columns, this one {len(cols)}: {line}")
+            raise SiteError(f"{name}: a row has 5 columns, this one {len(cols)}: {line}")
         rows.append(tuple(cols))
     return rows
 
@@ -323,11 +321,11 @@ def read_page(folder):
 
 
 def component(rows, name):
-    """The version and source of a component of licences.tsv."""
+    """The version and source of a component of the licence lists' rows."""
     for _, comp, version, _, source in rows:
         if comp == name:
             return version, source
-    raise SiteError(f"{LICENCES} names no file of {name}")
+    raise SiteError(f"no licence list names a file of {name}")
 
 
 def copyleft(licence):
@@ -375,17 +373,15 @@ def copy_rows(copy):
     return out
 
 
-def sources_page(lists, settings, pins, tag, gpu=False, debian=False, copy=()):
+def sources_page(lists, settings, pins, tag, copy):
     """sources.html: where the licences are, and the source of each GPL or
     LGPL component the site serves and of each package of its copy of
-    Debian. lists gives each licence list the site serves, (name, rows),
-    gpu and debian say whether it serves the GPU root and the Debian root,
-    and copy gives copy_rows of its copy of Debian."""
+    Debian. lists gives each root's licence list, (name, rows), and copy
+    gives copy_rows of the copy of Debian."""
     e = html.escape
     rows = [r for _, list_rows in lists for r in list_rows]
-    # Each GPL or LGPL row, with the licence lists that name it: the CPU
-    # image takes its packages from Debian 12 and the root from Debian 13,
-    # so a component can have a row for each.
+    # Each GPL or LGPL row, with the licence lists that name it: a component
+    # both roots carry has a row in each list.
     where = {}
     for name, list_rows in lists:
         for row in gpl_rows(list_rows):
@@ -404,24 +400,6 @@ def sources_page(lists, settings, pins, tag, gpu=False, debian=False, copy=()):
             + "</tr>"
             for c, v, lic, s in rows)
     vtium_name = f"vtium {tag}" if tag else "vtium"
-    debian_text = (f"""
-<p>The Debian root, <code>{DEBIAN_ROOT}</code>, which the page boots, lists its files in <a href="image/{DEBIAN_LICENCES}">{DEBIAN_LICENCES}</a>, which it carries as <code>/usr/share/vtium-demo/{LICENCES}</code>. Each Debian package's licence is the one its copyright file in <code>/usr/share/doc</code> states.</p>""" if debian else "")
-    gpu_text = (f"""
-<p>The GPU root, <code>{GPU_ROOT}</code>, which draws with vtium's GPU path, is a Debian root with trixie's Mesa and the packages Mesa depends on, installed as Debian packages. It lists its files in <a href="image/{GPU_LICENCES}">{GPU_LICENCES}</a>, which it carries as <code>/usr/share/vtium-demo/{LICENCES}</code>, Mesa's among them. Each Debian package's licence is the one its copyright file in <code>/usr/share/doc</code> states.</p>""" if gpu else "")
-    copy_intro = (f"""
-<p>The site also serves a copy of Debian with the packages of fonts that the review's pages need, which apt in the demo installs from. <a href="{mirror.FOLDER}/{mirror.LICENCES}">{mirror.FOLDER}/{mirror.LICENCES}</a> gives the licence of each, and each package installs its own copyright file in <code>/usr/share/doc</code>. <a href="#copy">The site's copy of Debian</a>, below, links the source of each.</p>""" if copy else "")
-    copy_text = (f"""
-
-<h2 id="copy">The site's copy of Debian</h2>
-<p>Each row names a package the site's copy of Debian serves, and the source of its exact version on snapshot.debian.org.</p>
-<div class="scroll">
-<table>
-<thead><tr><th>Package</th><th>Version</th><th>Licence</th><th>Source</th></tr></thead>
-<tbody>
-{table(copy)}
-</tbody>
-</table>
-</div>""" if copy else "")
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -435,12 +413,13 @@ def sources_page(lists, settings, pins, tag, gpu=False, debian=False, copy=()):
 <h1>Licences and sources</h1>
 <p><a href="./">Back to the demo</a></p>
 
-<h2>The image</h2>
-<p>The demo image lists the licence of every file it holds, and where the source of that file is, in <a href="image/{LICENCES}">{LICENCES}</a>. The image carries the same list as <code>/usr/share/vtium-demo/{LICENCES}</code>, and the licence texts in <code>/usr/share/licenses</code>, <code>/usr/share/doc</code> and <code>/usr/share/common-licenses</code>. <a href="image/{SUMS}">{SUMS}</a> gives the SHA-256 of each file the site serves from a release.</p>{debian_text}{gpu_text}{copy_intro}
-<p>The image holds {e(vtium_name)}, built from <a href="{e(vtium_source)}">vtium's source at {e(vtium_version[:12])}</a>, by <a href="{e(demo_source)}">vtium-demo at {e(demo_version[:12])}</a>.</p>
+<h2>The roots</h2>
+<p>The page boots one of two roots, each Debian 13's root with vtium. The Debian root, <code>{DEBIAN_ROOT}</code>, draws with vtium's CPU path. The GPU root, <code>{GPU_ROOT}</code>, draws with vtium's GPU path, and adds trixie's Mesa and the packages Mesa depends on, installed as Debian packages. Each lists the licence of every file it holds, and where the source of that file is, in <a href="image/{DEBIAN_LICENCES}">{DEBIAN_LICENCES}</a> and <a href="image/{GPU_LICENCES}">{GPU_LICENCES}</a>. Each root carries its list as <code>/usr/share/vtium-demo/{LICENCES}</code>, and the licence texts in <code>/usr/share/licenses</code>, <code>/usr/share/doc</code> and <code>/usr/share/common-licenses</code>. Each Debian package's licence is the one its copyright file in <code>/usr/share/doc</code> states. <a href="image/{SUMS}">{SUMS}</a> gives the SHA-256 of each file the site serves from a release.</p>
+<p>The site also serves a copy of Debian with the packages of fonts that the review's pages need, which apt in the demo installs from. <a href="{mirror.FOLDER}/{mirror.LICENCES}">{mirror.FOLDER}/{mirror.LICENCES}</a> gives the licence of each, and each package installs its own copyright file in <code>/usr/share/doc</code>. <a href="#copy">The site's copy of Debian</a>, below, links the source of each.</p>
+<p>The roots hold {e(vtium_name)}, built from <a href="{e(vtium_source)}">vtium's source at {e(vtium_version[:12])}</a>, by <a href="{e(demo_source)}">vtium-demo at {e(demo_version[:12])}</a>.</p>
 
 <h2>The programs under the GPL and the LGPL</h2>
-<p>Each row names the source of the exact version an image carries, and the licence list that names it. A Debian package of a Debian root has the version in the root's <code>/var/lib/dpkg/status</code>, and its source is its source package at that source's version on snapshot.debian.org.</p>
+<p>Each row names the source of the exact version a root carries, and the licence list that names it. A Debian package of a root has the version in the root's <code>/var/lib/dpkg/status</code>, and its source is its source package at that source's version on snapshot.debian.org.</p>
 <div class="scroll">
 <table>
 <thead><tr><th>Component</th><th>Version</th><th>Licence</th><th>Source</th><th>Listed in</th></tr></thead>
@@ -448,10 +427,21 @@ def sources_page(lists, settings, pins, tag, gpu=False, debian=False, copy=()):
 {table(gpl, where)}
 </tbody>
 </table>
-</div>{copy_text}
+</div>
+
+<h2 id="copy">The site's copy of Debian</h2>
+<p>Each row names a package the site's copy of Debian serves, and the source of its exact version on snapshot.debian.org.</p>
+<div class="scroll">
+<table>
+<thead><tr><th>Package</th><th>Version</th><th>Licence</th><th>Source</th></tr></thead>
+<tbody>
+{table(copy)}
+</tbody>
+</table>
+</div>
 
 <h2>unkernel</h2>
-<p>The page runs the image on <a href="https://github.com/pithings/unkernel">unkernel</a> {e(release)}. Its kernels, <code>{e(KERNEL)}</code> for one CPU and <code>{e(KERNEL_SMP)}</code> for several, hold Linux, unkernel's emulator and a small base system, under {e(kernel.licence)}. Its page code and its GL renderer, <code>virgl.mjs</code> and <code>virgl.wasm</code>, are under the MIT License, and THIRD-PARTY.md names what the renderer takes from virglrenderer. The source of that release is <a href="{e(kernel.source)}">unkernel at {e(release)}</a>. The licence texts and the notices of what unkernel takes from others: <a href="unkernel/LICENSE">LICENSE</a>, <a href="unkernel/LICENSE-MIT">LICENSE-MIT</a> and <a href="unkernel/THIRD-PARTY.md">THIRD-PARTY.md</a>.</p>
+<p>The page runs the roots on <a href="https://github.com/pithings/unkernel">unkernel</a> {e(release)}. Its kernels, <code>{e(KERNEL)}</code> for one CPU and <code>{e(KERNEL_SMP)}</code> for several, hold Linux, unkernel's emulator and a small base system, under {e(kernel.licence)}. Its page code and its GL renderer, <code>virgl.mjs</code> and <code>virgl.wasm</code>, are under the MIT License, and THIRD-PARTY.md names what the renderer takes from virglrenderer. The source of that release is <a href="{e(kernel.source)}">unkernel at {e(release)}</a>. The licence texts and the notices of what unkernel takes from others: <a href="unkernel/LICENSE">LICENSE</a>, <a href="unkernel/LICENSE-MIT">LICENSE-MIT</a> and <a href="unkernel/THIRD-PARTY.md">THIRD-PARTY.md</a>.</p>
 </main>
 </body>
 </html>
@@ -491,15 +481,9 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None, boot_p
     check_gl(package, gl)
     files.update(package)
     image = read_image(image_dir)
-    has_gpu = GPU_ROOT in image
-    has_debian = DEBIAN_ROOT in image
-    boot = read_boot_reads(boot_path or BOOT_READS) if has_debian else None
-    gpu_boot = read_boot_reads(boot_path or BOOT_READS, GPU_BOOT) if has_gpu else None
-    lists = [(LICENCES, read_licences(image[LICENCES]))]
-    if has_gpu:
-        lists.append((GPU_LICENCES, read_licences(image[GPU_LICENCES])))
-    if has_debian:
-        lists.append((DEBIAN_LICENCES, read_licences(image[DEBIAN_LICENCES])))
+    boot = read_boot_reads(boot_path or BOOT_READS)
+    gpu_boot = read_boot_reads(boot_path or BOOT_READS, GPU_BOOT)
+    lists = [(name, read_licences(name, image[name])) for name in (DEBIAN_LICENCES, GPU_LICENCES)]
     rows = [r for _, list_rows in lists for r in list_rows]
     for name, data in image.items():
         files["image/" + name] = data
@@ -509,20 +493,16 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None, boot_p
     files.update(page)
     # The copy of Debian, which both roots' apt installs from, whose files
     # are copied as they are.
-    copies = {}
-    copy = None
-    if has_debian or has_gpu:
-        copy = mirror.gather(downloads, mirror_pins or mirror.PINS, gnupghome)
-        copies = copy.site_files()
-        files[f"{mirror.FOLDER}/{mirror.LICENCES}"] = copy.licences()
-    files["sources.html"] = sources_page(lists, settings, pins, tag, has_gpu, has_debian,
-                                         copy_rows(copy) if copy else ()).encode("utf-8")
+    copy = mirror.gather(downloads, mirror_pins or mirror.PINS, gnupghome)
+    copies = copy.site_files()
+    files[f"{mirror.FOLDER}/{mirror.LICENCES}"] = copy.licences()
+    files["sources.html"] = sources_page(lists, settings, pins, tag, copy_rows(copy)).encode("utf-8")
 
     vtium_version, _ = component(rows, "vtium")
     manifest = {
         "vtium": {"tag": tag or None, "commit": vtium_version},
-        # Where the page fetches the Debian root and the copy of Debian
-        # from, which a path of the site's is relative to.
+        # Where the page fetches the roots and the copy of Debian from,
+        # which a path of the site's is relative to.
         "largeFiles": large_files,
         "unkernel": {
             "release": settings["release"],
@@ -534,11 +514,6 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None, boot_p
             "kernelSmp": "unkernel/" + KERNEL_SMP,
             "kernelSmpBytes": len(files["unkernel/" + KERNEL_SMP]),
             "sdk": "unkernel/web.mjs",
-        },
-        "image": {
-            "file": "image/" + IMAGE,
-            "bytes": len(image[IMAGE]),
-            "sha256": sha256_bytes(image[IMAGE]),
         },
     }
     # The first visit's size counts site.json too, so it is measured with
@@ -569,20 +544,14 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None, boot_p
                 "bytes": copy.bytes(),
             },
         }
-    if has_debian:
-        manifest["debian"] = root_manifest(DEBIAN_ROOT, boot)
-    if has_gpu:
-        manifest["gpu"] = dict(root_manifest(GPU_ROOT, gpu_boot), memoryMiB=GPU_MEMORY_MIB)
-    manifest["download"] = {"bytes": 0}
+    manifest["debian"] = root_manifest(DEBIAN_ROOT, boot)
+    manifest["gpu"] = dict(root_manifest(GPU_ROOT, gpu_boot), memoryMiB=GPU_MEMORY_MIB)
     for _ in range(2):
         files["site.json"] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
-        manifest["download"]["bytes"] = first_visit(files, FIRST_VISIT_TEXT, FIRST_VISIT_GZIP)
-        if has_gpu:
-            manifest["gpu"]["download"]["bytes"] = (first_visit(files, GPU_FIRST_VISIT_TEXT, GPU_FIRST_VISIT_RAW)
-                                                    + gpu_boot["welcome"])
-        if has_debian:
-            manifest["debian"]["download"]["bytes"] = (first_visit(files, FIRST_VISIT_TEXT, DEBIAN_FIRST_VISIT_RAW)
-                                                       + boot["welcome"])
+        manifest["debian"]["download"]["bytes"] = (first_visit(files, FIRST_VISIT_TEXT, FIRST_VISIT_RAW)
+                                                   + boot["welcome"])
+        manifest["gpu"]["download"]["bytes"] = (first_visit(files, GPU_FIRST_VISIT_TEXT, GPU_FIRST_VISIT_RAW)
+                                                + gpu_boot["welcome"])
     files["site.json"] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
 
     new = site.rstrip("/") + ".new"
@@ -604,7 +573,7 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None, boot_p
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--image", required=True, help="the folder that holds the image, licences.tsv and SHA256SUMS")
+    p.add_argument("--image", required=True, help="the folder that holds a release's roots, their licence lists and SHA256SUMS")
     p.add_argument("--site", required=True, help="the folder to write the site into")
     p.add_argument("--out", default=os.path.join(REPO, "out"), help="the folder whose downloads/ holds unkernel's files")
     p.add_argument("--tag", default="", help="the vtium the images were built from: a release tag, or a commit's git describe")
@@ -617,19 +586,15 @@ def main():
             subprocess.CalledProcessError) as err:
         print(f"site: {err}", file=sys.stderr)
         sys.exit(1)
-    print(f"site: {args.site}: unkernel {m['unkernel']['release']}, image {m['image']['bytes']} bytes, "
-          f"a first visit downloads {m['download']['bytes']} bytes")
+    print(f"site: {args.site}: unkernel {m['unkernel']['release']}")
     for key, name in (("debian", "the Debian root"), ("gpu", "the GPU root")):
-        if key not in m:
-            continue
         d = m[key]
         print(f"site: {name} {d['image']['bytes']} bytes, data disk {d['disk']['name']}, "
               f"a first visit downloads about {d['download']['bytes']} bytes, "
               f"{d['boot']['welcome']} of them the root's, as measured on {d['boot']['measured']}")
-    apt = (m.get("debian") or m.get("gpu") or {}).get("apt")
-    if apt:
-        print(f"site: the copy of Debian serves {len(apt['packages'])} packages, "
-              f"{apt['bytes']} bytes, from {m['largeFiles']}")
+    apt = m["debian"]["apt"]
+    print(f"site: the copy of Debian serves {len(apt['packages'])} packages, "
+          f"{apt['bytes']} bytes, from {m['largeFiles']}")
 
 
 if __name__ == "__main__":

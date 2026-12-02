@@ -1,28 +1,27 @@
 """The flavours of the demo image: what each builds vtium with, and the
-files the builder writes for it.
+files the builder writes for it. A release carries both (ADR-1511 D7).
 
-The CPU flavour, vtium-demo-aarch64.cpio.gz, draws with vtium's CPU path.
-Its vtium is built with the feature scroll-pan, so that it scrolls by
+Each flavour is a root: Debian 13's trixie-slim root with vtium, on an EROFS
+disk labelled kwroot, which unkernel's base initramfs mounts as the lower
+layer of its overlay root (build/root.py). unkernel reads a root by range as
+the guest reads it, so a file costs a download only when the guest opens it.
+
+The Debian flavour, vtium-demo-debian-aarch64.erofs, draws with vtium's CPU
+path. Its vtium is built with the feature scroll-pan, so that it scrolls by
 copying the rows it has drawn ahead into place, where unkernel's
 framebuffer cannot pan, rather than drawing each scroll's rows again
 (vtium's ADR-1310 D6). The maintainer chose it for the demo on 2026-12-01.
+The page boots it where the browser gives no WebGL2 context, and for
+?gpu=0.
+
 The GPU flavour, vtium-demo-gpu-aarch64.erofs, draws with vtium's GPU path
 through Mesa's virgl driver, which unkernel offers in a browser with WebGL2.
+It is a second root, built as the Debian flavour's is, with its own vtium
+and with trixie's Mesa installed as Debian packages (root.MESA, gpu.py).
 Its vtium is built with the feature gpu and with HWACCEL=on, so hwaccel is
-on by default and the guest's vtium.conf needs no line for it.
-
-The Debian flavour, vtium-demo-debian-aarch64.erofs, is no initramfs. It is
-Debian 13's root on an EROFS disk labelled kwroot, which unkernel's base
-initramfs mounts as the lower layer of its overlay root (build/root.py). Its
-vtium draws with the CPU path, built with the CPU flavour's features.
-
-The GPU flavour is a second root, built as the Debian flavour's is, with its
-own vtium and with trixie's Mesa installed as Debian packages (root.MESA,
-gpu.py). unkernel reads a root by range as the guest reads it, so Mesa's
-files cost a download only when vtium opens them. A second root keeps the
-Debian flavour's root, which a visitor without ?gpu boots, exactly as it is:
-one root for both would carry two vtium builds and Mesa's 190 MiB in every
-visitor's root.
+on by default and the guest's vtium.conf needs no line for it. A second
+root keeps the Debian flavour's root exactly as it is: one root for both
+would carry two vtium builds and Mesa's 190 MiB in every visitor's root.
 """
 
 from dataclasses import dataclass
@@ -36,43 +35,32 @@ class Flavour:
     image: str
     # The features vtium's make install-tree builds the console with.
     features: str
+    # The folder under OUT the image is staged in.
+    work: str
     # The HWACCEL vtium's Makefile is given, or "" for none.
     hwaccel: str = ""
-    # The folder under OUT the image is staged in.
-    work: str = "work"
-    # Whether the image is a Debian root (build/root.py) rather than an
-    # initramfs.
-    root: bool = False
     # Whether the root installs trixie's Mesa (root.MESA), for vtium's GPU
     # path.
     mesa: bool = False
 
 
-CPU = Flavour(
-    name="cpu",
-    image="vtium-demo-aarch64.cpio.gz",
+DEBIAN = Flavour(
+    name="debian",
+    image="vtium-demo-debian-aarch64.erofs",
     features="images bidi filters scroll-pan",
+    work="work-debian",
 )
 
 GPU = Flavour(
     name="gpu",
     image="vtium-demo-gpu-aarch64.erofs",
     features="images bidi filters gpu",
-    hwaccel="on",
     work="work-gpu",
-    root=True,
+    hwaccel="on",
     mesa=True,
 )
 
-DEBIAN = Flavour(
-    name="debian",
-    image="vtium-demo-debian-aarch64.erofs",
-    features=CPU.features,
-    work="work-debian",
-    root=True,
-)
-
-FLAVOURS = {f.name: f for f in (CPU, GPU, DEBIAN)}
+FLAVOURS = {f.name: f for f in (DEBIAN, GPU)}
 
 
 def named(name):

@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Builds vtium-demo-aarch64.cpio.gz, the demo image: vtium's install tree
-for aarch64 with what it needs to boot into vtium, packed as one gzip
-compressed newc cpio initramfs. The other flavours of build/flavours.py
-build the Debian root and the GPU root, each an EROFS disk that
-build/root.py describes.
+"""Builds a demo image, a root of build/flavours.py: Debian 13's root with
+vtium's install tree for aarch64 and what it needs to boot into vtium, on an
+EROFS disk labelled kwroot that build/root.py describes.
 
     demo.py image --vtium DIR    build from the vtium checkout DIR
     demo.py image --tag TAG      build from vtium's tag TAG, cloned once and
@@ -13,11 +11,13 @@ build/root.py describes.
                                  checked on each build
 
 Options:
-    --out DIR     the folder for downloads, builds and the image
-                  (default: out/ beside build/)
-    --work DIR    the folder the image is staged in (default: OUT/work)
-    --image PATH  the image to write (default: OUT/vtium-demo-aarch64.cpio.gz)
-    --tree DIR    use the install tree already staged in DIR, and build none
+    --flavour NAME  the flavour to build, debian (the default) or gpu
+    --out DIR       the folder for downloads, builds and the image
+                    (default: out/ beside build/)
+    --work DIR      the folder the image is staged in (default: OUT/ and the
+                    flavour's folder)
+    --image PATH    the image to write (default: OUT/ and the flavour's image)
+    --tree DIR      use the install tree already staged in DIR, and build none
 
 The steps:
 1. vtium's `make install-tree` stages the tree for aarch64-unknown-linux-gnu
@@ -26,19 +26,19 @@ The steps:
    vtium's Makefile names it, as it does from alpha.14 on, and through
    X86_TARGET before that. Every program and library the tree stages must
    be built for aarch64.
-2. Each input pins.tsv names is fetched and checked (fetch.py).
-3. The image's root is staged: the tree, busybox as init, login and the
-   basic commands, bash, the C library and the other libraries the
-   binaries need, xkb's data, the locale data of the locale mode scripts'
-   locales, the Noto fonts those scripts' font sets name and a list that
-   activates them, the sample pictures, the locale mode scripts, the VT
-   review's pages and guides that vtium-review runs, guest/ (the files of
-   the guest system itself), and the licence list.
-4. The root is packed in path order, every entry owned by root unless
-   ATTRS says otherwise, every time SOURCE_DATE_EPOCH, and gzip -n
-   compresses it. SOURCE_DATE_EPOCH defaults to the time of vtium's commit.
-   Two builds from the same vtium tree and the same pins give the same
-   bytes.
+2. Each input pins.tsv and root.tsv name is fetched and checked (fetch.py).
+3. The root is staged (root.py): trixie-slim's root, the packages vtium
+   needs, with trixie's Mesa for the GPU flavour, the tree, the locale data
+   of the locale mode scripts' locales, the Noto fonts those scripts' font
+   sets name, the review's fonts that no Debian package holds and a list
+   that activates them all, the sample pictures, the locale mode scripts, the
+   VT review's pages and guides that vtium-review runs, the video, the Boing
+   Ball, guest/ (the files of the guest system itself), apt's lists of the
+   site's copy of Debian, and the licence list.
+4. The root is packed in path order, with the owners and modes root.py
+   keeps, every time SOURCE_DATE_EPOCH, as an EROFS disk. SOURCE_DATE_EPOCH
+   defaults to the time of vtium's commit. Two builds from the same vtium
+   tree and the same pins give the same bytes.
 """
 
 import argparse
@@ -48,7 +48,6 @@ import hashlib
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 
@@ -59,17 +58,14 @@ import flavours  # noqa: E402
 import frames  # noqa: E402
 import gpu  # noqa: E402
 import mirror  # noqa: E402
-import newc  # noqa: E402
 import reviewfonts  # noqa: E402
 import root as rootfs  # noqa: E402
 import versions  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
-IMAGE_NAME = "vtium-demo-aarch64.cpio.gz"
 TRIPLE = "aarch64-unknown-linux-gnu"
 HOST_TRIPLE = "x86_64-unknown-linux-gnu"
-LIBDIR = "usr/lib/aarch64-linux-gnu"
 VTIUM_URL = "https://github.com/vtium/vtium"
 
 # The font sets vtium's make install-tree builds: the console's own, with
@@ -82,29 +78,6 @@ FRIT_LAYERS = "nerd-symbols nerd-symbols-small noto-emoji noto-emoji-small unifo
 # names their folders. Hindi has UTF-8 alone, so its folder carries no
 # codeset, and glibc finds it for hi_IN.UTF-8 too.
 LOCALES = ["ar_EG.utf8", "de_DE.utf8", "he_IL.utf8", "hi_IN", "ja_JP.utf8"]
-
-# The files the image takes from each Debian package: the path in the
-# package, then the path in the image. A link in the package is followed,
-# so the image holds the file it names.
-DEB_FILES = {
-    "libc6": [(f"lib/aarch64-linux-gnu/{f}", f"{LIBDIR}/{f}") for f in (
-        "ld-linux-aarch64.so.1", "libc.so.6", "libm.so.6",
-        "libpthread.so.0", "libdl.so.2", "librt.so.1",
-    )],
-    "libgcc-s1": [("lib/aarch64-linux-gnu/libgcc_s.so.1", f"{LIBDIR}/libgcc_s.so.1")],
-    "gcc-12-base": [],
-    "libtinfo6": [("lib/aarch64-linux-gnu/libtinfo.so.6", f"{LIBDIR}/libtinfo.so.6")],
-    "libudev1": [(f"{LIBDIR}/libudev.so.1", f"{LIBDIR}/libudev.so.1")],
-    "libxkbcommon0": [(f"{LIBDIR}/libxkbcommon.so.0", f"{LIBDIR}/libxkbcommon.so.0")],
-    "busybox-static": [("bin/busybox", "usr/bin/busybox")],
-    "bash": [("bin/bash", "usr/bin/bash")],
-    # C.UTF-8, the profile's default locale.
-    "libc-bin": [("usr/lib/locale/C.utf8", "usr/lib/locale/C.utf8")],
-    "locales-all": [(f"usr/lib/locale/{loc}", f"usr/lib/locale/{loc}") for loc in LOCALES],
-    "xkb-data": [("usr/share/X11/xkb", "usr/share/X11/xkb")],
-    # The licence texts the other packages' copyright files point to.
-    "base-files": [("usr/share/common-licenses", "usr/share/common-licenses")],
-}
 
 # The fonts the image takes from each font release: the member of the
 # release's archive, then the file's name in the image's font folder. The
@@ -132,25 +105,14 @@ NOTO_FAMILIES = {
 NOTO_LICENCE = {"noto-sans-gurmukhi": "../OFL.txt", "noto-sans-tamil": "../OFL.txt",
                 "noto-sans-malayalam": "../OFL.txt"}
 
-# The image's entries whose owner or mode differ from the default, which is
-# root's, 0755 for a folder and a file its owner may run, 0644 for any
-# other file: path -> (mode, uid, gid).
-ATTRS = {
-    "tmp": (0o1777, 0, 0),
-    "root": (0o700, 0, 0),
-    "etc/shadow": (0o600, 0, 0),
-    "home/demo": (0o755, 1000, 1000),
-}
-
-# The folders the guest mounts its file systems on, and the others it needs
-# from the start.
-EMPTY_DIRS = ["dev", "proc", "sys", "run", "tmp", "root", "home/demo", "var/log", "mnt"]
-
 LICENCE_LIST = "usr/share/vtium-demo/licences.tsv"
 BATCH_LIST = "usr/share/vtium/batch.d/vtium-demo.conf"
 PICTURES = "usr/share/vtium-demo/pictures"
 LOCALE_SCRIPTS = "usr/share/vtium-demo/locale"
 REVIEW = "usr/share/vtium-demo/review"
+# The root service that installs the review's fonts on request, which busybox
+# init's table starts (guest/etc/inittab).
+REVIEW_SERVICE = "/usr/lib/vtium-demo/review-fonts-service"
 
 # The files of vtium's VT review that the image's vtium-review runs, as
 # globs under vtium's tools/vt: the acceptance pass with its pages, and the
@@ -363,12 +325,10 @@ def check_machine(tree):
         die(f"{tree} stages no program under usr/bin or usr/lib")
 
 
-def build_tree(src, out, tree, flavour=None):
+def build_tree(src, out, tree, flavour=flavours.DEBIAN):
     """Stages vtium's install tree for aarch64 in tree, through vtium's own
-    Makefile, with the Rust builds in OUT/target, for flavour (the CPU
-    flavour when it is None): with its features, and with its HWACCEL when
-    it names one."""
-    flavour = flavour or flavours.CPU
+    Makefile, with the Rust builds in OUT/target, for flavour: with its
+    features, and with its HWACCEL when it names one."""
     env = dict(os.environ, CARGO_TARGET_DIR=os.path.join(out, "target"))
     make = ["make", "--no-print-directory", "-C", src]
     # The font files every install tree carries: staged once, and checked
@@ -521,33 +481,6 @@ def stage_tree(stage, tree, licence_rules):
             stage.file(full, rel, classify(licence_rules, rel), follow=False)
 
 
-def stage_debs(stage, pins, inputs_dir, downloads):
-    """The Debian packages: unpacked, and the files DEB_FILES names taken,
-    with each package's copyright file."""
-    for name, files in DEB_FILES.items():
-        pin = pins[name]
-        unpacked = os.path.join(inputs_dir, name)
-        shutil.rmtree(unpacked, ignore_errors=True)
-        fetch.unpack_deb(fetch.fetch(pin, downloads), unpacked)
-        for inner, rel in files:
-            path = os.path.join(unpacked, inner)
-            if not os.path.lexists(path):
-                die(f"{name} {pin.version} has no {inner}")
-            stage.file(path, rel, name, follow=True, within=unpacked)
-        doc = os.path.join(unpacked, "usr/share/doc", name)
-        if os.path.islink(doc):
-            # libgcc-s1's folder is a link to gcc-12-base's, which the
-            # image takes too.
-            if os.readlink(doc) not in DEB_FILES:
-                die(f"{name}'s documentation is in {os.readlink(doc)}, which the image does not take")
-            stage.link(f"usr/share/doc/{name}", os.readlink(doc), name)
-        else:
-            stage.file(os.path.join(doc, "copyright"), f"usr/share/doc/{name}/copyright", name,
-                       within=unpacked)
-
-    stage.share_copies("usr/lib/locale")
-
-
 def stage_fonts(stage, pins, downloads, extra=()):
     """The fonts, each release's licence text, and the list that activates
     the fonts, so that vtium's font helper may read them. extra names fonts
@@ -574,11 +507,9 @@ def stage_fonts(stage, pins, downloads, extra=()):
                "usr/share/licenses/noto-color-emoji/LICENSE", "noto-color-emoji-licence")
     batch = (
         "# The fonts the demo image carries for the font sets of vtium's locale mode\n"
-        + ("# scripts and of vtium's review. vtium-demo's builder wrote this list, and\n"
-           "# vtium reads it beside /etc/vtium/batch.conf, so these fonts are active from\n"
-           "# the first start.\n\n" if extra else
-           "# scripts. vtium-demo's builder wrote this list, and vtium reads it beside\n"
-           "# /etc/vtium/batch.conf, so these fonts are active from the first start.\n\n")
+        "# scripts and of vtium's review. vtium-demo's builder wrote this list, and\n"
+        "# vtium reads it beside /etc/vtium/batch.conf, so these fonts are active from\n"
+        "# the first start.\n\n"
         + "".join(f"/{f}\n" for f in sorted(fonts))
     )
     stage.data(BATCH_LIST, batch.encode(), "vtium-demo")
@@ -599,50 +530,6 @@ def stage_from_vtium_source(stage, src, licence_rules):
         stage.file(os.path.join(src, "tools/vt", rel), f"{REVIEW}/{rel}", "vtium")
 
 
-INITTAB = "etc/inittab"
-REVIEW_SERVICE = "/usr/lib/vtium-demo/review-fonts-service"
-
-
-def without_review_service(table):
-    """busybox init's table without the line that starts the font service,
-    for the initramfs images, which have no apt for it to run."""
-    lines = table.decode().splitlines(keepends=True)
-    kept = [line for line in lines if line.startswith("#") or REVIEW_SERVICE not in line]
-    if len(kept) == len(lines):
-        die(f"guest/{INITTAB} starts no {REVIEW_SERVICE}")
-    return "".join(kept).encode()
-
-
-def stage_guest(stage, edits=None):
-    """The guest system's own files, then the links and folders it boots
-    with. The kernel runs /init, which is busybox's init; /usr is merged, so
-    the loader the binaries name, /lib/ld-linux-aarch64.so.1, is found
-    through lib. edits maps a file's path in the image to a function that
-    gives the image's copy of it from the guest's bytes."""
-    edits = edits or {}
-    guest = os.path.join(REPO, "guest")
-    for dirpath, dirnames, filenames in os.walk(guest):
-        dirnames.sort()
-        for name in sorted(filenames):
-            full = os.path.join(dirpath, name)
-            rel = os.path.relpath(full, guest)
-            if rel in edits:
-                with open(full, "rb") as f:
-                    data = edits[rel](f.read())
-                stage.data(rel, data, "vtium-demo", mode=stat.S_IMODE(os.stat(full).st_mode))
-            else:
-                stage.file(full, rel, "vtium-demo", follow=False)
-    for rel, target in [
-        ("bin", "usr/bin"), ("sbin", "usr/sbin"), ("lib", "usr/lib"),
-        ("init", "usr/bin/busybox"), ("usr/bin/sh", "busybox"),
-        ("usr/sbin/init", "../bin/busybox"),
-        ("usr/lib/ld-linux-aarch64.so.1", "aarch64-linux-gnu/ld-linux-aarch64.so.1"),
-    ]:
-        stage.link(rel, target, "vtium-demo")
-    for rel in EMPTY_DIRS:
-        os.makedirs(stage.path(rel), exist_ok=True)
-
-
 def stage_boing(stage, src, inputs_dir, licence_rules):
     """The live Boing Ball, built from programs/boing for aarch64 in a
     folder of inputs_dir (build/boing.py). The guest's vtium-demo-boing
@@ -654,19 +541,8 @@ def stage_boing(stage, src, inputs_dir, licence_rules):
         die(str(e))
 
 
-def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules):
-    """Stages the CPU image's root, each part in turn."""
-    stage_tree(stage, tree, licence_rules)
-    stage_debs(stage, pins, inputs_dir, downloads)
-    stage_fonts(stage, pins, downloads)
-    stage_from_vtium_source(stage, src, licence_rules)
-    frames.stage_video(stage, lambda rel: classify(licence_rules, rel))
-    stage_boing(stage, src, inputs_dir, licence_rules)
-    stage_guest(stage, edits={INITTAB: without_review_service})
-
-
-def stage_debian_root(stage, src, tree, pins, root_pins, inputs_dir, downloads, licence_rules, owners,
-                      flavour=flavours.DEBIAN):
+def stage_root(stage, src, tree, pins, root_pins, inputs_dir, downloads, licence_rules, owners,
+               flavour=flavours.DEBIAN):
     """Stages a root of build/root.py for flavour, the Debian flavour's or
     the GPU flavour's: trixie-slim's root, the packages vtium needs, with
     Mesa's for the GPU flavour, vtium's tree and the files from vtium's
@@ -687,13 +563,12 @@ def stage_debian_root(stage, src, tree, pins, root_pins, inputs_dir, downloads, 
     owners.update(rootfs.stage_guest(stage, os.path.join(REPO, "guest"), edits))
 
 
-def licence_list(stage, pins, components, vtium_rev, demo_rev, root_rows=(), packages=None):
+def licence_list(stage, pins, components, vtium_rev, demo_rev, root_rows, packages):
     """The image's licence list: a row for each file and link of stage, and
-    for each of root_rows, (path, component): the files of a Debian root
-    that the builder did not stage. packages gives the version, licence and
+    for each of root_rows, (path, component): the files of the root that
+    the builder did not stage. packages gives the version, licence and
     source of each Debian package of the root."""
     rows = []
-    packages = packages or {}
     named = dict(stage.component)
     named.update(root_rows)
     for rel in sorted(named) + [LICENCE_LIST]:
@@ -714,41 +589,21 @@ def licence_list(stage, pins, components, vtium_rev, demo_rev, root_rows=(), pac
         "# the component's version, its licence, and where the source of that version is.\n"
         "# The licence texts are in /usr/share/licenses, /usr/share/doc and\n"
         "# /usr/share/common-licenses.\n"
+        "# A Debian package's version is the one in /var/lib/dpkg/status, and its\n"
+        "# licence is the one its copyright file in /usr/share/doc states.\n"
     )
-    if packages:
-        head += ("# A Debian package's version is the one in /var/lib/dpkg/status, and its\n"
-                 "# licence is the one its copyright file in /usr/share/doc states.\n")
     return (head + "".join(sorted(rows))).encode()
 
 
-def pack(root, image, mtime):
-    entries = newc.from_tree(root, ATTRS)
-    # The archive's own root, which from_tree leaves out. Without it the
-    # kernel leaves / at 1777, and vtium refuses every font and batch file
-    # under a folder other users can change.
-    entries.append(newc.Entry(".", "dir", 0o755))
-    # The kernel opens /dev/console for init before init mounts /dev.
-    entries.append(newc.Entry("dev/console", "char", 0o600, rdev=(5, 1)))
-    raw = image + ".cpio"
-    with open(raw, "wb") as f:
-        size = newc.write(entries, f, mtime)
-    os.makedirs(os.path.dirname(image) or ".", exist_ok=True)
-    with open(raw, "rb") as f, open(image + ".part", "wb") as gz:
-        subprocess.run(["gzip", "-n", "-9", "-c"], stdin=f, stdout=gz, check=True)
-    os.rename(image + ".part", image)
-    os.remove(raw)
-    return size
-
-
-def build_debian_root(stage, src, tree, pins, components, rules, work, downloads, image, mtime,
-                      vtium_rev, demo_rev, flavour=flavours.DEBIAN):
-    """Stages flavour's Debian root in stage, writes its licence list and
-    packs it as the EROFS disk image."""
+def build_root(stage, src, tree, pins, components, rules, work, downloads, image, mtime,
+               vtium_rev, demo_rev, flavour=flavours.DEBIAN):
+    """Stages flavour's root in stage, writes its licence list and packs it
+    as the EROFS disk image."""
     owners = {}
     try:
         root_pins = rootfs.read_pins()
-        stage_debian_root(stage, src, tree, pins, root_pins, os.path.join(work, "inputs"), downloads,
-                          rules, owners, flavour)
+        stage_root(stage, src, tree, pins, root_pins, os.path.join(work, "inputs"), downloads,
+                   rules, owners, flavour)
         rootfs.stage_distro(stage, vtium_rev, demo_rev)
         # apt's lists for the site's copy of Debian, so that apt in the
         # guest knows its packages with no apt-get update.
@@ -787,7 +642,7 @@ def parse_args(argv=None):
     p.add_argument("--work")
     p.add_argument("--image")
     p.add_argument("--tree")
-    p.add_argument("--flavour", default=flavours.CPU.name, choices=sorted(flavours.FLAVOURS))
+    p.add_argument("--flavour", default=flavours.DEBIAN.name, choices=sorted(flavours.FLAVOURS))
     args = parser.parse_args(argv)
     if args.commit is not None and not versions.is_commit(args.commit):
         p.error(f"--commit {args.commit} is not a full commit SHA, 40 lowercase hex digits")
@@ -814,7 +669,7 @@ def main():
     if not args.tree:
         build_tree(src, out, tree, flavour)
     try:
-        pins = fetch.read_pins(os.path.join(HERE, "pins.tsv"), os.path.join(src, "tools/arm/pin.tsv"))
+        pins = fetch.read_pins(os.path.join(HERE, "pins.tsv"))
     except fetch.PinError as e:
         die(str(e))
     components, rules = read_licences(os.path.join(HERE, "licences.tsv"))
@@ -822,20 +677,8 @@ def main():
     root = os.path.join(work, "root")
     shutil.rmtree(root, ignore_errors=True)
     os.makedirs(root)
-    stage = Stage(root)
-    if flavour.root:
-        build_debian_root(stage, src, tree, pins, components, rules, work, downloads, image, mtime,
-                          vtium_rev, demo_rev, flavour)
-        return
-    try:
-        stage_root(stage, src, tree, pins, os.path.join(work, "inputs"), downloads, rules)
-    except fetch.PinError as e:
-        die(str(e))
-    stage.data(LICENCE_LIST, licence_list(stage, pins, components, vtium_rev, demo_rev), "vtium-demo")
-
-    size = pack(root, image, mtime)
-    print(f"demo: {image}: {os.path.getsize(image)} bytes, {size} unpacked, "
-          f"vtium {vtium_rev[:12]}, SOURCE_DATE_EPOCH {mtime}")
+    build_root(Stage(root), src, tree, pins, components, rules, work, downloads, image, mtime,
+               vtium_rev, demo_rev, flavour)
 
 
 if __name__ == "__main__":
