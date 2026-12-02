@@ -37,6 +37,17 @@
 # terminus and terminus-large. A page that needs another font set whose
 # files are missing is a skip, and the pass says why.
 #
+# The links page, 80-links, asks you to move the mouse pointer over links.
+# The demo in the browser has no mouse pointer: in the Debian root the launch
+# page passes no pointer events to unkernel's mouse device, and in the GPU
+# root vtium shows its pointer on the graphics card's cursor plane, which
+# unkernel does not draw. So in the browser's roots vtium-review walks a page
+# in its place that says so, and the pass records it as skip. The
+# downloadable virtual machine has a mouse, and walks the page as vtium
+# wrote it. vtium-review knows the virtual machine by
+# /usr/share/vtium-demo/virtual-machine, which only its root holds. There
+# the offer of the fonts says they come from Debian's archive.
+#
 # A guide is a list of steps that say what to do and what to expect. A guide
 # that needs sudo, systemd, Python, a VT or a vtium checkout cannot run in the
 # image, and vtium-review guides says which of these each one needs.
@@ -58,6 +69,10 @@ root=${VTIUM_REVIEW_ROOT:-}
 answer_wait=${VTIUM_REVIEW_WAIT:-20}
 list=$root/usr/share/vtium-demo/review-fonts.tsv
 service=$root/run/vtium-demo
+vm=$root/usr/share/vtium-demo/virtual-machine
+# The page that needs a mouse, and why the browser's roots skip it.
+mouse_page=80-links
+no_mouse='The demo in your browser has no mouse, but the downloadable virtual machine has one.'
 
 # vtium's acceptance font sets that the demo walks in a set of its own when
 # it cannot walk them as written.
@@ -245,8 +260,12 @@ offer() {
 		printf 'They are %s Debian 13 packages: %s MB to download, %s MB once installed. ' \
 			"${count[${#review_packages[@]}]:-${#review_packages[@]}}" \
 			"$(review_mb "$review_download")" "$(review_mb "$review_installed")"
-		printf 'They come from this site'\''s copy of Debian'\''s packages, checked against Debian'\''s signature, '
-		printf 'and they stay in this browser until you clear the site'\''s data.\n'
+		if [ -e "$vm" ]; then
+			printf 'They come from Debian'\''s archive, checked against Debian'\''s signature.\n'
+		else
+			printf 'They come from this site'\''s copy of Debian'\''s packages, checked against Debian'\''s signature, '
+			printf 'and they stay in this browser until you clear the site'\''s data.\n'
+		fi
 	} | fold -s -w 80 | sed 's/ *$//'
 	printf 'Download them now? [y/N] '
 	read -r answer || answer=
@@ -291,6 +310,18 @@ stage_pages() {
 				{ print }' "$file" >"$file.new" && cat "$file.new" >"$file"
 			rm -f "$file.new"
 		done
+	fi
+	# The mouse page, in the browser's roots: its guidance as vtium wrote
+	# it, and a page that says why it cannot be shown.
+	file=$work/sections/$mouse_page.sh
+	if [ ! -e "$vm" ] && [ -f "$file" ]; then
+		{
+			grep '^#' "$file"
+			# shellcheck disable=SC2016 # the page expands $0 when it runs
+			printf '. "$(dirname "$(readlink -f "$0")")/common.inc"\n'
+			printf 'cannot_show %q\n' "$no_mouse"
+		} >"$file.new" && cat "$file.new" >"$file"
+		rm -f "$file.new"
 	fi
 	cp "$conf" "$work/stage/config/vtium.conf"
 	ln -s /usr/bin/vtium "$work/stage/vtium"

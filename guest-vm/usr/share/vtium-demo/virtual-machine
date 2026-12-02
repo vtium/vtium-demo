@@ -1,0 +1,3 @@
+This root is the vtium demo's downloadable virtual machine. The welcome and
+vtium-review look for this file, and where it is, they describe the virtual
+machine in place of the browser.
