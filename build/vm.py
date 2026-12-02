@@ -46,18 +46,37 @@ the boot partition through mtools and points the partition's boot sector at
 ldlinux.sys. The installer carries ldlinux.sys inside it, so no other
 program can install the ldlinux.c32 of the same build. Every other input is
 only read.
+
+make vm-files runs this script as vm.py files, which writes the two
+downloads from the disk, each with QEMU's qemu-img:
+
+- vtium-demo-vm-x86_64.ova, for VirtualBox and VMware: an OVF file filled in
+  from vm.ovf.in, a manifest of SHA-256 sums and the disk as a
+  streamOptimized VMDK, in a tar archive.
+- vtium-demo-vm-x86_64-qemu.zip, for QEMU: the disk as a compressed qcow2,
+  vm/'s scripts that start it, run-qemu.sh and run-qemu.bat, and README.txt,
+  and the disk's two licence lists, read from the disk itself.
+
+Both give the machine CPUS CPUs and MEMORY_MIB MiB of memory. Every time in
+them is the disk's own, the time mkfs.ext4 wrote the root, and qemu-img's
+one random value, the VMDK's content ID, is replaced with a fixed one, so
+that two runs on one machine give the same bytes.
 """
 
 import argparse
+import hashlib
 import io
 import lzma
 import os
+import re
 import shutil
 import stat
 import struct
 import subprocess
 import sys
 import tarfile
+import time
+import zipfile
 
 import fetch
 import flavours
@@ -65,6 +84,8 @@ import root as rootfs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INIT = os.path.join(HERE, "vm-init")
+OVF_IN = os.path.join(HERE, "vm.ovf.in")
+SCRIPTS = os.path.join(os.path.dirname(HERE), "vm")
 
 # The disk's file name, beside the root's.
 DISK = "vtium-demo-vm-x86_64.img"
@@ -576,10 +597,16 @@ def copy_sparse(src, dest, offset):
             pos += len(chunk)
 
 
-def run(cmd, env, what):
-    done = subprocess.run(cmd, env=env, capture_output=True, text=True)
+def run(cmd, env, what, binary=False):
+    """cmd's output, text or with binary bytes; a failure, or a program
+    that is not there, raises VmError."""
+    try:
+        done = subprocess.run(cmd, env=env, capture_output=True, text=not binary)
+    except FileNotFoundError:
+        raise VmError(f"{what} is not installed: {cmd[0]}") from None
     if done.returncode:
-        raise VmError(f"{what} failed: {' '.join(cmd)}\n{done.stdout}{done.stderr}")
+        err = done.stderr.decode(errors="replace") if binary else done.stdout + done.stderr
+        raise VmError(f"{what} failed: {' '.join(cmd)}\n{err}")
     return done.stdout
 
 
@@ -715,17 +742,233 @@ BOOT_LIST_HEAD = [
 ]
 
 
+# The downloads. The machine both give: its CPUs and its memory, which the
+# OVF and vm/'s scripts state.
+CPUS = 4
+MEMORY_MIB = 2048
+# The files' names: the OVA and what it holds, and the QEMU zip, whose one
+# folder holds the qcow2 and the files of FOLDER_FILES.
+BASE = "vtium-demo-vm-x86_64"
+OVA = BASE + ".ova"
+OVF = BASE + ".ovf"
+MANIFEST = BASE + ".mf"
+VMDK = BASE + "-disk1.vmdk"
+QEMU_ZIP = BASE + "-qemu.zip"
+QCOW2 = BASE + ".qcow2"
+# vm/'s files in the zip, each with its mode, and the two licence lists,
+# the root's and the boot partition's.
+SCRIPT_FILES = {"run-qemu.sh": 0o755, "run-qemu.bat": 0o644, "README.txt": 0o644}
+ROOT_LIST, BOOT_LIST = "licences.tsv", "licences-boot.tsv"
+# The VMDK's content ID, which qemu-img draws at random, and which a
+# descriptor holds as eight hex digits.
+VMDK_CID = "76746d64"
+
+# Where the root's superblock is on the disk, and in it the ext4 magic
+# number and the time mkfs.ext4 wrote the file system, which
+# E2FSPROGS_FAKE_TIME made the root's SOURCE_DATE_EPOCH.
+SUPERBLOCK = ROOT_START * SECTOR + 1024
+EXT4_MAGIC, MAGIC_AT, MKFS_TIME_AT = 0xEF53, 0x38, 0x108
+
+
+def disk_time(disk):
+    """The time of the disk at the path disk: when mkfs.ext4 wrote its
+    root."""
+    with open(disk, "rb") as f:
+        f.seek(SUPERBLOCK)
+        block = f.read(1024)
+    if len(block) < 1024 or struct.unpack_from("<H", block, MAGIC_AT)[0] != EXT4_MAGIC:
+        raise VmError(f"{disk} has no ext4 root at sector {ROOT_START}")
+    return struct.unpack_from("<I", block, MKFS_TIME_AT)[0]
+
+
+def disk_lists(disk, env):
+    """The disk's two licence lists, read from it: (the root's, the boot
+    partition's), as bytes."""
+    root = run(["debugfs", "-R", f"cat /{LICENCE_LIST}", f"{disk}?offset={ROOT_START * SECTOR}"],
+               env, "debugfs", binary=True)
+    boot = run(["mtype", "-i", f"{disk}@@{BOOT_START * SECTOR}", "::licences.tsv"], env, "mtype", binary=True)
+    for name, text in (("root's", root), ("boot partition's", boot)):
+        if not text.startswith(b"# "):
+            raise VmError(f"the disk's {name} licence list does not start with its header")
+    return root, boot
+
+
+def fill(template, values):
+    """template with each @NAME@ replaced by values[NAME]; a name that values
+    lacks raises VmError."""
+    def one(m):
+        if m.group(1) not in values:
+            raise VmError(f"{os.path.basename(OVF_IN)} names @{m.group(1)}@, which build/vm.py does not fill")
+        return str(values[m.group(1)])
+    return re.sub(r"@([A-Z_]+)@", one, template)
+
+
+def ovf(vmdk_size, version, demo_version):
+    """The OVF file's text for a VMDK of vmdk_size bytes, and vtium's and
+    vtium-demo's versions."""
+    with open(OVF_IN, encoding="utf-8") as f:
+        template = f.read()
+    return fill(template, {"VMDK": VMDK, "VMDK_SIZE": vmdk_size, "CAPACITY": DISK_SECTORS * SECTOR,
+                           "CPUS": CPUS, "MEMORY_MIB": MEMORY_MIB, "VERSION": version,
+                           "DEMO_VERSION": demo_version})
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def manifest(paths):
+    """The OVA's manifest for paths, {name in the OVA: path}: a line of
+    each file's SHA-256, as VMware's ovftool writes it."""
+    return "".join(f"SHA256({name})= {sha256(path)}\n" for name, path in paths.items())
+
+
+def fix_cid(path):
+    """Replaces the content ID in the descriptor of the VMDK at path, which
+    qemu-img draws at random, with VMDK_CID, and zeros what follows the
+    descriptor's text. The descriptor is plain text in the sectors that the
+    sparse header's descriptor fields name."""
+    with open(path, "r+b") as f:
+        head = f.read(SECTOR)
+        if head[:4] != b"KDMV":
+            raise VmError(f"{path} is not a sparse VMDK")
+        offset, size = struct.unpack_from("<QQ", head, 28)
+        f.seek(offset * SECTOR)
+        desc = f.read(size * SECTOR)
+        # The descriptor's text ends at its first zero byte. qemu-img writes
+        # the text more than once, and a longer earlier text leaves its end
+        # after the last one's zero, so the rest of the sectors becomes
+        # zeros. It writes the ID in hex with no leading zeros, so the fixed
+        # one may be longer, and takes its bytes from those zeros.
+        text = desc.partition(b"\0")[0]
+        fixed, n = re.subn(rb"^CID=[0-9a-f]{1,8}$", b"CID=" + VMDK_CID.encode(), text, flags=re.M)
+        if n != 1:
+            raise VmError(f"{path}'s descriptor has {n} content IDs, not one")
+        if len(fixed) >= len(desc):
+            raise VmError(f"{path}'s descriptor has no room for the content ID")
+        f.seek(offset * SECTOR)
+        f.write(fixed.ljust(len(desc), b"\0"))
+
+
+def pack_ova(out, members, mtime):
+    """The OVA at out: a tar archive in the USTAR format that VirtualBox and
+    VMware read, of members, [(name, path)], in that order, the OVF first.
+    Each is root's, with the time mtime and the mode 0644."""
+    with tarfile.open(out, "w", format=tarfile.USTAR_FORMAT) as tar:
+        for name, path in members:
+            info = tarfile.TarInfo(name)
+            info.size, info.mtime, info.mode = os.path.getsize(path), mtime, 0o644
+            info.uid = info.gid = 0
+            info.uname = info.gname = "root"
+            with open(path, "rb") as f:
+                tar.addfile(info, f)
+
+
+def zip_time(mtime):
+    return time.gmtime(max(mtime, 315532800))[:6]
+
+
+def pack_zip(out, folder, members, mtime):
+    """The zip at out: the folder folder and members, [(name, path, mode)],
+    in it in that order, each with the time mtime and mode, as a Unix zip
+    gives them. The qcow2, whose clusters are compressed already, is
+    stored, and the rest deflated."""
+    with zipfile.ZipFile(out, "w") as z:
+        info = zipfile.ZipInfo(folder + "/", zip_time(mtime))
+        info.create_system, info.external_attr = 3, (stat.S_IFDIR | 0o755) << 16 | 0x10
+        z.writestr(info, b"")
+        for name, path, mode in members:
+            info = zipfile.ZipInfo(f"{folder}/{name}", zip_time(mtime))
+            info.create_system, info.external_attr = 3, (stat.S_IFREG | mode) << 16
+            info.compress_type = zipfile.ZIP_STORED if name.endswith(".qcow2") else zipfile.ZIP_DEFLATED
+            info.file_size = os.path.getsize(path)
+            with open(path, "rb") as src, z.open(info, "w") as dest:
+                shutil.copyfileobj(src, dest, 1 << 20)
+
+
+def script(name):
+    """vm/'s file name as the zip holds it: run-qemu.bat with the CRLF line
+    ends of Windows' command interpreter, and the rest as they are."""
+    with open(os.path.join(SCRIPTS, name), "rb") as f:
+        data = f.read()
+    return data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n") if name.endswith(".bat") else data
+
+
+def component_version(rows, component):
+    """The version the licence list rows give component."""
+    found = {cols[1] for cols in rows.values() if cols[0] == component}
+    if len(found) != 1:
+        raise VmError(f"the root's licence list gives {component} {len(found)} versions, not one")
+    return found.pop()
+
+
+def write_files(disk, out, work):
+    """Writes the OVA and the QEMU zip from the disk at disk into out, in
+    the folder work. Returns their paths."""
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    mtime = disk_time(disk)
+    env = tool_env(work, mtime)
+    root_list, boot_list = disk_lists(disk, env)
+    _head, rows = read_list(root_list.decode())
+
+    vmdk = os.path.join(work, VMDK)
+    run(["qemu-img", "convert", "-f", "raw", "-O", "vmdk", "-o", "subformat=streamOptimized", disk, vmdk],
+        env, "qemu-img")
+    fix_cid(vmdk)
+    ovf_path = os.path.join(work, OVF)
+    with open(ovf_path, "w", encoding="utf-8") as f:
+        f.write(ovf(os.path.getsize(vmdk), component_version(rows, "vtium"),
+                    component_version(rows, "vtium-demo")))
+    mf_path = os.path.join(work, MANIFEST)
+    with open(mf_path, "w", encoding="utf-8") as f:
+        f.write(manifest({OVF: ovf_path, VMDK: vmdk}))
+    ova = os.path.join(out, OVA)
+    pack_ova(ova + ".part", [(OVF, ovf_path), (MANIFEST, mf_path), (VMDK, vmdk)], mtime)
+    os.replace(ova + ".part", ova)
+
+    qcow2 = os.path.join(work, QCOW2)
+    run(["qemu-img", "convert", "-f", "raw", "-O", "qcow2", "-c", disk, qcow2], env, "qemu-img")
+    members = [(QCOW2, qcow2, 0o644)]
+    for name, data, mode in ([(n, script(n), m) for n, m in SCRIPT_FILES.items()]
+                             + [(ROOT_LIST, root_list, 0o644), (BOOT_LIST, boot_list, 0o644)]):
+        path = os.path.join(work, name)
+        with open(path, "wb") as f:
+            f.write(data)
+        members.append((name, path, mode))
+    qemu_zip = os.path.join(out, QEMU_ZIP)
+    pack_zip(qemu_zip + ".part", BASE, members, mtime)
+    os.replace(qemu_zip + ".part", qemu_zip)
+    return ova, qemu_zip
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("what", nargs="?", choices=("disk", "files"), default="disk",
+                        help="disk, the disk (the default), or files, the OVA and the QEMU zip from the disk")
     parser.add_argument("--out", required=True, help="the folder of make image's downloads and images")
     parser.add_argument("--root", help="the VM flavour's root, by default OUT/" + flavours.VM.image)
-    parser.add_argument("--disk", help="the disk to write, by default OUT/" + DISK)
-    parser.add_argument("--work", help="the folder to work in, by default OUT/work-vm-disk")
+    parser.add_argument("--disk", help="the disk to write or read, by default OUT/" + DISK)
+    parser.add_argument("--work", help="the folder to work in, by default OUT/work-vm-disk or OUT/work-vm-files")
     args = parser.parse_args()
     out = os.path.abspath(args.out)
     root_tar = os.path.abspath(args.root or os.path.join(out, flavours.VM.image))
     disk = os.path.abspath(args.disk or os.path.join(out, DISK))
-    work = os.path.abspath(args.work or os.path.join(out, "work-vm-disk"))
+    work = os.path.abspath(args.work or os.path.join(out, f"work-vm-{args.what}"))
+    if args.what == "files":
+        if not os.path.isfile(disk):
+            die(f"there is no disk at {disk}; make vm builds it")
+        try:
+            paths = write_files(disk, out, work)
+        except VmError as e:
+            die(str(e))
+        for path in paths:
+            print(f"vm: {path}: {os.path.getsize(path)} bytes, sha256 {sha256(path)}")
+        return
     if not os.path.isfile(root_tar):
         die(f"there is no root at {root_tar}; make image FLAVOUR=vm builds it")
     try:
