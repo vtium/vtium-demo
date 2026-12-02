@@ -227,7 +227,8 @@ function linkWith(text, set) {
     else query.set(k, v);
   }
   const a = document.createElement("a");
-  a.href = `${location.pathname}?${query.toString().replace(/=(?=&|$)/g, "")}`;
+  const search = query.toString().replace(/=(?=&|$)/g, "");
+  a.href = search ? `${location.pathname}?${search}` : location.pathname;
   a.textContent = text;
   return a;
 }
