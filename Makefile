@@ -67,6 +67,11 @@ check: ## Build each image of FLAVOURS (cpu gpu, or add debian) twice from VTIUM
 IMAGE ?= $(OUT)/release
 SITE ?= $(OUT)/site
 VTIUM_TAG ?=
+# Where the page fetches the large files from, the Debian root and the
+# site's copy of Debian: ./, the site itself, or an https address ending in
+# / that serves the same files at the same paths, such as a Cloudflare R2
+# bucket.
+LARGE_FILES ?= ./
 PORT ?= 8000
 
 .PHONY: release-files site serve
@@ -81,8 +86,8 @@ release-files: ## Write OUT/release from OUT's last make image of each flavour: 
 		cp $(OUT)/work-debian/root/usr/share/vtium-demo/licences.tsv $(OUT)/release/licences-debian.tsv; fi
 	cd $(OUT)/release && sha256sum * > SHA256SUMS
 
-site: ## Assemble the launch page's site in SITE from page/, the pinned unkernel files and the release files in IMAGE
-	$(PY) build/pages.py --image $(IMAGE) --site $(SITE) --out $(OUT) --tag '$(VTIUM_TAG)'
+site: ## Assemble the launch page's site in SITE from page/, the pinned unkernel files and the release files in IMAGE, with the site's copy of Debian when IMAGE holds the Debian root, and the large files' address LARGE_FILES
+	$(PY) build/pages.py --image $(IMAGE) --site $(SITE) --out $(OUT) --tag '$(VTIUM_TAG)' --large-files '$(LARGE_FILES)'
 
 serve: ## Serve SITE at http://localhost:PORT/ (8000), answering Range requests as GitHub Pages does, with the COOP and COEP headers that make the page cross-origin isolated
 	$(PY) build/serve.py --port $(PORT) --directory $(SITE)

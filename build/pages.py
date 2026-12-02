@@ -39,6 +39,10 @@ The site's layout:
                                     licence texts
     image/                          the images, the disk, the Debian
                                     root, the licence lists and SHA256SUMS
+    apt/                            with the Debian root, the site's copy
+                                    of Debian, which build/mirror.py
+                                    describes, and apt/licences.tsv, the
+                                    licence of each package it serves
 
 The Debian root is read by range as the guest reads it, so a first visit
 downloads the kernel, the page code and the parts of the root the boot
@@ -46,7 +50,15 @@ reads. build/boot.tsv records how much that was when it was last measured,
 and site.json carries the figure, so that the page can say it before the
 boot. The page keeps the visitor's changes on a data disk in the browser's
 own storage, named for the root's SHA-256, so each root starts with a fresh
-one.
+one. The page answers the guest's plain HTTP to deb.debian.org with the
+copy of Debian under apt/, and routes no other host.
+
+The large files, the Debian root and the copy of Debian, are fetched from
+the address that site.json's largeFiles gives, which --large-files sets.
+By default it is ./, the site itself. Another address, such as a bucket on
+Cloudflare R2 that holds the same files at the same paths, moves them
+there with no change to the page; that address must send the CORS and
+Cross-Origin-Resource-Policy headers a cross-origin isolated page needs.
 """
 
 import argparse
@@ -56,6 +68,7 @@ import html
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tarfile
 
@@ -64,6 +77,7 @@ REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import fetch  # noqa: E402
 import flavours  # noqa: E402
+import mirror  # noqa: E402
 
 IMAGE = flavours.CPU.image
 LICENCES = "licences.tsv"
@@ -115,6 +129,8 @@ GPU_FIRST_VISIT_RAW = ("unkernel/" + KERNEL, "unkernel/virgl.wasm", "image/" + G
 # The Debian root's first visit adds the parts of the root the boot reads,
 # which build/boot.tsv gives.
 DEBIAN_FIRST_VISIT_RAW = ("unkernel/" + KERNEL,)
+# Where the page fetches the large files from by default: the site itself.
+LARGE_FILES = "./"
 # A file of the site that marks a folder as one this script wrote, so that
 # --site never replaces a folder of something else.
 MARKER = "site.json"
@@ -257,6 +273,15 @@ def read_boot_reads(path):
     return out
 
 
+def check_large_files(base):
+    """Stops unless base, the address of the large files, is ./, the site
+    itself, or an https address that ends in /, under which the files keep
+    their paths in the site."""
+    if base != LARGE_FILES and not (base.startswith("https://") and base.endswith("/") and len(base) > 9):
+        raise SiteError(f"the large files' address {base!r} is neither {LARGE_FILES} nor an https address ending in /")
+    return base
+
+
 def disk_name(root):
     """The name of the data disk that keeps the visitor's changes to the
     Debian root root: one name for each root."""
@@ -320,7 +345,8 @@ def sources_page(rows, settings, pins, tag, gpu=False, debian=False):
     gpu_text = (f"""
 <p>The GPU image, which draws with vtium's GPU path, lists its files in <a href="image/{GPU_LICENCES}">{GPU_LICENCES}</a>, which it carries as <code>/usr/share/vtium-demo/{LICENCES}</code>. That list also names the files of its disk, <code>{GPU_DISK}</code>, which holds Mesa and the libraries Mesa loads, under the paths they have once the image mounts the disk.</p>""" if gpu else "")
     debian_text = (f"""
-<p>The Debian root, <code>{DEBIAN_ROOT}</code>, which the page boots, lists its files in <a href="image/{DEBIAN_LICENCES}">{DEBIAN_LICENCES}</a>, which it carries as <code>/usr/share/vtium-demo/{LICENCES}</code>. Each Debian package's licence is the one its copyright file in <code>/usr/share/doc</code> states.</p>""" if debian else "")
+<p>The Debian root, <code>{DEBIAN_ROOT}</code>, which the page boots, lists its files in <a href="image/{DEBIAN_LICENCES}">{DEBIAN_LICENCES}</a>, which it carries as <code>/usr/share/vtium-demo/{LICENCES}</code>. Each Debian package's licence is the one its copyright file in <code>/usr/share/doc</code> states.</p>
+<p>The site also serves a copy of Debian with the packages of fonts that the review's pages need, which apt in the demo installs from. <a href="{mirror.FOLDER}/{mirror.LICENCES}">{mirror.FOLDER}/{mirror.LICENCES}</a> gives the licence of each, and each package installs its own copyright file in <code>/usr/share/doc</code>.</p>""" if debian else "")
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -364,10 +390,15 @@ def first_visit(files, text, raw):
             + sum(len(files[n]) for n in raw))
 
 
-def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None, boot_path=None):
+def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None, boot_path=None,
+             large_files=LARGE_FILES, mirror_pins=None, gnupghome=None):
     """Writes the site into the folder site, replacing a site this script
     wrote before. Every input is checked first; on any error the folder is
-    left as it was."""
+    left as it was. large_files is the address of the large files, and
+    mirror_pins and gnupghome the pin file and the keyring build/mirror.py
+    checks the copy of Debian with (by default build/root.tsv and
+    OUT/downloads/gnupg)."""
+    check_large_files(large_files)
     pins_path = pins_path or os.path.join(HERE, "unkernel.tsv")
     page_dir = page_dir or os.path.join(REPO, "page")
     if os.path.lexists(site) and not os.path.isfile(os.path.join(site, MARKER)):
@@ -399,11 +430,21 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None, boot_p
         files["image/" + SUMS] = f.read()
     page = read_page(page_dir)
     files.update(page)
+    # The copy of Debian, whose files are copied as they are.
+    copies = {}
+    copy = None
+    if has_debian:
+        copy = mirror.gather(downloads, mirror_pins or mirror.PINS, gnupghome)
+        copies = copy.site_files()
+        files[f"{mirror.FOLDER}/{mirror.LICENCES}"] = copy.licences()
     files["sources.html"] = sources_page(rows, settings, pins, tag, has_gpu, has_debian).encode("utf-8")
 
     vtium_version, _ = component(rows, "vtium")
     manifest = {
         "vtium": {"tag": tag or None, "commit": vtium_version},
+        # Where the page fetches the Debian root and the copy of Debian
+        # from, which a path of the site's is relative to.
+        "largeFiles": large_files,
         "unkernel": {
             "release": settings["release"],
             "abi": int(settings["abi"]),
@@ -454,6 +495,15 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None, boot_p
             # The kernel and the page code, and the parts of the root the
             # boot reads up to the welcome.
             "download": {"bytes": 0},
+            # The copy of Debian the page routes the guest's host to: the
+            # folder that holds the archive's debian/, the packages it
+            # serves, and the bytes they download.
+            "apt": {
+                "host": mirror.HOST,
+                "path": mirror.FOLDER,
+                "packages": sorted(copy.packages),
+                "bytes": copy.bytes(),
+            },
         }
     manifest["download"] = {"bytes": 0}
     for _ in range(2):
@@ -474,6 +524,10 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None, boot_p
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as f:
             f.write(data)
+    for name, src in sorted(copies.items()):
+        path = os.path.join(new, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        shutil.copyfile(src, path)
     if os.path.lexists(site):
         shutil.rmtree(site)
     os.rename(new, site)
@@ -486,10 +540,13 @@ def main():
     p.add_argument("--site", required=True, help="the folder to write the site into")
     p.add_argument("--out", default=os.path.join(REPO, "out"), help="the folder whose downloads/ holds unkernel's files")
     p.add_argument("--tag", default="", help="the vtium the images were built from: a release tag, or a commit's git describe")
+    p.add_argument("--large-files", default=LARGE_FILES,
+                   help="the address the page fetches the Debian root and the copy of Debian from (default ./, the site)")
     args = p.parse_args()
     try:
-        m = assemble(args.image, args.site, args.out, args.tag)
-    except (SiteError, fetch.PinError, OSError, ValueError, tarfile.TarError) as err:
+        m = assemble(args.image, args.site, args.out, args.tag, large_files=args.large_files)
+    except (SiteError, mirror.MirrorError, fetch.PinError, OSError, ValueError, tarfile.TarError,
+            subprocess.CalledProcessError) as err:
         print(f"site: {err}", file=sys.stderr)
         sys.exit(1)
     print(f"site: {args.site}: unkernel {m['unkernel']['release']}, image {m['image']['bytes']} bytes, "
@@ -503,6 +560,8 @@ def main():
         print(f"site: the Debian root {d['image']['bytes']} bytes, data disk {d['disk']['name']}, "
               f"a first visit downloads about {d['download']['bytes']} bytes, "
               f"{d['boot']['welcome']} of them the root's, as measured on {d['boot']['measured']}")
+        print(f"site: the copy of Debian serves {len(d['apt']['packages'])} packages, "
+              f"{d['apt']['bytes']} bytes, from {m['largeFiles']}")
 
 
 if __name__ == "__main__":

@@ -11,9 +11,18 @@ no browser.
                root, and optional, so a browser that refuses the store
                boots without it; a tab without the disk's lock gets no
                disk; the lock is named after the disk
+    large      the root and the copy of Debian come from the site itself
+               by default, and from site.json's largeFiles when it names
+               another address
+    net        the guest's network routes the copy's host to the copy and
+               nothing else, ?net=0 and a site without the copy give no
+               network, and a worker's spec names a Wisp server the
+               browser refuses at once, so an unrouted host is refused
     page       the page passes the root as unkernel's distro and no
-               initramfs of its own, holds the lock before it boots, and
-               syncs the guest's disks when the page is hidden
+               initramfs of its own, from the large files' address, with
+               the routes as a worker's spec or as fetch routes with no
+               backend on the page's thread, holds the lock before it
+               boots, and syncs the guest's disks when the page is hidden
 
 Node runs choose.js as a module; a machine without Node skips these tests.
 """
@@ -37,8 +46,12 @@ SITE = {
         "disk": {"name": "vtium-demo-0123456789abcdef"},
         "boot": {"login": 30, "welcome": 35, "measured": "2026-12-01", "vtium": "c" * 40},
         "download": {"bytes": 40},
+        "apt": {"host": "deb.debian.org", "path": "apt", "packages": ["fonts-dejavu-mono"], "bytes": 5},
     },
+    "largeFiles": "./",
 }
+PAGE_URL = "https://vtium.github.io/vtium-demo/?debian"
+R2 = "https://files.example/vtium-demo/"
 GPU = {"image": {"file": "image/gpu.cpio.gz"}, "disk": {"file": "image/gpu.erofs", "bytes": 9},
        "memoryMiB": 1024, "download": {"bytes": 70}}
 
@@ -112,6 +125,55 @@ class DiskTest(unittest.TestCase):
         self.assertEqual(choose('c.diskLock("vtium-demo-0123456789abcdef")'), "kwdisk:vtium-demo-0123456789abcdef")
 
 
+@unittest.skipUnless(NODE, "the page's tests need Node")
+class LargeFilesTest(unittest.TestCase):
+    def url(self, site, path):
+        return choose(f"c.largeFileUrl({json.dumps(site)}, {json.dumps(path)}, {json.dumps(PAGE_URL)})")
+
+    def test_the_site_itself_by_default(self):
+        self.assertEqual(self.url(SITE, "image/vtium-demo-debian-aarch64.erofs"),
+                         "https://vtium.github.io/vtium-demo/image/vtium-demo-debian-aarch64.erofs")
+        old = {k: v for k, v in SITE.items() if k != "largeFiles"}
+        self.assertEqual(self.url(old, "apt"), "https://vtium.github.io/vtium-demo/apt")
+
+    def test_a_changed_address(self):
+        self.assertEqual(self.url(dict(SITE, largeFiles=R2), "image/vtium-demo-debian-aarch64.erofs"),
+                         "https://files.example/vtium-demo/image/vtium-demo-debian-aarch64.erofs")
+
+
+@unittest.skipUnless(NODE, "the page's tests need Node")
+class NetTest(unittest.TestCase):
+    def routes(self, site=SITE, search=""):
+        return choose(f"c.aptRoutes({json.dumps(site)}, {json.dumps(PAGE_URL)}, {json.dumps(search)})")
+
+    def test_routes_the_copys_host_to_the_copy_alone(self):
+        self.assertEqual(self.routes(), {"deb.debian.org": "https://vtium.github.io/vtium-demo/apt"})
+
+    def test_routes_to_a_changed_address(self):
+        self.assertEqual(self.routes(dict(SITE, largeFiles=R2)), {"deb.debian.org": R2 + "apt"})
+
+    def test_no_network_without_the_copy_or_with_net_0(self):
+        self.assertIsNone(self.routes(search="?net=0"))
+        debian = {k: v for k, v in SITE["debian"].items() if k != "apt"}
+        self.assertIsNone(self.routes(dict(SITE, debian=debian)))
+        self.assertIsNone(self.routes({k: v for k, v in SITE.items() if k != "debian"}))
+
+    def test_a_workers_spec(self):
+        spec = choose(f"c.netSpec(c.aptRoutes({json.dumps(SITE)}, {json.dumps(PAGE_URL)}, ''))")
+        self.assertEqual(spec, {"kind": "net", "backend": {"kind": "wisp", "servers": ["none:"],
+                                "routes": {"deb.debian.org": "https://vtium.github.io/vtium-demo/apt"}}})
+
+    def test_an_unrouted_host_is_refused_at_once(self):
+        # unkernel's Wisp backend opens each server with new WebSocket(url)
+        # and counts one whose constructor throws as unavailable at once,
+        # so a connection to a host the page does not route fails at once
+        # and nothing leaves the browser. Node's WebSocket follows the same
+        # standard as the browsers'.
+        got = choose("(() => { try { new WebSocket(c.NO_PROXY); return 'opened'; } "
+                     "catch (e) { return e.name; } })()")
+        self.assertEqual(got, "SyntaxError")
+
+
 class PageTest(unittest.TestCase):
     """What page.js passes unkernel, read from its text: the page itself
     runs only in a browser, which the headless run covers."""
@@ -121,8 +183,14 @@ class PageTest(unittest.TestCase):
             self.page = f.read()
 
     def test_the_root_boots_as_unkernels_distro_with_no_initramfs_of_the_pages(self):
-        self.assertIn("boot = { distro: rootDisk ?? url(files.root)", self.page)
+        self.assertIn("const root = largeFileUrl(site, files.root, location.href);", self.page)
+        self.assertIn("boot = { distro: rootDisk ?? root", self.page)
         self.assertNotIn("initrd: url(files.image),\n", self.page)
+
+    def test_the_root_boots_with_the_routes(self):
+        self.assertIn("state.routes = aptRoutes(site, location.href, location.search);", self.page)
+        self.assertIn("boot.net = plan.worker ? netSpec(state.routes) : sdk.fetchRoutes(undefined, state.routes);",
+                      self.page)
 
     def test_the_lock_comes_before_the_boot(self):
         claim = self.page.index("await claimDisk(diskLock(files.dataDisk))")

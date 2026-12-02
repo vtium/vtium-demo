@@ -26,6 +26,15 @@ same check as a download.
                 code and what build/boot.tsv says the boot reads; a
                 missing or unmeasured boot.tsv and a root without its
                 licence list stop the assembly
+    apt         with the Debian root, the site serves the copy of Debian
+                that build/mirror.py checks, with its licence list, which
+                sources.html links, and site.json names the host the page
+                routes to it; a copy whose signature fails stops the
+                assembly
+    large       site.json gives the large files' address: ./, the site
+                itself, by default, and the address --large-files names;
+                an address that is not https or does not end in / stops
+                the assembly
 """
 
 import gzip
@@ -44,7 +53,10 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "build"))
+sys.path.insert(0, HERE)
+import fakeapt  # noqa: E402
 import fetch  # noqa: E402
+import mirror  # noqa: E402
 import pages as site_py  # noqa: E402
 import serve  # noqa: E402
 
@@ -113,6 +125,10 @@ class Inputs:
         self.debian = None
         self.boot = "login\t30000000\nwelcome\t35000000\nmeasured\t2026-12-01\nvtium\t" + "c" * 40 + "\n"
         self.boot_path = os.path.join(tmp, "boot.tsv")
+        # The copy of Debian's archive (fakeapt.py), which a release with
+        # the Debian root needs, and the large files' address.
+        self.apt = None
+        self.large_files = site_py.LARGE_FILES
 
     def write(self, path, data):
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -158,8 +174,13 @@ class Inputs:
             self.write(os.path.join(self.page_dir, name), data)
 
     def assemble(self):
+        if self.apt:
+            self.apt.make()
         return site_py.assemble(self.release, self.site, self.out, "v1.0",
-                                pins_path=self.pins, page_dir=self.page_dir, boot_path=self.boot_path)
+                                pins_path=self.pins, page_dir=self.page_dir, boot_path=self.boot_path,
+                                large_files=self.large_files,
+                                mirror_pins=self.apt.pins if self.apt else os.path.join(self.tmp, "no-pins"),
+                                gnupghome=fakeapt.keys()["public"] if self.apt else None)
 
 
 class SiteTest(unittest.TestCase):
@@ -354,12 +375,14 @@ class ServeTest(unittest.TestCase):
         self.assertNotIn("Cross-Origin-Embedder-Policy", h)
 
 
+@unittest.skipUnless(fakeapt.GPG, "the Debian root's site needs gpg for its copy of Debian")
 class DebianTest(SiteTest):
     ROOT = b"\0" * 1024 + b"kwroot erofs"
 
     def setUp(self):
         super().setUp()
         self.inputs.debian = {site_py.DEBIAN_ROOT: self.ROOT, site_py.DEBIAN_LICENCES: LICENCES.encode()}
+        self.inputs.apt = fakeapt.Archive(os.path.join(self.inputs.tmp, "archive"))
 
     def test_site_json_gives_the_root_its_disk_and_its_first_visit(self):
         self.inputs.make()
@@ -406,6 +429,56 @@ class DebianTest(SiteTest):
     def test_stops_on_a_root_without_its_licence_list(self):
         del self.inputs.debian[site_py.DEBIAN_LICENCES]
         self.stops()
+
+    def test_the_site_serves_the_copy_of_debian(self):
+        self.inputs.make()
+        m = self.inputs.assemble()
+        apt = m["debian"]["apt"]
+        self.assertEqual(apt["host"], "deb.debian.org")
+        self.assertEqual(apt["path"], "apt")
+        self.assertEqual(apt["packages"], sorted(mirror.PACKAGES))
+        self.assertEqual(apt["bytes"], sum(len(d) for d in self.inputs.apt.debs.values()))
+        site = self.inputs.site
+        self.assertTrue(os.path.isfile(os.path.join(site, "apt/debian/dists/trixie/InRelease")))
+        for arch in ("arm64", "all"):
+            self.assertTrue(os.path.isfile(os.path.join(site, f"apt/debian/dists/trixie/main/binary-{arch}/Packages.xz")))
+        for name, data in self.inputs.apt.debs.items():
+            with open(os.path.join(site, "apt/debian", self.inputs.apt.filename(name)), "rb") as f:
+                self.assertEqual(f.read(), data)
+        with open(os.path.join(site, "apt/licences.tsv")) as f:
+            rows = [line.split("\t")[0] for line in f if not line.startswith("#")]
+        self.assertEqual(sorted(rows), sorted(mirror.PACKAGES))
+        with open(os.path.join(site, "sources.html")) as f:
+            self.assertIn('href="apt/licences.tsv"', f.read())
+
+    def test_stops_on_a_copy_whose_signature_fails(self):
+        self.inputs.apt.signer = "other"
+        self.inputs.make()
+        with self.assertRaises(mirror.MirrorError):
+            self.inputs.assemble()
+        self.assertFalse(os.path.exists(self.inputs.site))
+
+    def test_the_large_files_are_the_sites_by_default(self):
+        self.inputs.make()
+        self.assertEqual(self.inputs.assemble()["largeFiles"], "./")
+
+    def test_a_changed_large_files_address(self):
+        self.inputs.large_files = "https://files.example/vtium-demo/"
+        self.inputs.make()
+        m = self.inputs.assemble()
+        self.assertEqual(m["largeFiles"], "https://files.example/vtium-demo/")
+        with open(os.path.join(self.inputs.site, "site.json")) as f:
+            self.assertEqual(json.load(f)["largeFiles"], "https://files.example/vtium-demo/")
+        # The site still holds them, ready to upload to that address.
+        self.assertTrue(os.path.isfile(os.path.join(self.inputs.site, "image", site_py.DEBIAN_ROOT)))
+        self.assertTrue(os.path.isfile(os.path.join(self.inputs.site, "apt/debian/dists/trixie/InRelease")))
+
+    def test_stops_on_a_large_files_address_that_is_not_https_ending_in_a_slash(self):
+        for base in ("http://files.example/", "https://files.example/vtium-demo", "files/", ""):
+            self.inputs.large_files = base
+            self.inputs.make()
+            with self.assertRaises(site_py.SiteError, msg=base):
+                self.inputs.assemble()
 
     def test_the_repositorys_measurement_reads(self):
         boot = site_py.read_boot_reads(site_py.BOOT_READS)

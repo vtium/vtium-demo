@@ -32,7 +32,11 @@ demo.py builds the root in these steps, with the functions below:
    demo's users and groups join Debian's, and Debian's lines stay as they
    are. /usr/sbin/init leads to busybox. stage_distro names the root for
    unkernel's base in /usr/lib/kw-distro and /usr/lib/kw-image, so that the
-   base keeps the visitor's changes on the data disk.
+   base keeps the visitor's changes on the data disk. mirror.py's
+   stage_lists puts apt's lists of the site's copy of Debian in
+   /var/lib/apt/lists, and a debian.sources that names only that copy's
+   suite in place of Debian's, so apt in the guest installs the review's
+   packages with no apt-get update.
 6. licence_rows gives every file and link that demo.py did not stage to
    the Debian package that owns it, as dpkg's lists name it, or to the
    component a root row of licences.tsv names.

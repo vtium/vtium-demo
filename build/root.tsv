@@ -24,6 +24,13 @@
 # libraries vtium needs that trixie-slim lacks, busybox, which serves as init,
 # and locales-all, from which the root takes the folders of the locale mode
 # scripts' locales.
+#
+# The rows after them are the site's copy of Debian (build/mirror.py), which
+# the root's apt installs from: trixie's InRelease at the snapshot, whose
+# signature mirror.py checks against `key` and whose indexes the root also
+# carries as apt's lists, and the seven packages of fonts that vtium's review
+# needs. The root installs none of them. A package's licence is the one its
+# copyright file states; the index's files state none of their own.
 archive	https://deb.debian.org/debian
 snapshot	https://snapshot.debian.org/archive/debian/20261116T000000Z
 suite	trixie
@@ -33,3 +40,11 @@ deb	busybox-static	1:1.37.0-6+b9	https://deb.debian.org/debian/pool/main/b/busyb
 deb	libxkbcommon0	1.7.0-2	https://deb.debian.org/debian/pool/main/libx/libxkbcommon/libxkbcommon0_1.7.0-2_arm64.deb	866888d3cfeb32388dd88a2615c4f78ebf8dd7b272821a83494cba260d8fa7d1	MIT	https://snapshot.debian.org/package/libxkbcommon/1.7.0-2/
 deb	xkb-data	2.42-1	https://deb.debian.org/debian/pool/main/x/xkeyboard-config/xkb-data_2.42-1_all.deb	196ff18533382f64e057ea49df2bb486bd4275a4cc0917361edb560b8756dada	MIT AND HPND	https://snapshot.debian.org/package/xkeyboard-config/2.42-1/
 deb	locales-all	2.41-12+deb13u4	https://deb.debian.org/debian/pool/main/g/glibc/locales-all_2.41-12+deb13u4_arm64.deb	25578c11f51455767ae629791e2c7be8e9581e5c9e004b99a18f3a3efd0fefb3	LGPL-2.1-or-later	https://snapshot.debian.org/package/glibc/2.41-12+deb13u4/
+file	debian-trixie-inrelease	13.7-20261116	https://snapshot.debian.org/archive/debian/20261116T000000Z/dists/trixie/InRelease	0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675	none stated: Debian's index of its archive	https://snapshot.debian.org/archive/debian/20261116T000000Z/dists/trixie/
+deb	fonts-dejavu-mono	2.37-8	https://deb.debian.org/debian/pool/main/f/fonts-dejavu/fonts-dejavu-mono_2.37-8_all.deb	3003e98a5debfdeadc7040a7f715fe9fe6fb67f68deacf6049b54e30f07fc014	Bitstream-Vera AND GPL-2.0-or-later	https://snapshot.debian.org/package/fonts-dejavu/2.37-8/
+deb	fonts-dejavu-core	2.37-8	https://deb.debian.org/debian/pool/main/f/fonts-dejavu/fonts-dejavu-core_2.37-8_all.deb	86635b3d25b3655fc11cb3ecc3af59f0bf19643b02b94f2de48bd10253cdba12	Bitstream-Vera AND GPL-2.0-or-later	https://snapshot.debian.org/package/fonts-dejavu/2.37-8/
+deb	fonts-noto-core	20201225-2	https://deb.debian.org/debian/pool/main/f/fonts-noto/fonts-noto-core_20201225-2_all.deb	97978d09b68445fcf85342b106cd2e812d7813e3d5626f9884a5f344c3a55973	OFL-1.1 AND GPL-3.0-or-later	https://snapshot.debian.org/package/fonts-noto/20201225-2/
+deb	fonts-noto-mono	20201225-2	https://deb.debian.org/debian/pool/main/f/fonts-noto/fonts-noto-mono_20201225-2_all.deb	7636f002caeb4a4082f69e2d9b8eb89da6c50b9c67f55db84e68638049b06006	OFL-1.1 AND GPL-3.0-or-later	https://snapshot.debian.org/package/fonts-noto/20201225-2/
+deb	fonts-noto-cjk	1:20240730+repack1-1	https://deb.debian.org/debian/pool/main/f/fonts-noto-cjk/fonts-noto-cjk_20240730+repack1-1_all.deb	f5dc28a754e17327d99f0a612134d92c8dd6187314ae967cb77f25df60860139	OFL-1.1 AND GPL-3.0-or-later	https://snapshot.debian.org/package/fonts-noto-cjk/1:20240730+repack1-1/
+deb	fonts-noto-color-emoji	2.051-0+deb13u1	https://deb.debian.org/debian/pool/main/f/fonts-noto-color-emoji/fonts-noto-color-emoji_2.051-0+deb13u1_all.deb	03141cd51c0e9ff8ad858fcf2d8234f8a00ae4d7a0872df43a71519359c54e8c	OFL-1.1 AND Apache-2.0	https://snapshot.debian.org/package/fonts-noto-color-emoji/2.051-0+deb13u1/
+deb	fonts-jetbrains-mono	2.304+ds-5	https://deb.debian.org/debian/pool/main/f/fonts-jetbrains-mono/fonts-jetbrains-mono_2.304+ds-5_all.deb	a3b42e1de29a93d8e78ae14ea6898a4534af5838ce946234ec3d8c7ab8ac271d	Apache-2.0 AND GPL-3.0-or-later	https://snapshot.debian.org/package/fonts-jetbrains-mono/2.304+ds-5/

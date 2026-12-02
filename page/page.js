@@ -13,6 +13,12 @@
 // without it and says so. The page asks the guest to write its changes out
 // when the page is hidden.
 //
+// The guest's network has one host, deb.debian.org, which unkernel's fetch
+// routes answer from the site's copy of Debian (choose.js aptRoutes()), so
+// apt in the guest installs the review's packages from the site. Any other
+// host fails at once. The root and the copy come from site.json's
+// largeFiles, the site itself unless they moved (choose.js largeFileUrl()).
+//
 // The CPU image draws with vtium's CPU path on unkernel's framebuffer. The
 // GPU image draws with vtium's GPU path: unkernel gives the guest a
 // virtio-gpu card whose 3D commands its GL renderer runs on a WebGL2
@@ -29,7 +35,9 @@
 // when it first takes control. window.vtiumDemo holds the page's state,
 // for whoever checks that the page boots.
 
-import { chooseCpus, chooseFlavour, dataDiskSpec, diskLock, fallBack, flavourFiles } from "./choose.js";
+import {
+  aptRoutes, chooseCpus, chooseFlavour, dataDiskSpec, diskLock, fallBack, flavourFiles, largeFileUrl, netSpec,
+} from "./choose.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -74,6 +82,9 @@ const state = {
   // The Debian root's data disk: { name, held (this tab has its lock),
   // backend, skipped (why unkernel booted without it, or null) }, or null.
   disk: null,
+  // The hosts the guest's network routes, host -> base URL, or null for no
+  // network.
+  routes: null,
   // What the Debian root's boot has read: { root, block }. root is the
   // bytes unkernel fetched of the root, which it counts where the kernel
   // runs on the page's thread (null in a worker); block is the bytes the
@@ -426,8 +437,13 @@ async function start(site, sdk, files, plan) {
   rootDisk = null;
   if (files.root) {
     const data = dataDiskSpec(files, state.disk?.held, plan.worker);
-    if (!plan.worker) rootDisk = await sdk.openDistroDisk(url(files.root));
-    boot = { distro: rootDisk ?? url(files.root), ...(data ? { disks: [data] } : {}) };
+    const root = largeFileUrl(site, files.root, location.href);
+    if (!plan.worker) rootDisk = await sdk.openDistroDisk(root);
+    boot = { distro: rootDisk ?? root, ...(data ? { disks: [data] } : {}) };
+    // A worker takes its network as a spec; on the page's thread the
+    // routes alone, with no backend behind them.
+    state.routes = aptRoutes(site, location.href, location.search);
+    if (state.routes) boot.net = plan.worker ? netSpec(state.routes) : sdk.fetchRoutes(undefined, state.routes);
   }
   try {
     return await sdk.createKernel({
