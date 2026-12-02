@@ -14,9 +14,12 @@ vtium build.
                unpacked package, and a link inside a folder it copies stays
                a link
     checks     check_image.py's checks of the licence texts and of owners
-               and modes fail on an image that lacks them; the GPU image's
-               Mesa disk joins the image's entries at the path the image
-               mounts it at, so the licence check finds each of its files
+               and modes fail on an image that lacks them
+    mesa       check_image.py's mesa check fails on a GPU root that lacks
+               a library vtium opens, libgbm's backend, the library glvnd's
+               vendor file names, or any library one of those needs, to the
+               end, and on one whose vtium.conf lights the framebuffer; the GPU flavour has no Mesa disk and no initramfs, and
+               no build or release step, page or document names them
     tag        a clone of vtium's tag is used only at the tag's commit,
                with no change, and with a tag the pinned key signed
     commit     a clone of a vtium commit is used only at that commit, with
@@ -32,6 +35,7 @@ vtium build.
 import gzip
 import io
 import os
+import posixpath
 import shutil
 import struct
 import subprocess
@@ -49,6 +53,7 @@ import check_image  # noqa: E402
 import demo  # noqa: E402
 import fetch  # noqa: E402
 import flavours  # noqa: E402
+import gpu  # noqa: E402
 import newc  # noqa: E402
 
 
@@ -420,41 +425,146 @@ class CheckImageTest(unittest.TestCase):
             self.assertTrue(self.failures(check_image.check_modes, entries), (path, fields))
 
 
-@unittest.skipUnless(shutil.which("mkfs.erofs") and shutil.which("fsck.erofs"),
-                     "the disk's check needs erofs-utils")
-class DiskTest(unittest.TestCase):
-    """check_image.py reads the GPU image's disk with fsck.erofs, and its
-    files join the image's entries under gpu.MESA_MOUNT."""
+def elf_needing(*needed):
+    """A 64-bit little-endian ELF file whose dynamic section names needed,
+    in order, as NEEDED: a header, a string table, a dynamic section and the
+    section headers of a null section and those two."""
+    strings = b"\0"
+    offsets = []
+    for name in needed:
+        offsets.append(len(strings))
+        strings += name.encode() + b"\0"
+    dynamic = b"".join(struct.pack("<qQ", 1, at) for at in offsets) + struct.pack("<qQ", 0, 0)
+    str_at = 64
+    dyn_at = str_at + len(strings)
+    sh_at = dyn_at + len(dynamic)
+    header = (b"\x7fELF" + bytes([2, 1, 1]) + bytes(9)
+              + struct.pack("<HHIQQQIHHHHHH", 3, 183, 1, 0, 0, sh_at, 0, 64, 0, 0, 64, 3, 0))
 
-    def disk(self, tmp, files):
-        root = os.path.join(tmp, "root")
-        for rel, data in files.items():
-            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
-            with open(os.path.join(root, rel), "wb") as f:
-                f.write(data)
-        path = os.path.join(tmp, "mesa.erofs")
-        subprocess.run(["mkfs.erofs", "--quiet", "--all-root", path, root], check=True)
-        return path
+    def section(kind, offset, size, link):
+        return struct.pack("<IIQQQQIIQQ", 0, kind, 0, 0, offset, size, link, 0, 1, 0)
+    return (header + strings + dynamic + section(0, 0, 0, 0) + section(3, str_at, len(strings), 0)
+            + section(6, dyn_at, len(dynamic), 1))
 
-    def licences(self, rows):
-        text = "".join(f"{p}\tc\t1\tMIT\thttps://example.org/\n" for p in rows)
-        return [newc.Entry("usr", "dir", 0o755),
-                newc.Entry(check_image.LICENCE_LIST, "file", 0o644, data=text.encode())]
 
-    def test_the_disk_files_join_the_image_at_the_mount(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            got = check_image.disk_entries(self.disk(tmp, {"libEGL.so.1": b"egl",
-                                                           "dri/virtio_gpu_dri.so": b"dri"}))
-        files = {e.path: e.data for e in got if e.kind == "file"}
-        self.assertEqual(files, {"usr/lib/vtium-demo/gpu/libEGL.so.1": b"egl",
-                                 "usr/lib/vtium-demo/gpu/dri/virtio_gpu_dri.so": b"dri"})
+class MesaTest(unittest.TestCase):
+    """check_image.py's mesa check: the libraries vtium opens, the ones
+    they load by a file's name and every library each of them needs, to
+    the end, are in the GPU root where the dynamic loader looks."""
 
-    def test_the_licence_check_names_a_disk_file_with_no_row(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            disk = check_image.disk_entries(self.disk(tmp, {"libEGL.so.1": b"egl", "libgbm.so.1": b"gbm"}))
-        listed = [check_image.LICENCE_LIST, "usr/lib/vtium-demo/gpu/libEGL.so.1"]
-        failures = check_image.check_licences(self.licences(listed) + disk, None)
-        self.assertEqual(failures, ["/usr/lib/vtium-demo/gpu/libgbm.so.1 has no row in the licence list"])
+    LIB = gpu.LIBDIR
+
+    def root(self, drop=(), files=None):
+        """The entries of a small GPU root, with the paths of drop left out
+        and the files of files, path -> bytes, in place of its own."""
+        lib = self.LIB
+        own = {
+            f"{lib}/libEGL.so.1.1.0": elf_needing("libGLdispatch.so.0", "libc.so.6"),
+            f"{lib}/libGLdispatch.so.0": elf_needing("libc.so.6"),
+            f"{lib}/libEGL_mesa.so.0": elf_needing("libgallium-25.0.7.so", "libgbm.so.1"),
+            f"{lib}/libgbm.so.1.0.0": elf_needing("libdrm.so.2"),
+            f"{lib}/gbm/dri_gbm.so": elf_needing("libgallium-25.0.7.so"),
+            f"{lib}/libgallium-25.0.7.so": elf_needing("libLLVM.so.19.1", "libz.so.1"),
+            f"{lib}/libLLVM.so.19.1": elf_needing("libz3.so.4"),
+            f"{lib}/libz3.so.4": elf_needing(),
+            f"{lib}/libdrm.so.2": elf_needing(),
+            f"{lib}/libc.so.6": elf_needing(),
+            # In usr/lib, the third folder the loader looks in.
+            "usr/lib/libz.so.1": elf_needing(),
+            gpu.VENDOR_FILE: b'{"file_format_version": "1.0.0", "ICD": {"library_path": "libEGL_mesa.so.0"}}\n',
+            gpu.VTIUM_CONF: b"[rules]\ndisplay connector:platform-kwvirtio.0/Virtual-1 -> demo\n" + gpu.GPU_RULE,
+        }
+        own.update(files or {})
+        folders = {posixpath.dirname(p) for p in own} | {"usr/lib", "usr/share/glvnd"}
+        while any(posixpath.dirname(f) and posixpath.dirname(f) not in folders for f in folders):
+            folders |= {posixpath.dirname(f) for f in folders if posixpath.dirname(f)}
+        entries = [newc.Entry(f, "dir", 0o755) for f in sorted(folders)]
+        entries += [newc.Entry("lib", "link", 0o777, target="usr/lib")]
+        entries += [newc.Entry(f"{lib}/libEGL.so.1", "link", 0o777, target="libEGL.so.1.1.0"),
+                    newc.Entry(f"{lib}/libgbm.so.1", "link", 0o777, target="libgbm.so.1.0.0")]
+        entries += [newc.Entry(path, "file", 0o644, data=data) for path, data in own.items()]
+        return [e for e in entries if e.path not in drop]
+
+    def failures(self, entries):
+        return check_image.check_mesa(entries, None)
+
+    def test_elf_needed_reads_the_needed_names_in_order(self):
+        self.assertEqual(gpu.elf_needed(elf_needing("libz.so.1", "libc.so.6")), ["libz.so.1", "libc.so.6"])
+        self.assertEqual(gpu.elf_needed(elf_needing()), [])
+        with self.assertRaises(gpu.ElfError):
+            gpu.elf_needed(b"#!/bin/sh\n" + bytes(64))
+
+    def test_a_whole_root_passes(self):
+        self.assertEqual(self.failures(self.root()), [])
+
+    def test_fails_without_a_library_vtium_opens(self):
+        for rel in (f"{self.LIB}/libEGL.so.1.1.0", f"{self.LIB}/libgbm.so.1"):
+            self.assertTrue(any(gpu.EGL in f or gpu.GBM in f for f in self.failures(self.root(drop=[rel]))), rel)
+
+    def test_fails_without_the_gbm_backend(self):
+        self.assertEqual(self.failures(self.root(drop=[gpu.GBM_BACKEND])),
+                         [f"the root has no /{gpu.GBM_BACKEND}, libgbm's backend"])
+
+    def test_fails_without_the_library_the_vendor_file_names(self):
+        self.assertEqual(self.failures(self.root(drop=[f"{self.LIB}/libEGL_mesa.so.0"])),
+                         [f"/{gpu.VENDOR_FILE} names 'libEGL_mesa.so.0', which is no library the loader finds"])
+        self.assertEqual(self.failures(self.root(drop=[gpu.VENDOR_FILE])),
+                         [f"the root has no /{gpu.VENDOR_FILE}, through which glvnd's libEGL finds Mesa's"])
+
+    def test_fails_without_the_driver(self):
+        failures = self.failures(self.root(drop=[f"{self.LIB}/libgallium-25.0.7.so"]))
+        self.assertIn(f"/{self.LIB}/libEGL_mesa.so.0 needs libgallium-25.0.7.so, which is in none of the "
+                      "folders the loader looks in", failures)
+        self.assertIn(f"/{gpu.GBM_BACKEND} needs libgallium-25.0.7.so, which is in none of the "
+                      "folders the loader looks in", failures)
+
+    def test_follows_each_library_to_the_end(self):
+        self.assertEqual(self.failures(self.root(drop=[f"{self.LIB}/libz3.so.4"])),
+                         [f"/{self.LIB}/libLLVM.so.19.1 needs libz3.so.4, which is in none of the folders "
+                          "the loader looks in"])
+
+    def test_fails_on_a_vtium_conf_that_lights_the_framebuffer(self):
+        want = [f"/{gpu.VTIUM_CONF} does not turn the framebuffer off with 'display * -> off' in place of "
+                "'display * -> demo'"]
+        self.assertEqual(self.failures(self.root(files={gpu.VTIUM_CONF: b"[rules]\n" + gpu.CPU_RULE})), want)
+        self.assertEqual(self.failures(self.root(drop=[gpu.VTIUM_CONF])), want)
+
+    def test_the_checks_of_each_flavour(self):
+        self.assertIn("mesa", check_image.default_checks(flavours.GPU))
+        self.assertIn("sources", check_image.default_checks(flavours.GPU))
+        self.assertNotIn("mesa", check_image.default_checks(flavours.DEBIAN))
+        self.assertIn("sources", check_image.default_checks(flavours.DEBIAN))
+        cpu = check_image.default_checks(flavours.CPU)
+        self.assertFalse({"mesa", "distro", "apt", "sources", "reviewfonts"} & set(cpu), cpu)
+
+
+class NoMesaDiskTest(unittest.TestCase):
+    """The GPU flavour has no Mesa disk and no initramfs of its own: no
+    build or release step, no page and no document names them."""
+
+    # What the GPU flavour's disk and initramfs were called and how they
+    # were mounted.
+    GONE = ("vtium-demo-gpu-mesa", "gpu-aarch64.cpio", "Mesa disk", "Mesa's disk", "MESA_MOUNT",
+            "/dev/wda", "gpu-init", "mesa.erofs")
+
+    def files(self):
+        repo = os.path.join(HERE, "..")
+        names = ["Makefile", "README.md", "tests/check"]
+        for folder, suffixes in (("build", (".py", ".tsv", "resolve")), ("page", (".js", ".html")),
+                                 (".github/workflows", (".yml",))):
+            names += [f"{folder}/{n}" for n in sorted(os.listdir(os.path.join(repo, folder)))
+                      if n.endswith(suffixes)]
+        return {n: open(os.path.join(repo, n), encoding="utf-8").read() for n in names}
+
+    def test_no_build_or_release_step_names_the_mesa_disk(self):
+        found = [(name, word) for name, text in self.files().items() for word in self.GONE if word in text]
+        self.assertEqual(found, [])
+
+    def test_the_gpu_flavour_is_a_root_with_mesa(self):
+        self.assertTrue(flavours.GPU.root and flavours.GPU.mesa)
+        self.assertTrue(flavours.GPU.image.endswith(".erofs"))
+        self.assertFalse(flavours.DEBIAN.mesa)
+        self.assertFalse(hasattr(flavours.GPU, "disk"))
 
 
 class TagTest(unittest.TestCase):
@@ -731,7 +841,7 @@ class TreeTest(unittest.TestCase):
 
     def test_the_cpu_path_flavours_build_scroll_pan_and_the_gpu_flavour_does_not(self):
         # The maintainer chose scroll-pan for the demo's CPU path on
-        # 2026-12-01. The GPU flavour waits for card D6.
+        # 2026-12-01. The GPU root keeps the GPU image's features.
         want = {"cpu": "images bidi filters scroll-pan", "debian": "images bidi filters scroll-pan",
                 "gpu": "images bidi filters gpu"}
         for name, features in want.items():

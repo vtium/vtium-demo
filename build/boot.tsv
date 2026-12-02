@@ -21,3 +21,14 @@ login	42991616
 welcome	47153152
 measured	2026-12-01
 vtium	67910a7a7e4801628ced7ea6474508a2de5facdc
+#
+# The GPU root's rows start with gpu-, measured the same way with
+# ?gpu&worker=0 in headless Chromium with SwiftShader's WebGL2; two boots
+# fetched the same bytes, and a boot in a worker on four CPUs read as much
+# of its disks. vtium opens Mesa when it starts, so by the login
+# prompt the boot has read Mesa's libraries too, LLVM's above all: about
+# 45 MB more than the Debian root's boot.
+gpu-login	87818240
+gpu-welcome	89128960
+gpu-measured	2026-12-02
+gpu-vtium	6490bd9ee0468e1007ae9169ccf785e17544a464

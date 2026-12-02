@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
 """Checks a built demo image, as make check runs it.
 
-    check_image.py --vtium-src DIR [--vtium-bin DIR] [--disk DISK] IMAGE [CHECK...]
+    check_image.py --vtium-src DIR [--vtium-bin DIR] [--flavour NAME] IMAGE [CHECK...]
 
-IMAGE is an initramfs, a gzip compressed cpio archive, or the Debian
-flavour's root, an EROFS disk whose name ends in .erofs. The root's owners,
-modes and folders come from erofs.py, and its files from fsck.erofs, which
-checks that each decompresses as it extracts them.
-
-With --disk, the GPU image's Mesa disk, the disk's files join the image's
-at the path the image's /init mounts the disk at, as the guest sees them,
-so the checks read them too. fsck.erofs, from erofs-utils, checks the disk
-and unpacks it.
+IMAGE is an initramfs, a gzip compressed cpio archive, or the root of the
+Debian or the GPU flavour, an EROFS disk whose name ends in .erofs. The
+root's owners, modes and folders come from erofs.py, and its files from
+fsck.erofs, from erofs-utils, which checks that each decompresses as it
+extracts them. --flavour names IMAGE's flavour (build/flavours.py), which
+chooses the checks: by default debian for a root and cpu for an
+initramfs.
 
 The checks, all of them unless CHECK names some:
     licences  every file and link in the image has one row in its licence
@@ -45,17 +43,17 @@ The checks, all of them unless CHECK names some:
               and subordinate ids for the user in /etc/subuid and /etc/subgid
     init      each program busybox init's table, /etc/inittab, starts is a
               program in the image
-    distro    the Debian root only: its label is kwroot, /sbin/init leads to
+    distro    a Debian root only: its label is kwroot, /sbin/init leads to
               a program, it holds nothing under /usr/lib/kw, where
               unkernel's base puts its own layer, and /usr/lib/kw-distro and
               /usr/lib/kw-image name it for the base, which keeps the
               visitor's changes only for a root with a name
-    apt       the Debian root only: apt's lists for the site's copy of
+    apt       a Debian root only: apt's lists for the site's copy of
               Debian are there, InRelease and the unpacked arm64 and all
               indexes, each index with the SHA-256 and size InRelease gives
               it, and the root's apt sources name only that copy's suite
               and component at deb.debian.org (build/mirror.py)
-    sources   the Debian root only: each package of dpkg's status file has
+    sources   a Debian root only: each package of dpkg's status file has
               rows in the licence list, and each of them names the
               package's version in the status file and its source package
               at that source's exact version on snapshot.debian.org, as
@@ -63,8 +61,16 @@ The checks, all of them unless CHECK names some:
               and LGPL components that build/pages.py makes for
               sources.html from the licence list links each GPL or LGPL
               package at that address
+    mesa      the GPU root only: the libraries vtium opens, libEGL.so.1 and
+              libgbm.so.1, are files in the library folder; glvnd's vendor
+              file names Mesa's EGL, which is there; libgbm's backend
+              gbm/dri_gbm.so is there; and each library that any of them
+              names as NEEDED, and each that one of those names in turn, is
+              a file in one of the folders the dynamic loader looks in
+              (build/gpu.py), so vtium's GPU path loads whole; and its
+              vtium.conf turns the framebuffer off
     reviewfonts
-              the Debian root only: the review's font list names the
+              a Debian root only: the review's font list names the
               packages of the site's copy of Debian, and the download and
               installed sizes the root's apt lists give them; each font
               file the review's font sets name is a file in the root, which
@@ -79,6 +85,7 @@ check fails.
 import argparse
 import functools
 import gzip
+import json
 import os
 import posixpath
 import re
@@ -90,6 +97,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "build"))
 import demo  # noqa: E402
 import erofs  # noqa: E402
+import flavours  # noqa: E402
 import gpu  # noqa: E402
 import mirror  # noqa: E402
 import newc  # noqa: E402
@@ -394,21 +402,6 @@ def check_config(entries, _src, vtium_bin=None):
     return []
 
 
-def disk_entries(disk):
-    """The entries of the GPU image's Mesa disk at the path DISK, each at
-    the path it has once the image's /init mounts the disk at
-    gpu.MESA_MOUNT. fsck.erofs checks the disk as it unpacks it."""
-    with tempfile.TemporaryDirectory() as tmp:
-        root = os.path.join(tmp, "disk")
-        run = subprocess.run(["fsck.erofs", f"--extract={root}", disk], capture_output=True, text=True)
-        if run.returncode != 0:
-            sys.exit(f"check_image.py: fsck.erofs exits {run.returncode} on {disk}: {run.stderr.strip()}")
-        entries = newc.from_tree(root, {})
-    for e in entries:
-        e.path = f"{gpu.MESA_MOUNT}/{e.path}"
-    return entries
-
-
 def lookup(by_path, path):
     """The entry path names in the image, with the links on its way and at
     its end followed, or None."""
@@ -655,6 +648,71 @@ def check_reviewfonts(entries, _src):
     return failures
 
 
+def find_library(by_path, name):
+    """The path of the file the dynamic loader loads for the library name,
+    in the first of gpu.LOADER_DIRS that has it, or None."""
+    for folder in gpu.LOADER_DIRS:
+        e = lookup(by_path, f"{folder}/{name}")
+        if e is not None and e.kind == "file":
+            return f"{folder}/{name}"
+    return None
+
+
+def check_mesa(entries, _src):
+    """vtium's GPU path loads whole in the GPU root: the libraries vtium
+    opens, the ones they load by a file's name, and every library each of
+    them names as NEEDED, followed to its end; and the root's vtium.conf
+    turns the framebuffer off, so vtium draws on the virtio-gpu card's
+    display alone."""
+    by_path = {e.path: e for e in entries}
+    failures = []
+    conf = lookup(by_path, gpu.VTIUM_CONF)
+    lines = conf.data.splitlines(keepends=True) if conf is not None and conf.kind == "file" else []
+    if gpu.GPU_RULE not in lines or gpu.CPU_RULE in lines:
+        failures.append(f"/{gpu.VTIUM_CONF} does not turn the framebuffer off with "
+                        f"{gpu.GPU_RULE.decode().strip()!r} in place of {gpu.CPU_RULE.decode().strip()!r}")
+    start = []
+    for rel, what in ((gpu.EGL, "glvnd's libEGL, which vtium opens"),
+                      (gpu.GBM, "Mesa's libgbm, which vtium opens"),
+                      (gpu.GBM_BACKEND, "libgbm's backend")):
+        e = lookup(by_path, rel)
+        if e is None or e.kind != "file":
+            failures.append(f"the root has no /{rel}, {what}")
+        else:
+            start.append(rel)
+    vendor = lookup(by_path, gpu.VENDOR_FILE)
+    if vendor is None or vendor.kind != "file":
+        failures.append(f"the root has no /{gpu.VENDOR_FILE}, through which glvnd's libEGL finds Mesa's")
+    else:
+        try:
+            library = json.loads(vendor.data)["ICD"]["library_path"]
+        except (ValueError, KeyError, TypeError):
+            library = None
+        found = find_library(by_path, library) if isinstance(library, str) and "/" not in library else None
+        if found is None:
+            failures.append(f"/{gpu.VENDOR_FILE} names {library!r}, which is no library the loader finds")
+        else:
+            start.append(found)
+    seen = set()
+    while start:
+        rel = start.pop(0)
+        if rel in seen:
+            continue
+        seen.add(rel)
+        try:
+            needed = gpu.elf_needed(lookup(by_path, rel).data)
+        except gpu.ElfError as err:
+            failures.append(f"/{rel}: {err}")
+            continue
+        for name in needed:
+            found = find_library(by_path, name)
+            if found is None:
+                failures.append(f"/{rel} needs {name}, which is in none of the folders the loader looks in")
+            else:
+                start.append(found)
+    return failures
+
+
 def root_entries(image):
     """The entries of the Debian root at image, an EROFS disk, as newc
     entries with their data, and the disk's label."""
@@ -683,14 +741,23 @@ CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_m
           "texts": check_texts, "modes": check_modes, "review": check_review, "lang": check_lang,
           "welcome": check_welcome, "config": check_config, "init": check_init,
           "distro": check_distro, "apt": check_apt, "sources": check_sources,
-          "reviewfonts": check_reviewfonts}
+          "mesa": check_mesa, "reviewfonts": check_reviewfonts}
+# The checks of a Debian root alone, and the one of the GPU root alone.
+ROOT_CHECKS = ("distro", "apt", "sources", "reviewfonts")
+GPU_CHECKS = ("mesa",)
+
+
+def default_checks(flavour):
+    """The checks make check runs on an image of flavour, a Flavour."""
+    skip = (() if flavour.root else ROOT_CHECKS) + (() if flavour.mesa else GPU_CHECKS)
+    return [c for c in CHECKS if c not in skip]
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--vtium-src", required=True)
     parser.add_argument("--vtium-bin")
-    parser.add_argument("--disk")
+    parser.add_argument("--flavour", choices=sorted(flavours.FLAVOURS))
     parser.add_argument("image")
     parser.add_argument("checks", nargs="*")
     args = parser.parse_args()
@@ -698,19 +765,21 @@ def main():
         if name not in CHECKS:
             parser.error(f"no check {name}; the checks are {', '.join(CHECKS)}")
     root = args.image.endswith(".erofs")
+    flavour = flavours.named(args.flavour or ("debian" if root else "cpu"))
+    if flavour.root != root:
+        parser.error(f"the {flavour.name} flavour's image is {'an EROFS root' if flavour.root else 'an initramfs'}, "
+                     f"and {args.image} is not")
     label = None
     if root:
         entries, label = root_entries(args.image)
     else:
         with gzip.open(args.image) as f:
             entries = newc.read(f.read())
-    if args.disk:
-        entries += disk_entries(args.disk)
     checks = dict(CHECKS, config=functools.partial(check_config, vtium_bin=args.vtium_bin),
                   modes=functools.partial(check_modes, root=root),
                   distro=functools.partial(check_distro, label=label))
     failed = False
-    for name in args.checks or [c for c in CHECKS if root or c not in ("distro", "apt", "sources", "reviewfonts")]:
+    for name in args.checks or default_checks(flavour):
         failures = checks[name](entries, args.vtium_src)
         for line in failures:
             print(f"FAIL {name}: {line}")

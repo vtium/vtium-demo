@@ -75,7 +75,9 @@ path	usr/share/vtium/pointers.svg	vtium
 # Each file the package's dpkg list names takes that licence, the package's
 # version from dpkg's status file, and its source at that version on
 # snapshot.debian.org. A package of the root with no row stops the build,
-# and so does a row for a package the root lacks.
+# and so does a row for a package the root lacks, unless the GPU flavour's
+# root installs it: the rows of trixie's Mesa and the packages Mesa depends
+# on (build/root.py's MESA) serve that root alone.
 #   package  name  licence
 #
 # A root row gives a file of the root that no package's list names to a
@@ -119,10 +121,22 @@ package	libcap2	(BSD-3-Clause OR GPL-2.0-only) AND (BSD-3-Clause OR GPL-2.0-or-l
 package	libcrypt1	LGPL-2.1-or-later AND BSD-3-Clause AND BSD-2-Clause AND 0BSD AND LicenseRef-public-domain
 package	libdb5.3t64	Sleepycat AND BSD-3-Clause AND MS-PL AND (GPL-1.0-or-later OR Artistic-1.0-Perl) AND X11 AND LicenseRef-MIT-old AND LicenseRef-TCL-like AND LicenseRef-BSD-3-clause-fjord AND GPL-3.0-only AND Zlib AND (Artistic-1.0-Perl OR BSD-3-Clause) AND GPL-1.0-or-later
 package	libdebconfclient0	BSD-2-Clause AND GPL-2.0-or-later
+package	libdrm-amdgpu1	MIT
+package	libdrm-common	MIT
+package	libdrm2	MIT
+package	libedit2	BSD-3-Clause
+package	libegl-mesa0	MIT AND GPL-2.0-only AND (GPL-2.0-only OR MIT) AND GPL-1.0-or-later AND LicenseRef-BSD-3-google AND LicenseRef-Khronos AND Apache-2.0 AND BSL-1.0 AND LicenseRef-MLAA AND SGI-B-2.0 AND BSD-2-Clause
+package	libegl1	MIT AND Apache-2.0 AND LicenseRef-public-domain AND GPL-3.0-or-later AND BSD-1-Clause AND GPL-1.0-or-later
+package	libelf1t64	GPL-3.0-or-later AND (LGPL-3.0-or-later OR GPL-2.0-or-later) AND BSD-2-Clause AND GFDL-1.3-no-invariants-only AND LGPL-2.1-or-later AND GPL-3.0-or-later WITH Bison-exception-2.2
+package	libexpat1	MIT
+package	libffi8	MIT AND X11 AND GPL-2.0-or-later AND GPL-3.0-or-later AND (MPL-1.1 OR GPL-2.0-or-later OR LGPL-2.1-or-later) AND LicenseRef-public-domain AND GPL-1.0-or-later
+package	libgbm1	MIT AND GPL-2.0-only AND (GPL-2.0-only OR MIT) AND GPL-1.0-or-later AND LicenseRef-BSD-3-google AND LicenseRef-Khronos AND Apache-2.0 AND BSL-1.0 AND LicenseRef-MLAA AND SGI-B-2.0 AND BSD-2-Clause
 package	libgcc-s1	GPL-3.0-or-later WITH GCC-exception-3.1
+package	libglvnd0	MIT AND Apache-2.0 AND LicenseRef-public-domain AND GPL-3.0-or-later AND BSD-1-Clause AND GPL-1.0-or-later
 package	libgmp10	(GPL-2.0-or-later OR LGPL-3.0-or-later) AND GPL-3.0-or-later AND GPL-3.0-or-later WITH Bison-exception-2.2 AND GPL-2.0-or-later AND LGPL-3.0-or-later
 package	libhogweed6t64	(LGPL-3.0-or-later OR GPL-2.0-or-later) AND LGPL-2.0-or-later AND MIT AND GPL-2.0-or-later AND GPL-3.0-or-later WITH Autoconf-exception-3.0 AND LicenseRef-public-domain AND GPL-2.0-only AND LicenseRef-GAP AND LGPL-3.0-or-later
 package	liblastlog2-2	GPL-2.0-or-later AND GPL-2.0-only AND GPL-3.0-or-later AND LGPL-2.1-or-later AND LicenseRef-public-domain AND BSD-4-Clause AND MIT AND ISC AND BSD-3-Clause AND LicenseRef-BSLA AND LGPL-2.0-or-later AND BSD-2-Clause AND LGPL-3.0-or-later
+package	libllvm19	Apache-2.0 WITH LLVM-exception AND MIT AND BSD-3-Clause AND LicenseRef-solar-public-domain AND LicenseRef-Python
 package	liblz4-1	GPL-2.0-or-later AND BSD-2-Clause AND (BSD-2-Clause OR GPL-2.0-or-later)
 package	liblzma5	0BSD AND GPL-2.0-or-later AND LGPL-2.1-or-later AND FSFULLR AND GPL-3.0-or-later WITH Autoconf-exception-macro AND LicenseRef-none AND LicenseRef-public-domain AND LicenseRef-permissive-nowarranty AND FSFUL AND LicenseRef-noderivs
 package	libmd0	BSD-3-Clause AND LicenseRef-BSD-3-clause-Aaron-D-Gifford AND BSD-2-Clause AND LicenseRef-BSD-2-clause-NetBSD AND ISC AND Beerware AND LicenseRef-public-domain
@@ -137,6 +151,8 @@ package	libseccomp2	LGPL-2.1-only
 package	libselinux1	LicenseRef-public-domain AND GPL-2.0-only
 package	libsemanage-common	LGPL-2.1-or-later AND GPL-2.0-only
 package	libsemanage2	LGPL-2.1-or-later AND GPL-2.0-only
+package	libsensors-config	GPL-2.0-or-later AND LGPL-2.1-or-later AND GPL-2.0-only AND Linux-man-pages-copyleft
+package	libsensors5	GPL-2.0-or-later AND LGPL-2.1-or-later AND GPL-2.0-only AND Linux-man-pages-copyleft
 package	libsepol2	LGPL-2.1-or-later AND Zlib AND GPL-2.0-only AND GPL-2.0-or-later
 package	libsmartcols1	GPL-2.0-or-later AND GPL-2.0-only AND GPL-3.0-or-later AND LGPL-2.1-or-later AND LicenseRef-public-domain AND BSD-4-Clause AND MIT AND ISC AND BSD-3-Clause AND LicenseRef-BSLA AND LGPL-2.0-or-later AND BSD-2-Clause AND LGPL-3.0-or-later
 package	libsqlite3-0	LicenseRef-public-domain AND GPL-2.0-or-later
@@ -146,12 +162,30 @@ package	libsystemd0	LGPL-2.1-or-later AND CC0-1.0 AND GPL-2.0-only WITH Linux-sy
 package	libtinfo6	X11 AND BSD-3-Clause
 package	libudev1	LGPL-2.1-or-later AND CC0-1.0 AND GPL-2.0-only WITH Linux-syscall-note AND MIT AND LicenseRef-public-domain AND GPL-2.0-or-later
 package	libuuid1	GPL-2.0-or-later AND GPL-2.0-only AND GPL-3.0-or-later AND LGPL-2.1-or-later AND LicenseRef-public-domain AND BSD-4-Clause AND MIT AND ISC AND BSD-3-Clause AND LicenseRef-BSLA AND LGPL-2.0-or-later AND BSD-2-Clause AND LGPL-3.0-or-later
+package	libwayland-client0	X11
+package	libwayland-server0	X11
+package	libx11-6	MIT AND X11 AND MIT-open-group AND HPND AND HPND-sell-variant AND BSD-1-Clause
+package	libx11-data	MIT AND X11 AND MIT-open-group AND HPND AND HPND-sell-variant AND BSD-1-Clause
+package	libx11-xcb1	MIT AND X11 AND MIT-open-group AND HPND AND HPND-sell-variant AND BSD-1-Clause
+package	libxau6	MIT-open-group
+package	libxcb-dri3-0	X11
+package	libxcb-present0	X11
+package	libxcb-randr0	X11
+package	libxcb-shm0	X11
+package	libxcb-sync1	X11
+package	libxcb-xfixes0	X11
+package	libxcb1	X11
+package	libxdmcp6	MIT-open-group
 package	libxkbcommon0	MIT AND HPND
+package	libxml2	LicenseRef-MIT-1 AND ISC
+package	libxshmfence1	HPND-sell-variant
 package	libxxhash0	BSD-2-Clause AND GPL-2.0-or-later AND (BSD-2-Clause OR GPL-2.0-or-later)
+package	libz3-4	MIT AND GPL-2.0-or-later
 package	libzstd1	(BSD-3-Clause OR GPL-2.0-only) AND Zlib AND MIT AND GPL-2.0-only AND BSD-3-Clause
 package	login	GPL-2.0-or-later AND GPL-2.0-only AND GPL-3.0-or-later AND LGPL-2.1-or-later AND LicenseRef-public-domain AND BSD-4-Clause AND MIT AND ISC AND BSD-3-Clause AND LicenseRef-BSLA AND LGPL-2.0-or-later AND BSD-2-Clause AND LGPL-3.0-or-later
 package	login.defs	BSD-3-Clause AND GPL-1.0-only AND GPL-2.0-or-later
 package	mawk	GPL-2.0-only AND X11 AND CC-BY-3.0
+package	mesa-libgallium	MIT AND GPL-2.0-only AND (GPL-2.0-only OR MIT) AND GPL-1.0-or-later AND LicenseRef-BSD-3-google AND LicenseRef-Khronos AND Apache-2.0 AND BSL-1.0 AND LicenseRef-MLAA AND SGI-B-2.0 AND BSD-2-Clause
 package	mount	GPL-2.0-or-later AND GPL-2.0-only AND GPL-3.0-or-later AND LGPL-2.1-or-later AND LicenseRef-public-domain AND BSD-4-Clause AND MIT AND ISC AND BSD-3-Clause AND LicenseRef-BSLA AND LGPL-2.0-or-later AND BSD-2-Clause AND LGPL-3.0-or-later
 package	ncurses-base	X11 AND BSD-3-Clause
 package	ncurses-bin	X11 AND BSD-3-Clause

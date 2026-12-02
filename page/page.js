@@ -3,7 +3,8 @@
 // visit downloads, and on a click boots the image on unkernel and draws
 // vtium's screen on the canvas.
 //
-// The Debian root, which the page boots by default, is no initramfs:
+// The Debian root, which the page boots by default, and the GPU root,
+// which it boots for ?gpu, are no initramfs:
 // unkernel's base initramfs, which the kernel carries, mounts it read-only
 // as the lower layer of an overlay root, and unkernel reads it over HTTP
 // Range requests as the guest reads it. The overlay's upper layer lives on
@@ -16,14 +17,15 @@
 // The guest's network has one host, deb.debian.org, which unkernel's fetch
 // routes answer from the site's copy of Debian (choose.js aptRoutes()), so
 // apt in the guest installs the review's packages from the site. Any other
-// host fails at once. The root and the copy come from site.json's
+// host fails at once. The roots and the copy come from site.json's
 // largeFiles, the site itself unless they moved (choose.js largeFileUrl()).
 //
-// The CPU image draws with vtium's CPU path on unkernel's framebuffer. The
-// GPU image draws with vtium's GPU path: unkernel gives the guest a
-// virtio-gpu card whose 3D commands its GL renderer runs on a WebGL2
-// context of the page, and attaches the image's Mesa disk, which it reads
-// over HTTP Range requests as the guest reads it.
+// The CPU image and the Debian root draw with vtium's CPU path on
+// unkernel's framebuffer. The GPU root draws with vtium's GPU path:
+// unkernel gives the guest a virtio-gpu card whose 3D commands its GL
+// renderer runs on a WebGL2 context of the page, and Mesa's virgl driver in
+// the root drives the card. The root's Mesa is read by range like the rest
+// of the root, as vtium opens it.
 //
 // The page boots as unkernel.dev boots (choose.js chooseCpus()): where the
 // page is cross-origin isolated, the kernel runs in a Web Worker, with
@@ -79,20 +81,20 @@ const state = {
   // Why the page fell back from its first plan, or null.
   fellBack: null,
   memoryMiB: null,
-  // The Debian root's data disk: { name, held (this tab has its lock),
+  // The root's data disk: { name, held (this tab has its lock),
   // backend, skipped (why unkernel booted without it, or null) }, or null.
   disk: null,
   // The hosts the guest's network routes, host -> base URL, or null for no
   // network.
   routes: null,
-  // What the Debian root's boot has read: { root, block }. root is the
+  // What the root's boot has read: { root, block }. root is the
   // bytes unkernel fetched of the root, which it counts where the kernel
   // runs on the page's thread (null in a worker); block is the bytes the
   // guest read from its disks.
   read: null,
 };
 window.vtiumDemo = state;
-// The Debian root as the page opened it on its own thread, whose counters
+// The root as the page opened it on its own thread, whose counters
 // say what unkernel fetched of it, or null.
 let rootDisk = null;
 
@@ -284,15 +286,16 @@ function describe(site, choice, files) {
   if (choice.flavour === "debian") {
     p.append("This page boots Debian 13 with vtium as its console: vtium draws with its CPU path. ",
       other("Boot the earlier image instead.", "?cpu"));
-    if (site.gpu) p.append(" ", other("Boot the GPU image.", "?gpu"));
+    if (site.gpu) p.append(" ", other("Boot it with Mesa, where vtium draws with its GPU path.", "?gpu"));
   } else if (choice.flavour === "gpu") {
-    p.append("This page boots the GPU image: vtium draws with its GPU path, through Mesa's virgl driver on your browser's WebGL2. ",
-      other("Boot the CPU image instead.", "?cpu"));
+    p.append("This page boots Debian 13 with Mesa and vtium as its console: vtium draws with its GPU path, "
+      + "through Mesa's virgl driver on your browser's WebGL2. ",
+      other(site.debian ? "Boot it without Mesa instead." : "Boot the CPU image instead.", site.debian ? "" : "?cpu"));
   } else if (choice.why === "no-webgl2") {
-    p.append("This page boots the CPU image, because this browser gives no WebGL2 context for the GPU image: vtium draws with its CPU path.");
+    p.append("This page boots the CPU image, because this browser gives no WebGL2 context for the GPU root: vtium draws with its CPU path.");
   } else if (site.gpu) {
     p.append("This page boots the CPU image: vtium draws with its CPU path. ",
-      other("Boot the GPU image instead.", "?gpu"));
+      other("Boot the GPU root instead.", "?gpu"));
   } else {
     p.append("This page boots the demo image: vtium draws with its CPU path.");
   }
@@ -303,17 +306,14 @@ function describe(site, choice, files) {
 function describeSize(files) {
   if (files.root) {
     $("size").textContent = `A first visit downloads about ${megabytes(files.download)}: the kernel, `
-      + `the page code and the parts of the ${megabytes(files.rootBytes)} Debian root that the boot `
+      + `the page code${files.gpu ? ", unkernel's GL renderer" : ""} and the parts of the `
+      + `${megabytes(files.rootBytes)} ${files.gpu ? "root with Mesa" : "Debian root"} that the boot `
       + `reads, ${megabytes(files.boot.welcome)} of it by the welcome when measured on `
       + `${files.boot.measured}. A later visit takes the kernel and the page code from the browser's cache.`;
     return;
   }
-  $("size").textContent = files.disk
-    ? `A first visit downloads about ${megabytes(files.download)}, and then the parts of Mesa's `
-      + `${megabytes(files.diskBytes)} disk that the guest reads, as it reads them. `
-      + "A later visit takes the files from the browser's cache."
-    : `A first visit downloads about ${megabytes(files.download)}, `
-      + "and a later visit takes the files from the browser's cache.";
+  $("size").textContent = `A first visit downloads about ${megabytes(files.download)}, `
+    + "and a later visit takes the files from the browser's cache.";
 }
 
 // Boots the image on plan, and on a failure falls back as unkernel.dev
@@ -324,7 +324,7 @@ async function boot(site, sdk, files, plan) {
   $("boot").disabled = true;
   setStatus("Downloading...");
   // The SDK's memory for this device (2048 MiB on desktops, 512 on
-  // phones), and at least what the GPU image needs.
+  // phones), and at least what the GPU root needs.
   state.memoryMiB = Math.max(sdk.autoMemoryMiB({ mobile: sdk.isMobile() }).mib, files.memoryMiB ?? 0);
   if (files.dataDisk) {
     state.disk = { name: files.dataDisk, held: await claimDisk(diskLock(files.dataDisk)), backend: null, skipped: null };
@@ -425,14 +425,11 @@ async function start(site, sdk, files, plan) {
       abort.abort(new Error("the kernel worker did not report back within 20 s"));
     }, WORKER_WATCHDOG_MS);
   }
-  const gpu = files.disk ? {
-    gl: true,
-    gpu: true,
-    disks: [{ kind: "http", url: url(files.disk), readOnly: true }],
-  } : {};
-  // The Debian root: no initramfs of the page's own, so the kernel boots
-  // its base, which mounts the root. On the page's thread the page opens
-  // the root itself, so that it can read what unkernel fetched of it.
+  // The GPU root: unkernel's GL renderer and its virtio-gpu card.
+  const gpu = files.gpu ? { gl: true, gpu: true } : {};
+  // A root: no initramfs of the page's own, so the kernel boots its base,
+  // which mounts the root. On the page's thread the page opens the root
+  // itself, so that it can read what unkernel fetched of it.
   let boot = { initrd: url(files.image) };
   rootDisk = null;
   if (files.root) {
@@ -442,7 +439,7 @@ async function start(site, sdk, files, plan) {
     boot = { distro: rootDisk ?? root, ...(data ? { disks: [data] } : {}) };
     // A worker takes its network as a spec; on the page's thread the
     // routes alone, with no backend behind them.
-    state.routes = aptRoutes(site, location.href, location.search);
+    state.routes = aptRoutes(site, location.href, location.search, state.flavour);
     if (state.routes) boot.net = plan.worker ? netSpec(state.routes) : sdk.fetchRoutes(undefined, state.routes);
   }
   try {
@@ -510,12 +507,12 @@ function show(vm, sdk) {
   let counted = 0;
   const draw = (now) => {
     if (state.phase !== "running") return;
-    // What the Debian root's boot has read, once a second.
+    // What a root's boot has read, once a second.
     if (state.disk && now - counted > 1000) {
       counted = now;
       state.read = { root: rootDisk?.stats?.bytes ?? null, block: vm.stats().block?.bytesRead ?? null };
     }
-    // The GPU image: the virtio-gpu card's scanout, while a 3D resource is
+    // The GPU root: the virtio-gpu card's scanout, while a 3D resource is
     // on it; null means none is, and the framebuffer shows instead.
     const scanout = vm.gl?.gpu?.scanout;
     let resized = false;
