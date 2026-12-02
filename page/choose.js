@@ -1,28 +1,51 @@
-// Which image the launch page boots. It has no access to the page, so a
-// test runs it under Node with no browser.
+// Which image the launch page boots, and the data disk that keeps the
+// visitor's changes. It has no access to the page, so a test runs it under
+// Node with no browser (tests/test_page.py).
 //
-// The page boots the GPU image when the site carries one and the browser
-// can give unkernel a WebGL2 context, and the CPU image otherwise. A query
-// parameter chooses: ?cpu boots the CPU image, and ?gpu the GPU image even
-// without WebGL2, in which case vtium draws with its CPU path there.
+// The page boots the Debian root when the site carries one. Otherwise it
+// boots the GPU image when the site carries one and the browser can give
+// unkernel a WebGL2 context, and the CPU image otherwise. A query parameter
+// chooses: ?cpu boots the CPU image, ?gpu the GPU image even without
+// WebGL2, in which case vtium draws with its CPU path there, and ?debian
+// the Debian root.
 
-// The image the page boots: { flavour, why }. flavour is "cpu" or "gpu";
-// why is "asked" (a query parameter chose), "no-gpu" (the site carries no
-// GPU image), "no-webgl2" (the browser gave no WebGL2 context) or "webgl2"
-// (the browser has WebGL2, so the GPU image).
+// The image the page boots: { flavour, why }. flavour is "debian", "cpu"
+// or "gpu"; why is "asked" (a query parameter chose), "debian" (the site
+// carries the Debian root, which the page boots unless asked otherwise),
+// "no-gpu" (the site carries no GPU image), "no-webgl2" (the browser gave
+// no WebGL2 context) or "webgl2" (the browser has WebGL2, so the GPU
+// image).
 export function chooseFlavour(site, search, webgl2) {
   const query = new URLSearchParams(search);
   if (query.has("cpu")) return { flavour: "cpu", why: "asked" };
+  if (query.has("gpu") && site.gpu) return { flavour: "gpu", why: "asked" };
+  if (site.debian) return { flavour: "debian", why: query.has("debian") ? "asked" : "debian" };
   if (!site.gpu) return { flavour: "cpu", why: "no-gpu" };
   if (query.has("gpu")) return { flavour: "gpu", why: "asked" };
   if (!webgl2) return { flavour: "cpu", why: "no-webgl2" };
   return { flavour: "gpu", why: "webgl2" };
 }
 
-// What the page needs to boot a flavour of site.json: the image, the disk
-// or null, the guest memory or null for unkernel's own choice, and the
-// bytes a first visit downloads.
+// What the page needs to boot a flavour of site.json: the image (an
+// initramfs) or the root (the Debian root, read by range), the disk or
+// null, the guest memory or null for unkernel's own choice, the bytes a
+// first visit downloads, and for the root the name of the data disk that
+// keeps the visitor's changes and what the boot read of it when measured.
 export function flavourFiles(site, flavour) {
+  if (flavour === "debian") {
+    const debian = site.debian;
+    return {
+      image: null,
+      root: debian.image.file,
+      rootBytes: debian.image.bytes,
+      disk: null,
+      diskBytes: 0,
+      dataDisk: debian.disk.name,
+      boot: debian.boot,
+      memoryMiB: null,
+      download: debian.download.bytes,
+    };
+  }
   if (flavour === "gpu") {
     const gpu = site.gpu;
     return {
@@ -34,6 +57,32 @@ export function flavourFiles(site, flavour) {
     };
   }
   return { image: site.image.file, disk: null, diskBytes: 0, memoryMiB: null, download: site.download.bytes };
+}
+
+// The Web Lock that one tab holds while it boots and runs with the data
+// disk name. unkernel's own page names its lock the same way, after its
+// store: kwdisk:kwdata.
+export function diskLock(name) {
+  return `kwdisk:${name}`;
+}
+
+// The data disk the page passes unkernel, or null for none. files is
+// flavourFiles()'s; held says whether this tab holds the disk's lock, and
+// worker whether the kernel runs in a worker. The disk lives in OPFS, the
+// browser's private file system, where the kernel runs in a worker, and in
+// IndexedDB on the page's thread, where OPFS cannot be written to at once.
+// It is optional: where the browser refuses the store, as a private window
+// may, unkernel boots without it and says why (skippedDisks).
+export function dataDiskSpec(files, held, worker) {
+  if (!files.dataDisk || !held) return null;
+  return {
+    kind: "data",
+    template: "bundled",
+    mode: "persistent",
+    backend: worker ? "opfs" : "idb",
+    name: files.dataDisk,
+    optional: true,
+  };
 }
 
 // How many CPUs the page boots, and whether the kernel runs in a Web

@@ -1,0 +1,23 @@
+# What a first visit's boot reads of the Debian root, which build/pages.py
+# puts into site.json, so that the launch page can say how much a first
+# visit downloads before it boots. unkernel reads the root over HTTP Range
+# requests as the guest reads it, so the figure is a measurement, not the
+# root's size.
+#
+# Measured in headless Chromium against make serve, with a fresh browser
+# profile and the page on its own thread (?worker=0), where the page opens
+# the root itself and reads the SDK's count of the bytes it fetched
+# (window.vtiumDemo.read.root, the root's HttpBase stats). The browser's own
+# count of the root's responses agreed to the byte, and a boot in a worker on
+# four CPUs fetched the same bytes. login is the count once it stopped
+# moving with vtium's login prompt on the screen; welcome the count once it
+# stopped moving after the login as demo, with the welcome drawn.
+#
+# Of login, 22.2 MB is two fonts read whole when vtium starts with its first
+# look's font set: Noto Sans CJK JP (12,402,688 bytes on the disk) and Noto
+# Color Emoji (9,814,016). Measure again when the root, the welcome or the
+# fonts change much.
+login	42991616
+welcome	47153152
+measured	2026-12-01
+vtium	67910a7a7e4801628ced7ea6474508a2de5facdc

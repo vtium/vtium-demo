@@ -1,0 +1,142 @@
+"""make test: the launch page's choices, page/choose.js, run under Node with
+no browser.
+
+    flavour    the page boots the Debian root when the site carries it,
+               and ?cpu and ?gpu still boot the initramfs images; without
+               the root it chooses as before
+    files      the Debian root's files name the root, its data disk and
+               what the boot reads, and no initramfs
+    disk       the data disk lives in OPFS where the kernel runs in a
+               worker and in IndexedDB on the page's thread, named for the
+               root, and optional, so a browser that refuses the store
+               boots without it; a tab without the disk's lock gets no
+               disk; the lock is named after the disk
+    page       the page passes the root as unkernel's distro and no
+               initramfs of its own, holds the lock before it boots, and
+               syncs the guest's disks when the page is hidden
+
+Node runs choose.js as a module; a machine without Node skips these tests.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PAGE = os.path.join(HERE, "..", "page")
+CHOOSE = os.path.join(PAGE, "choose.js")
+NODE = shutil.which("node")
+
+SITE = {
+    "image": {"file": "image/vtium-demo-aarch64.cpio.gz", "bytes": 50},
+    "download": {"bytes": 60},
+    "debian": {
+        "image": {"file": "image/vtium-demo-debian-aarch64.erofs", "bytes": 78},
+        "disk": {"name": "vtium-demo-0123456789abcdef"},
+        "boot": {"login": 30, "welcome": 35, "measured": "2026-12-01", "vtium": "c" * 40},
+        "download": {"bytes": 40},
+    },
+}
+GPU = {"image": {"file": "image/gpu.cpio.gz"}, "disk": {"file": "image/gpu.erofs", "bytes": 9},
+       "memoryMiB": 1024, "download": {"bytes": 70}}
+
+
+def choose(expression):
+    """The value of a JavaScript expression over choose.js's exports, which
+    it reaches as c."""
+    script = (f"const c = await import({json.dumps('file://' + os.path.abspath(CHOOSE))});\n"
+              f"process.stdout.write(JSON.stringify({expression}));\n")
+    done = subprocess.run([NODE, "--input-type=module", "-e", script], capture_output=True, text=True, check=True)
+    return json.loads(done.stdout)
+
+
+@unittest.skipUnless(NODE, "the page's tests need Node")
+class FlavourTest(unittest.TestCase):
+    def flavour(self, site, search="", webgl2=True):
+        return choose(f"c.chooseFlavour({json.dumps(site)}, {json.dumps(search)}, {json.dumps(webgl2)})")
+
+    def test_the_debian_root_is_the_default(self):
+        self.assertEqual(self.flavour(SITE), {"flavour": "debian", "why": "debian"})
+        self.assertEqual(self.flavour(dict(SITE, gpu=GPU)), {"flavour": "debian", "why": "debian"})
+        self.assertEqual(self.flavour(SITE, "?debian"), {"flavour": "debian", "why": "asked"})
+
+    def test_cpu_and_gpu_still_boot_the_initramfs_images(self):
+        self.assertEqual(self.flavour(SITE, "?cpu"), {"flavour": "cpu", "why": "asked"})
+        self.assertEqual(self.flavour(dict(SITE, gpu=GPU), "?gpu"), {"flavour": "gpu", "why": "asked"})
+        # A site without the GPU image boots the root for ?gpu.
+        self.assertEqual(self.flavour(SITE, "?gpu"), {"flavour": "debian", "why": "debian"})
+
+    def test_a_site_without_the_root_chooses_as_before(self):
+        old = {k: v for k, v in SITE.items() if k != "debian"}
+        self.assertEqual(self.flavour(old), {"flavour": "cpu", "why": "no-gpu"})
+        self.assertEqual(self.flavour(dict(old, gpu=GPU)), {"flavour": "gpu", "why": "webgl2"})
+        self.assertEqual(self.flavour(dict(old, gpu=GPU), webgl2=False), {"flavour": "cpu", "why": "no-webgl2"})
+
+
+@unittest.skipUnless(NODE, "the page's tests need Node")
+class DiskTest(unittest.TestCase):
+    def files(self, flavour="debian"):
+        return choose(f"c.flavourFiles({json.dumps(SITE)}, {json.dumps(flavour)})")
+
+    def spec(self, held, worker, flavour="debian"):
+        return choose(f"c.dataDiskSpec(c.flavourFiles({json.dumps(SITE)}, {json.dumps(flavour)}), "
+                      f"{json.dumps(held)}, {json.dumps(worker)})")
+
+    def test_the_roots_files(self):
+        f = self.files()
+        self.assertIsNone(f["image"])
+        self.assertEqual(f["root"], "image/vtium-demo-debian-aarch64.erofs")
+        self.assertEqual(f["rootBytes"], 78)
+        self.assertEqual(f["dataDisk"], "vtium-demo-0123456789abcdef")
+        self.assertEqual(f["boot"]["welcome"], 35)
+        self.assertEqual(f["download"], 40)
+
+    def test_in_a_worker_the_disk_lives_in_opfs(self):
+        self.assertEqual(self.spec(True, True), {
+            "kind": "data", "template": "bundled", "mode": "persistent", "backend": "opfs",
+            "name": "vtium-demo-0123456789abcdef", "optional": True})
+
+    def test_on_the_pages_thread_the_disk_lives_in_indexeddb(self):
+        self.assertEqual(self.spec(True, False)["backend"], "idb")
+
+    def test_a_tab_without_the_lock_gets_no_disk(self):
+        self.assertIsNone(self.spec(False, True))
+        self.assertIsNone(self.spec(False, False))
+
+    def test_an_initramfs_image_gets_no_disk(self):
+        self.assertIsNone(self.spec(True, True, "cpu"))
+
+    def test_the_lock_is_named_after_the_disk(self):
+        self.assertEqual(choose('c.diskLock("vtium-demo-0123456789abcdef")'), "kwdisk:vtium-demo-0123456789abcdef")
+
+
+class PageTest(unittest.TestCase):
+    """What page.js passes unkernel, read from its text: the page itself
+    runs only in a browser, which the headless run covers."""
+
+    def setUp(self):
+        with open(os.path.join(PAGE, "page.js"), encoding="utf-8") as f:
+            self.page = f.read()
+
+    def test_the_root_boots_as_unkernels_distro_with_no_initramfs_of_the_pages(self):
+        self.assertIn("boot = { distro: rootDisk ?? url(files.root)", self.page)
+        self.assertNotIn("initrd: url(files.image),\n", self.page)
+
+    def test_the_lock_comes_before_the_boot(self):
+        claim = self.page.index("await claimDisk(diskLock(files.dataDisk))")
+        self.assertLess(claim, self.page.index("vm = await start(site, sdk, files, plan)"))
+        self.assertIn("navigator.locks.request(name, { ifAvailable: true }", self.page)
+
+    def test_the_guest_syncs_when_the_page_is_hidden(self):
+        self.assertIn('document.visibilityState === "hidden") sync()', self.page)
+        self.assertIn('window.addEventListener("pagehide", sync)', self.page)
+
+    def test_the_page_has_the_line_that_says_where_the_changes_go(self):
+        with open(os.path.join(PAGE, "index.html"), encoding="utf-8") as f:
+            self.assertIn('<p id="disk" hidden></p>', f.read())
+
+
+if __name__ == "__main__":
+    unittest.main()

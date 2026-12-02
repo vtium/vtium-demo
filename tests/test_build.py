@@ -48,6 +48,7 @@ sys.path.insert(0, HERE)
 import check_image  # noqa: E402
 import demo  # noqa: E402
 import fetch  # noqa: E402
+import flavours  # noqa: E402
 import newc  # noqa: E402
 
 
@@ -682,9 +683,9 @@ class TreeTest(unittest.TestCase):
         with open(os.path.join(self.src, "Makefile"), "w") as f:
             f.write(text)
 
-    def build(self, makefile):
-        """Runs build_tree on a checkout with makefile, and gives the
-        commands it ran, each as (argv, env), and the tree it checked."""
+    def build(self, makefile, flavour=None):
+        """Runs build_tree on a checkout with makefile for flavour, and gives
+        the commands it ran, each as (argv, env), and the tree it checked."""
         self.makefile(makefile)
         calls, checked = [], []
 
@@ -695,7 +696,7 @@ class TreeTest(unittest.TestCase):
         with mock.patch.object(demo.subprocess, "run", run), \
                 mock.patch.object(demo, "sysroot", lambda src, verb, arch: f"/sysroots/{arch}"), \
                 mock.patch.object(demo, "check_machine", checked.append):
-            quiet(demo.build_tree, self.src, os.path.join(self.tmp, "out"), self.tree)
+            quiet(demo.build_tree, self.src, os.path.join(self.tmp, "out"), self.tree, flavour)
         self.assertEqual(checked, [self.tree])
         return calls
 
@@ -724,9 +725,18 @@ class TreeTest(unittest.TestCase):
         self.assertFalse([k for k in env if "AARCH64" in k.upper() and k not in os.environ], env)
         # vtium's Makefile fetches the sysroot itself.
         self.assertEqual(self.fetches(calls), [])
-        for want in (f"FEATURES={demo.FEATURES}", f"FRITS={demo.FRITS}",
+        for want in (f"FEATURES={flavours.CPU.features}", f"FRITS={demo.FRITS}",
                      f"FRIT_LAYERS={demo.FRIT_LAYERS}", f"DESTDIR={self.tree}"):
             self.assertIn(want, args)
+
+    def test_the_cpu_path_flavours_build_scroll_pan_and_the_gpu_flavour_does_not(self):
+        # The maintainer chose scroll-pan for the demo's CPU path on
+        # 2026-12-01. The GPU flavour waits for card D6.
+        want = {"cpu": "images bidi filters scroll-pan", "debian": "images bidi filters scroll-pan",
+                "gpu": "images bidi filters gpu"}
+        for name, features in want.items():
+            args, _ = self.install_tree(self.build(FROM_ALPHA14, flavours.named(name)))
+            self.assertIn(f"FEATURES={features}", args, name)
 
     def test_the_x86_target_build_retargets_the_x86_64_build(self):
         calls = self.build(BEFORE_ALPHA14)
@@ -745,7 +755,7 @@ class TreeTest(unittest.TestCase):
         self.assertIn(f"CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER={wrap}/x86_64-unknown-linux-gnu-cc", args)
         self.assertIn(f"PKG_CONFIG_x86_64_unknown_linux_gnu={wrap}/x86_64-unknown-linux-gnu-pkg-config", args)
         self.assertIn("PKG_CONFIG_SYSROOT_DIR_x86_64_unknown_linux_gnu=/sysroots/amd64", args)
-        for want in (f"FEATURES={demo.FEATURES}", f"FRITS={demo.FRITS}",
+        for want in (f"FEATURES={flavours.CPU.features}", f"FRITS={demo.FRITS}",
                      f"FRIT_LAYERS={demo.FRIT_LAYERS}", f"DESTDIR={self.tree}"):
             self.assertIn(want, args)
         # The aarch64 sysroot is fetched before make install-tree runs.

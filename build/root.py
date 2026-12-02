@@ -30,7 +30,9 @@ demo.py builds the root in these steps, with the functions below:
 5. stage_guest stages the demo's guest/ files. Two of them replace
    Debian's: /etc/profile and /etc/hostname. The account files merge: the
    demo's users and groups join Debian's, and Debian's lines stay as they
-   are. /usr/sbin/init leads to busybox.
+   are. /usr/sbin/init leads to busybox. stage_distro names the root for
+   unkernel's base in /usr/lib/kw-distro and /usr/lib/kw-image, so that the
+   base keeps the visitor's changes on the data disk.
 6. licence_rows gives every file and link that demo.py did not stage to
    the Debian package that owns it, as dpkg's lists name it, or to the
    component a root row of licences.tsv names.
@@ -83,6 +85,16 @@ GSHADOW = "etc/gshadow"
 # The init that unkernel's base runs, and the demo's home folder.
 INIT = ("usr/sbin/init", "../bin/busybox")
 HOME = ("home/demo", (0o755, 1000, 1000))
+# The files that name the root for unkernel's base: the distribution's name,
+# which names the folder of the visitor's changes on the data disk,
+# /data/distros/NAME, and the image's id, which the base compares with the
+# id those changes were last used with. Without a name the base keeps no
+# change. unkernel's guest/README.md and .agents/data-disk.md say so.
+KW_DISTRO = "usr/lib/kw-distro"
+KW_IMAGE = "usr/lib/kw-image"
+DISTRO = "vtiumdemo"
+# What the base takes as a distribution's name.
+DISTRO_NAME = re.compile(r"^[a-z0-9]+$")
 
 
 class RootError(Exception):
@@ -384,6 +396,14 @@ def stage_guest(stage, guest):
     stage.link(*INIT, "vtium-demo")
     os.makedirs(stage.path(HOME[0]), exist_ok=True)
     return {HOME[0]: HOME[1]}
+
+
+def stage_distro(stage, vtium_rev, demo_rev):
+    """The files that name the root for unkernel's base: its name, DISTRO,
+    and an image id made of the vtium and vtium-demo commits it is built
+    from."""
+    stage.data(KW_DISTRO, (DISTRO + "\n").encode(), "vtium-demo")
+    stage.data(KW_IMAGE, f"{DISTRO}-{vtium_rev[:12]}-{demo_rev[:12]}\n".encode(), "vtium-demo")
 
 
 def replace_data(stage, rel, data):

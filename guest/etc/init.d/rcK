@@ -1,0 +1,14 @@
+#!/bin/sh
+# The demo's stop script, which busybox's init runs at poweroff and reboot,
+# before it stops every process.
+#
+# On unkernel's base, the kw layer's shutdown stops every process, leaves the
+# data disk /data clean and syncs, as unkernel's guest/README.md, "Adding a
+# distro", asks of a distribution's init. The initramfs images have no kw
+# layer and no data disk, and there the script makes every file system
+# read-only.
+
+if [ -x /usr/lib/kw/shutdown ]; then
+	exec /usr/lib/kw/shutdown
+fi
+exec umount -a -r

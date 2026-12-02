@@ -21,8 +21,9 @@ no vtium build.
                the files on this machine carry, and a changed
                SOURCE_DATE_EPOCH changes it; erofs.py reads back the owners
                and modes the packer gave; check_image.py's distro check
-               fails on a disk with another label, no /sbin/init, or a file
-               of unkernel's base layer
+               fails on a disk with another label, no /sbin/init, a file
+               of unkernel's base layer, or no name and image id for the
+               base in /usr/lib/kw-distro and /usr/lib/kw-image
 """
 
 import io
@@ -273,6 +274,15 @@ class GuestTest(unittest.TestCase):
         with self.assertRaises(rootfs.RootError):
             rootfs.stage_guest(self.stage, self.guest)
 
+    def test_the_root_names_itself_for_unkernels_base(self):
+        rootfs.stage_distro(self.stage, "a" * 40, "b" * 40)
+        name = read(self.root, rootfs.KW_DISTRO)
+        self.assertEqual(name, "vtiumdemo\n")
+        # The base reads the name's first line and takes only a-z and 0-9.
+        self.assertRegex(name.splitlines()[0], rootfs.DISTRO_NAME)
+        self.assertEqual(read(self.root, rootfs.KW_IMAGE), "vtiumdemo-aaaaaaaaaaaa-bbbbbbbbbbbb\n")
+        self.assertEqual(self.stage.component[rootfs.KW_DISTRO], "vtium-demo")
+
     def test_stops_on_a_new_user_with_an_id_debian_uses(self):
         with open(os.path.join(self.guest, "etc/passwd"), "a", encoding="utf-8") as f:
             f.write("clash:x:65534:65534::/:/bin/false\n")
@@ -407,7 +417,18 @@ class PackTest(unittest.TestCase):
         self.assertEqual(check_image.check_modes(entries, None, root=True), [])
         self.assertTrue(check_image.check_modes(entries, None))
 
+    def name_the_root(self, name=rootfs.DISTRO + "\n", image="vtiumdemo-test\n"):
+        for rel, text in ((rootfs.KW_DISTRO, name), (rootfs.KW_IMAGE, image)):
+            path = os.path.join(self.root, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if os.path.lexists(path):
+                os.remove(path)
+            if text is not None:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+
     def test_the_distro_check(self):
+        self.name_the_root()
         entries, label = self.entries()
         self.assertEqual(check_image.check_distro(entries, None, label=label), [])
         self.assertTrue(check_image.check_distro(entries, None, label="other"))
@@ -418,6 +439,22 @@ class PackTest(unittest.TestCase):
         entries, label = self.entries("kw.erofs")
         self.assertIn("/usr/lib/kw is in unkernel's base layer's folder /usr/lib/kw",
                       check_image.check_distro(entries, None, label=label))
+
+    def test_the_distro_check_fails_on_a_root_the_base_cannot_name(self):
+        self.name_the_root()
+        entries, label = self.entries()
+        self.assertEqual(check_image.check_distro(entries, None, label=label), [])
+        self.name_the_root(name="vtium-demo\n")
+        entries, label = self.entries("dash.erofs")
+        self.assertEqual(len(check_image.check_distro(entries, None, label=label)), 1)
+        self.assertIn("names no distribution", check_image.check_distro(entries, None, label=label)[0])
+        self.name_the_root(name=None)
+        entries, label = self.entries("noname.erofs")
+        self.assertIn("names no distribution", check_image.check_distro(entries, None, label=label)[0])
+        self.name_the_root(image=None)
+        entries, label = self.entries("noimage.erofs")
+        self.assertEqual(check_image.check_distro(entries, None, label=label),
+                         [f"/{rootfs.KW_IMAGE} names no image id"])
 
 
 if __name__ == "__main__":

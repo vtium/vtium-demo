@@ -21,7 +21,7 @@ Options:
 
 The steps:
 1. vtium's `make install-tree` stages the tree for aarch64-unknown-linux-gnu
-   with FEATURES='images bidi filters', and with the font sets of the locale
+   with the flavour's FEATURES (flavours.py), and with the font sets of the locale
    mode scripts beside the console's own: through INSTALL_TARGET when
    vtium's Makefile names it, as it does from alpha.14 on, and through
    X86_TARGET before that. Every program and library the tree stages must
@@ -70,9 +70,9 @@ HOST_TRIPLE = "x86_64-unknown-linux-gnu"
 LIBDIR = "usr/lib/aarch64-linux-gnu"
 VTIUM_URL = "https://github.com/vtium/vtium"
 
-# What vtium's make install-tree builds: the features the prototype showed,
-# and the console's font sets with those the locale mode scripts switch to.
-FEATURES = "images bidi filters"
+# The font sets vtium's make install-tree builds: the console's own, with
+# those the locale mode scripts switch to. Each flavour names its features
+# (flavours.py).
 FRITS = "terminus cullet-mono jetbrains-mono unifont-icons unscii-icons noto-arabic noto-cjk-jp noto-hebrew noto-indic"
 FRIT_LAYERS = "nerd-symbols nerd-symbols-small noto-emoji noto-emoji-small unifont arabic cjk-jp hebrew indic"
 
@@ -736,6 +736,7 @@ def build_debian_root(stage, src, tree, pins, components, rules, work, downloads
         root_pins = rootfs.read_pins()
         stage_debian_root(stage, src, tree, pins, root_pins, os.path.join(work, "inputs"), downloads,
                           rules, owners)
+        rootfs.stage_distro(stage, vtium_rev, demo_rev)
         packages, root_rules = rootfs.read_licences(os.path.join(HERE, "licences.tsv"))
         rows = rootfs.licence_rows(stage, root_rules)
         known = set(components) | set(root_pins) | set(pins)

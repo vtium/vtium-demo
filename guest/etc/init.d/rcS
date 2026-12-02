@@ -1,27 +1,52 @@
 #!/bin/sh
-# The demo image's start script, which busybox's init runs once before it
-# starts vtium. It mounts the kernel's file systems, makes the links to
-# busybox's commands, names the machine, and sets the keyboard layout and the
+# The demo's start script, which busybox's init runs once before it starts
+# vtium. It readies the system and then sets the keyboard layout and the
 # locale.
+#
+#   rcS [ROOT]
+#
+# ROOT, by default the root itself, is where the script finds unkernel's kw
+# layer and the demo's own programs. A test names a folder of stand-ins.
+#
+# The Debian root boots on unkernel's base initramfs, which has mounted
+# /dev, /proc, /sys, /run, /tmp and /data and put its kw layer on top of the
+# root, under /usr/lib/kw. There the script runs the kw layer's rc, which
+# mounts devpts and /dev/shm, makes the links in /dev and names the machine
+# from /etc/hostname, its welcome, which writes what the base says about the
+# root and the visitor's changes to the console, and its net, which brings up
+# eth0 by DHCP while the boot goes on. unkernel's guest/README.md, "Adding a
+# distro", says a distribution's init runs these three.
+#
+# The initramfs images have no kw layer. There the script mounts the
+# kernel's file systems itself, makes the links to busybox's commands and
+# names the machine.
 
-# busybox's --install reads /proc/self/exe, so /proc comes first.
-/usr/bin/busybox mount -t proc proc /proc
-/usr/bin/busybox --install -s
-mount -t sysfs sysfs /sys
-# devtmpfs gives the device nodes; on a kernel without it, mdev makes them.
-mount -t devtmpfs devtmpfs /dev || mdev -s
-mkdir -p /dev/pts /dev/shm
-mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts /dev/pts
-mount -t tmpfs -o mode=1777 tmpfs /dev/shm
-mount -t tmpfs -o mode=755 tmpfs /run
-# udev makes these links on other systems; bash's process substitution and
-# vtium-gallery need /dev/fd.
-[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
-[ -e /dev/stdin ] || ln -s fd/0 /dev/stdin
-[ -e /dev/stdout ] || ln -s fd/1 /dev/stdout
-[ -e /dev/stderr ] || ln -s fd/2 /dev/stderr
-hostname -F /etc/hostname
+root=${1:-}
+
+if [ -x "$root/usr/lib/kw/rc" ]; then
+	"$root/usr/lib/kw/rc"
+	"$root/usr/lib/kw/welcome"
+	"$root/usr/lib/kw/net" background
+else
+	# busybox's --install reads /proc/self/exe, so /proc comes first.
+	/usr/bin/busybox mount -t proc proc /proc
+	/usr/bin/busybox --install -s
+	mount -t sysfs sysfs /sys
+	# devtmpfs gives the device nodes; on a kernel without it, mdev makes them.
+	mount -t devtmpfs devtmpfs /dev || mdev -s
+	mkdir -p /dev/pts /dev/shm
+	mount -t devpts -o gid=5,mode=620,ptmxmode=666 devpts /dev/pts
+	mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+	mount -t tmpfs -o mode=755 tmpfs /run
+	# udev makes these links on other systems; bash's process substitution
+	# and vtium-gallery need /dev/fd.
+	[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
+	[ -e /dev/stdin ] || ln -s fd/0 /dev/stdin
+	[ -e /dev/stdout ] || ln -s fd/1 /dev/stdout
+	[ -e /dev/stderr ] || ln -s fd/2 /dev/stderr
+	hostname -F /etc/hostname
+fi
 # The keyboard layout and the locale, from the browser's language on the
 # kernel command line. vtium reads the layout when it starts, so this runs
 # before init starts vtium.
-/usr/lib/vtium-demo/set-lang
+"$root/usr/lib/vtium-demo/set-lang"
