@@ -360,8 +360,10 @@ class DiskTest(unittest.TestCase):
                 with open(fat, "rb") as f:
                     images.append(f.read())
             self.assertEqual(images[0], images[1])
-            # The FAT's boot sector: the hidden sectors before it, and its label.
+            # The FAT's boot sector: the hidden sectors before it, its fixed
+            # serial number and its label.
             self.assertEqual(struct.unpack_from("<I", images[0], 28)[0], vm.BOOT_START)
+            self.assertEqual(struct.unpack_from("<I", images[0], 39)[0], int(vm.BOOT_SERIAL, 16))
             self.assertIn(vm.BOOT_LABEL.encode(), images[0][:512])
             with open(installer, "w") as f:
                 f.write("#!/bin/sh\necho x | mcopy -i \"$2\" - ::ldlinux.sys\n")
