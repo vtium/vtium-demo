@@ -21,6 +21,11 @@ no browser.
                nothing else, for the Debian root and for the GPU root, ?net=0
                and a site without the copy give no network, and a worker's spec names a Wisp server the
                browser refuses at once, so an unrouted host is refused
+    layout     the page keeps every element page.js uses, sets its notes
+               on the boot in one panel marked with an information symbol,
+               and says how the demo works in sections that start closed;
+               its CSS loads nothing from another site and has a dark
+               color scheme
     page       the page passes the root as unkernel's distro and no
                initramfs of its own, from the large files' address, with
                the routes of the flavour it boots as a worker's spec or as
@@ -32,8 +37,10 @@ no browser.
 Node runs choose.js as a module; a machine without Node skips these tests.
 """
 
+import html.parser
 import json
 import os
+import re
 import shutil
 import subprocess
 import unittest
@@ -195,6 +202,122 @@ class NetTest(unittest.TestCase):
         got = choose("(() => { try { new WebSocket(c.NO_PROXY); return 'opened'; } "
                      "catch (e) { return e.name; } })()")
         self.assertEqual(got, "SyntaxError")
+
+
+class Element:
+    def __init__(self, tag, attrs, parent):
+        self.tag = tag
+        self.attrs = dict(attrs)
+        self.parent = parent
+        self.children = []
+        self.text = []
+
+    def all_text(self):
+        """The element's text, its children's included, with spaces
+        joined."""
+        parts = list(self.text)
+        for child in self.children:
+            parts.append(child.all_text())
+        return " ".join(" ".join(parts).split())
+
+    def walk(self):
+        yield self
+        for child in self.children:
+            yield from child.walk()
+
+    def ancestors(self):
+        e = self.parent
+        while e is not None:
+            yield e
+            e = e.parent
+
+
+class Tree(html.parser.HTMLParser):
+    """index.html as a tree of Elements."""
+
+    VOID = {"meta", "link", "br", "img", "input", "hr"}
+
+    def __init__(self, text):
+        super().__init__()
+        self.root = Element("#root", [], None)
+        self.at = self.root
+        self.feed(text)
+
+    def handle_starttag(self, tag, attrs):
+        e = Element(tag, attrs, self.at)
+        self.at.children.append(e)
+        if tag not in self.VOID:
+            self.at = e
+
+    def handle_startendtag(self, tag, attrs):
+        self.at.children.append(Element(tag, attrs, self.at))
+
+    def handle_endtag(self, tag):
+        e = self.at
+        while e is not self.root and e.tag != tag:
+            e = e.parent
+        if e is not self.root:
+            self.at = e.parent
+
+    def handle_data(self, data):
+        self.at.text.append(data)
+
+    def by_id(self, ident):
+        return next((e for e in self.root.walk() if e.attrs.get("id") == ident), None)
+
+
+class LayoutTest(unittest.TestCase):
+    """The launch page's markup and CSS, read from their text."""
+
+    def setUp(self):
+        with open(os.path.join(PAGE, "index.html"), encoding="utf-8") as f:
+            self.html = f.read()
+        self.tree = Tree(self.html)
+        with open(os.path.join(PAGE, "page.css"), encoding="utf-8") as f:
+            self.css = f.read()
+
+    def test_every_element_the_scripts_use_is_there(self):
+        with open(os.path.join(PAGE, "page.js"), encoding="utf-8") as f:
+            used = set(re.findall(r'\$\("([\w-]+)"\)', f.read()))
+        used |= set(re.findall(r'getElementById\("([\w-]+)"\)', self.html))
+        self.assertGreaterEqual(used, {"boot", "cpus", "disk", "display", "flavour", "hint", "log", "log-box",
+                                       "problems", "screen", "size", "start", "status", "unsupported", "versions"})
+        for ident in sorted(used):
+            self.assertIsNotNone(self.tree.by_id(ident), ident)
+
+    def test_the_notes_on_the_boot_sit_in_one_panel_with_an_information_symbol(self):
+        panel = self.tree.by_id("info")
+        self.assertIsNotNone(panel, "the page has no element with the id info")
+        self.assertIn("info", panel.attrs.get("class", "").split())
+        self.assertTrue(panel.attrs.get("aria-label"))
+        icons = [e for e in panel.walk() if "info-icon" in e.attrs.get("class", "").split()]
+        self.assertEqual(len(icons), 1)
+        self.assertEqual(icons[0].attrs.get("aria-hidden"), "true")
+        for ident in ("cpus", "size", "disk"):
+            self.assertIn(panel, list(self.tree.by_id(ident).ancestors()), ident)
+        # The panel hides with the start section in a browser that cannot run
+        # the demo.
+        self.assertIn(self.tree.by_id("start"), list(panel.ancestors()))
+        self.assertRegex(self.css, r"\.info\s*\{[^}]*border-radius")
+
+    def test_how_the_demo_works_opens_on_a_click(self):
+        details = [e for e in self.tree.root.walk() if e.tag == "details"]
+        how = [d for d in details
+               if any(c.tag == "summary" and c.all_text() == "How does this demo work?" for c in d.children)]
+        self.assertEqual(len(how), 1, "no closed section headed How does this demo work?")
+        self.assertNotIn("open", how[0].attrs)
+        text = " ".join(d.all_text() for d in details if d.attrs.get("id") != "log-box")
+        for words in ("Linux kernel", "WebAssembly", "Debian 13", "every pixel", "like a video", "unkernel",
+                      "real hardware", "vtium-review", "52 MB", "94 MB"):
+            self.assertIn(words, text)
+        for d in details:
+            self.assertNotIn("open", d.attrs, d.attrs.get("id"))
+
+    def test_the_css_loads_nothing_and_has_a_dark_scheme(self):
+        self.assertNotIn("@import", self.css)
+        self.assertNotRegex(self.css, r"url\(")
+        self.assertIn("@media (prefers-color-scheme: dark)", self.css)
+        self.assertNotRegex(self.html, r'(?:href|src)="(?:https?:)?//[^"]*\.(?:css|js|woff2?)"')
 
 
 class PageTest(unittest.TestCase):
