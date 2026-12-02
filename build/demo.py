@@ -58,6 +58,7 @@ import fetch  # noqa: E402
 import flavours  # noqa: E402
 import frames  # noqa: E402
 import gpu  # noqa: E402
+import mirror  # noqa: E402
 import newc  # noqa: E402
 import root as rootfs  # noqa: E402
 import versions  # noqa: E402
@@ -737,6 +738,10 @@ def build_debian_root(stage, src, tree, pins, components, rules, work, downloads
         stage_debian_root(stage, src, tree, pins, root_pins, os.path.join(work, "inputs"), downloads,
                           rules, owners)
         rootfs.stage_distro(stage, vtium_rev, demo_rev)
+        # apt's lists for the site's copy of Debian, so that apt in the
+        # guest knows its packages with no apt-get update.
+        mirror.stage_lists(stage, mirror.gather(downloads),
+                           lambda rel, data: rootfs.replace_data(stage, rel, data))
         packages, root_rules = rootfs.read_licences(os.path.join(HERE, "licences.tsv"))
         rows = rootfs.licence_rows(stage, root_rules)
         known = set(components) | set(root_pins) | set(pins)
@@ -748,7 +753,7 @@ def build_debian_root(stage, src, tree, pins, components, rules, work, downloads
         stage.data(LICENCE_LIST, licence_list(stage, dict(pins, **root_pins), components, vtium_rev,
                                               demo_rev, rows, packages), "vtium-demo")
         size = rootfs.pack(stage.root, owners, image, mtime)
-    except (fetch.PinError, rootfs.RootError) as e:
+    except (fetch.PinError, rootfs.RootError, mirror.MirrorError) as e:
         die(str(e))
     print(f"demo: {image}: {os.path.getsize(image)} bytes, {size} unpacked, "
           f"vtium {vtium_rev[:12]}, SOURCE_DATE_EPOCH {mtime}")

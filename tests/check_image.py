@@ -50,6 +50,11 @@ The checks, all of them unless CHECK names some:
               unkernel's base puts its own layer, and /usr/lib/kw-distro and
               /usr/lib/kw-image name it for the base, which keeps the
               visitor's changes only for a root with a name
+    apt       the Debian root only: apt's lists for the site's copy of
+              Debian are there, InRelease and the unpacked arm64 and all
+              indexes, each index with the SHA-256 and size InRelease gives
+              it, and the root's apt sources name only that copy's suite
+              and component at deb.debian.org (build/mirror.py)
 
 Each failure is a line that starts with FAIL, and the status is 1 when any
 check fails.
@@ -70,6 +75,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "build"))
 import demo  # noqa: E402
 import erofs  # noqa: E402
 import gpu  # noqa: E402
+import mirror  # noqa: E402
 import newc  # noqa: E402
 import root as rootfs  # noqa: E402
 
@@ -459,6 +465,45 @@ def check_distro(entries, _src, label=None):
     return failures
 
 
+def check_apt(entries, _src):
+    """apt in the Debian root knows the site's copy of Debian with no
+    apt-get update: its lists match InRelease, and its sources name the
+    copy's one suite."""
+    by_path = {e.path: e for e in entries}
+    suite = mirror.fetch.read_settings(mirror.PINS)["suite"]
+    prefix = f"{mirror.LISTS}/{mirror.HOST}_{mirror.ARCHIVE}_dists_{suite}_"
+    inrelease = by_path.get(prefix + "InRelease")
+    if inrelease is None or inrelease.kind != "file":
+        return [f"the root has no /{prefix}InRelease, so apt knows no package of the site's copy"]
+    failures = []
+    listed = mirror.release_files(inrelease.data.decode("utf-8", "replace"))
+    for arch in mirror.ARCHES:
+        index = mirror.index_path(arch, "Packages")
+        e = by_path.get(prefix + index.replace("/", "_"))
+        if e is None or e.kind != "file":
+            failures.append(f"the root has no list of {index}")
+        elif listed.get(index) != (mirror.hashlib.sha256(e.data).hexdigest(), len(e.data)):
+            failures.append(f"the root's list of {index} is not the one InRelease names")
+    sources = [e for e in entries if e.kind in ("file", "link")
+               and (e.path == "etc/apt/sources.list" or e.path.startswith("etc/apt/sources.list.d/"))]
+    if [e.path for e in sources] != [mirror.SOURCES]:
+        failures.append(f"the root's apt sources are {', '.join('/' + e.path for e in sources) or 'none'}, "
+                        f"not /{mirror.SOURCES} alone")
+    elif sources[0].kind != "file":
+        failures.append(f"/{mirror.SOURCES} is not a file")
+    else:
+        fields = {}
+        for line in sources[0].data.decode("utf-8", "replace").splitlines():
+            if line and not line.startswith("#") and ":" in line:
+                key, _, value = line.partition(":")
+                fields.setdefault(key, []).append(value.strip())
+        want = {"Types": ["deb"], "URIs": [f"http://{mirror.HOST}/{mirror.ARCHIVE}"], "Suites": [suite],
+                "Components": [mirror.COMPONENT], "Signed-By": [mirror.KEYRING]}
+        if fields != want:
+            failures.append(f"/{mirror.SOURCES} names {fields}, not {want}")
+    return failures
+
+
 def root_entries(image):
     """The entries of the Debian root at image, an EROFS disk, as newc
     entries with their data, and the disk's label."""
@@ -486,7 +531,7 @@ def root_entries(image):
 CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_machine,
           "texts": check_texts, "modes": check_modes, "review": check_review, "lang": check_lang,
           "welcome": check_welcome, "config": check_config, "init": check_init,
-          "distro": check_distro}
+          "distro": check_distro, "apt": check_apt}
 
 
 def main():
@@ -513,7 +558,7 @@ def main():
                   modes=functools.partial(check_modes, root=root),
                   distro=functools.partial(check_distro, label=label))
     failed = False
-    for name in args.checks or [c for c in CHECKS if root or c != "distro"]:
+    for name in args.checks or [c for c in CHECKS if root or c not in ("distro", "apt")]:
         failures = checks[name](entries, args.vtium_src)
         for line in failures:
             print(f"FAIL {name}: {line}")
