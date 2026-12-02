@@ -74,6 +74,12 @@ The checks, all of them unless CHECK names some:
               a batch list activates, or a path the list maps to a Debian
               package's path; and the root has the font service that
               /etc/inittab starts
+    reviewconf
+              the image's vtium.conf sets, at its top level, each setting
+              that vtium's tools/vt/config/vtium.conf, the review's own
+              vtium.conf, sets, as that file writes it, since the review's
+              pages run in the image's vtium and expect those settings, such
+              as font-ligatures=on for the ligatures page
 
 Each failure is a line that starts with FAIL, and the status is 1 when any
 check fails.
@@ -635,6 +641,46 @@ def check_reviewfonts(entries, _src):
     return failures
 
 
+REVIEW_CONF = "tools/vt/config/vtium.conf"
+
+
+def top_settings(text):
+    """The settings of a vtium.conf's top level, before its first section:
+    each key with its value, or None for a switch written as its bare
+    name, in the file's order."""
+    settings = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            break
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        settings.append((key.strip(), value.strip() if sep else None))
+    return settings
+
+
+def written(key, value):
+    return key if value is None else f"{key}={value}"
+
+
+def check_reviewconf(entries, src):
+    """The image's vtium.conf sets each setting of the review's own
+    vtium.conf, which make vt-accept gives vtium, as that file writes it."""
+    path = os.path.join(src, REVIEW_CONF)
+    if not os.path.isfile(path):
+        return [f"{src} has no {REVIEW_CONF}, the review's own vtium.conf"]
+    with open(path, encoding="utf-8") as f:
+        theirs = top_settings(f.read())
+    conf = next((e for e in entries if e.path == VTIUM_CONF and e.kind == "file"), None)
+    if conf is None:
+        return [f"the image has no /{VTIUM_CONF}"]
+    ours = dict(top_settings(conf.data.decode()))
+    return [f"/{VTIUM_CONF} does not set {written(key, value)}, which vtium's {REVIEW_CONF} sets "
+            f"for the review's pages" + (f" (it has {written(key, ours[key])})" if key in ours else "")
+            for key, value in theirs if key not in ours or ours[key] != value]
+
+
 def find_library(by_path, name):
     """The path of the file the dynamic loader loads for the library name,
     in the first of gpu.LOADER_DIRS that has it, or None."""
@@ -725,7 +771,7 @@ CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_m
           "texts": check_texts, "modes": check_modes, "review": check_review, "lang": check_lang,
           "welcome": check_welcome, "config": check_config, "init": check_init,
           "distro": check_distro, "apt": check_apt, "sources": check_sources,
-          "mesa": check_mesa, "reviewfonts": check_reviewfonts}
+          "mesa": check_mesa, "reviewfonts": check_reviewfonts, "reviewconf": check_reviewconf}
 # The check of the GPU root alone.
 GPU_CHECKS = ("mesa",)
 

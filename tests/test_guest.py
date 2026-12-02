@@ -11,6 +11,10 @@ vtium build.
                that set-lang writes; its rules light Virtual-1 and the
                Debian root's framebuffer, and the GPU root's copy turns the
                framebuffer off
+    reviewconf the demo's vtium.conf, and the GPU root's copy, set each
+               setting of the review's own vtium.conf, font-ligatures=on
+               among them; check_image.py's reviewconf check fails on one
+               left out, changed or set only in a section
     lang       check_image.py's lang check passes on locale mode scripts
                that agree with set-lang, and fails on one that does not
     welcome    the welcome at login: each greeting's script has a font in
@@ -35,8 +39,9 @@ vtium build.
                check_image.py's init check fails on a table that starts a
                program the image lacks
     review     vtium-review says which guides run in the image and what the
-               others need, refuses to run one that cannot, and walks the
-               pages that name vtium's acceptance font sets in the demo's;
+               others need, refuses to run one that cannot, walks the pages
+               that name vtium's acceptance font sets in the demo's, and
+               gives the pass 8 seconds for each answer;
                the builder takes the files of vtium's tools/vt that
                vtium-review runs, and check_image.py's review check fails on
                one that differs, is missing or is not vtium's
@@ -209,6 +214,50 @@ class ConfTest(unittest.TestCase):
         for locale in [v[0] for v in LOCALES.values()] + ["C.UTF-8"]:
             name, codeset = locale.split(".")
             self.assertTrue({f"{name}.utf8", name} & folders, locale)
+
+
+# The review's own vtium.conf, vtium's tools/vt/config/vtium.conf, as
+# alpha.13 and later write it, cut to its settings and one comment.
+REVIEW_CONF = ("# vtium's config for the VT review\n"
+               "font-ligatures=on\n\n# The Looks sizes page\nallow-window-ops\n")
+
+
+class ReviewConfTest(unittest.TestCase):
+    """The demo's vtium.conf sets what the review's own vtium.conf sets, so
+    that the review's pages, which run in the demo's vtium, draw as they
+    do under make vt-accept: the ligatures page's JetBrains Mono joins its
+    operators only while font-ligatures is on."""
+
+    def check(self, conf, review=REVIEW_CONF):
+        with tempfile.TemporaryDirectory() as src:
+            path = os.path.join(src, check_image.REVIEW_CONF)
+            os.makedirs(os.path.dirname(path))
+            with open(path, "w") as f:
+                f.write(review)
+            entries = [erofs.Entry("etc/vtium", "dir", 0o755),
+                       erofs.Entry(check_image.VTIUM_CONF, "file", 0o644, data=conf)]
+            return check_image.check_reviewconf(entries, src)
+
+    def test_each_image_sets_the_review_confs_settings(self):
+        data = read(VTIUM_CONF)
+        self.assertEqual(self.check(data), [])
+        self.assertEqual(self.check(gpu.vtium_conf(data, self.fail)), [])
+
+    def test_the_check_fails_on_a_setting_left_out_or_changed(self):
+        failures = self.check(b"version = 1\n")
+        self.assertEqual(len(failures), 2)
+        self.assertIn("font-ligatures=on", failures[0])
+        self.assertIn("allow-window-ops", failures[1])
+        failures = self.check(b"font-ligatures=off\nallow-window-ops\n")
+        self.assertEqual(len(failures), 1)
+        self.assertIn("(it has font-ligatures=off)", failures[0])
+        # A setting in a section is not the top level's.
+        self.assertEqual(len(self.check(b"allow-window-ops\n[look a]\nfont-ligatures=on\n")), 1)
+        self.assertEqual(self.check(b"version = 1\n", review="# nothing set\n"), [])
+
+    def test_the_check_fails_without_the_review_conf(self):
+        with tempfile.TemporaryDirectory() as src:
+            self.assertEqual(len(check_image.check_reviewconf([], src)), 1)
 
 
 class LangCheckTest(unittest.TestCase):
@@ -749,6 +798,19 @@ class ReviewTest(unittest.TestCase):
             self.assertIn(name, out)
         # The work folder is removed.
         self.assertFalse([n for n in os.listdir(self.tmp) if n.startswith("vtium-review.")])
+
+    def test_the_pass_waits_8_seconds_for_each_answer(self):
+        # The emulated machine answers a switch to a font set it has not
+        # loaded yet in more than accept.sh's default second.
+        self.write("review/accept.sh", "#!/bin/bash\necho \"wait ${ACCEPT_ANSWER_WAIT-unset}\"\n")
+        run = self.run_review("10")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("wait 8", run.stdout.splitlines())
+        os.environ["ACCEPT_ANSWER_WAIT"] = "2.5"
+        try:
+            self.assertIn("wait 2.5", self.run_review("10").stdout.splitlines())
+        finally:
+            del os.environ["ACCEPT_ANSWER_WAIT"]
 
     def test_the_builder_takes_what_vtium_review_runs(self):
         src = os.path.join(self.tmp, "src")
