@@ -8,33 +8,56 @@
 #   vtium-review guides        list the guides, and why a guide cannot run here
 #   vtium-review guide NAME    run the guide NAME's checks one step at a time
 #   vtium-review --check|--frits [PAGE...]
-#                              print the pages, or the font sets they use, and
-#                              draw nothing, as accept.sh does
+#                              print the pages, or the font sets they use and
+#                              the files each lacks, and draw nothing
 #   vtium-review --help        print this
 #
 # The acceptance pass is vtium's tools/vt/accept.sh with vtium's pages, which
 # the builder copies into /usr/share/vtium-demo/review. The pass needs no VT,
-# so it runs here as it runs in a vtium console anywhere. Three of the font
-# sets the pages switch to name fonts that the image does not carry, so
-# vtium-review walks those pages in the demo's own font sets instead:
-# acceptance-outline in noto-scripts, acceptance-bitmap in terminus and
-# acceptance-large in terminus-large. A page that needs another font set the
-# image lacks is a skip, and the pass says why. The pass is recorded in
-# ~/.local/state/vtium/acceptance, which lasts until the page reloads.
+# so it runs here as it runs in a vtium console anywhere. The pass is
+# recorded in ~/.local/state/vtium/acceptance.
+#
+# The pages' font sets name fonts by their paths on Arch Linux, and some of
+# those fonts are not in the image (vtium's ADR-1511 D7). On the Debian root,
+# which has apt, vtium-review offers to download them, once, before it walks
+# or lists pages whose font sets name a missing file: it names the fonts,
+# the download and installed sizes, where they come from, and that they stay
+# in this browser. /usr/share/vtium-demo/review-fonts.tsv lists them. On yes
+# it asks the demo's font service, /usr/lib/vtium-demo/review-fonts-service,
+# which runs as root, to install them, and shows the service's progress.
+#
+# vtium-review walks copies of the pages and font sets. In each copied font
+# set, a font path that review-fonts.tsv maps names Debian's path in its
+# place once Debian's file is there, so no vtium file changes. Three of the
+# font sets the pages switch to, acceptance-outline, acceptance-bitmap and
+# acceptance-large, are walked as written when vtium has them and their
+# fonts are there, which the font service sees to. Otherwise, after a no,
+# with no network, or when the download fails, which a line says, the pages
+# walk in the demo's own font sets in their place, as before: noto-scripts,
+# terminus and terminus-large. A page that needs another font set whose
+# files are missing is a skip, and the pass says why.
 #
 # A guide is a list of steps that say what to do and what to expect. A guide
 # that needs sudo, systemd, Python, a VT or a vtium checkout cannot run in the
 # image, and vtium-review guides says which of these each one needs.
 #
 # VTIUM_REVIEW_DIR, VTIUM_REVIEW_FONTS and VTIUM_REVIEW_CONF name another
-# review folder, font set folder and vtium.conf, for the tests.
+# review folder, font set folder and vtium.conf, for the tests;
+# VTIUM_REVIEW_ROOT stands in for / where vtium-review finds the font list,
+# the font service, apt-get and the fonts, and VTIUM_REVIEW_WAIT is how many
+# seconds the font service has to answer (20).
 set -u
 
 review=${VTIUM_REVIEW_DIR:-/usr/share/vtium-demo/review}
 fonts=${VTIUM_REVIEW_FONTS:-/etc/vtium/fonts}
 conf=${VTIUM_REVIEW_CONF:-/etc/vtium/vtium.conf}
+root=${VTIUM_REVIEW_ROOT:-}
+answer_wait=${VTIUM_REVIEW_WAIT:-20}
+list=$root/usr/share/vtium-demo/review-fonts.tsv
+service=$root/run/vtium-demo
 
-# vtium's acceptance font sets that the demo walks in a set of its own.
+# vtium's acceptance font sets that the demo walks in a set of its own when
+# it cannot walk them as written.
 declare -A swap=(
 	[acceptance-outline]=noto-scripts
 	[acceptance-bitmap]=terminus
@@ -49,6 +72,10 @@ die() {
 	printf 'vtium-review: %s\n' "$*" >&2
 	exit 2
 }
+
+# shellcheck source=guest/usr/lib/vtium-demo/review-fonts.sh
+. "$root/usr/lib/vtium-demo/review-fonts.sh" || die "cannot read the review's font list's functions"
+review_fonts_read "$list" 2>/dev/null || review_packages=()
 
 # The file of the font set NAME in the font set folder: the folder's own, or
 # the first category folder's, as vtium looks it up.
@@ -104,52 +131,201 @@ guide() {
 	exec /bin/bash "$review/checks/guide.sh" "$g"
 }
 
-# Copies the pages into WORK, with each page that names a swapped font set
-# naming the demo's set in its place, and stages what the pages that open
+# The files the font set FILE names that are not there, a path a line, as
+# accept.sh finds them: outline:, file: and bdf: sources as they are, a kbd:
+# source as the first file of its name in the console font folders, else
+# kbd:NAME.
+frit_missing() {
+	local line kind value d s found
+	while IFS= read -r line || [ -n "$line" ]; do
+		[[ $line =~ ^source=(outline|file|bdf|kbd):(.+)$ ]] || continue
+		kind=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
+		if [ "$kind" != kbd ]; then
+			[ -f "$root$value" ] || printf '%s\n' "$value"
+			continue
+		fi
+		found=
+		for d in /usr/share/kbd/consolefonts /usr/share/consolefonts /usr/lib/kbd/consolefonts; do
+			for s in '' .psf .psfu .psf.gz .psfu.gz; do
+				[ -n "$found" ] || [ ! -f "$root$d/$value$s" ] || found=1
+			done
+		done
+		[ -n "$found" ] || printf 'kbd:%s\n' "$value"
+	done <"$1"
+}
+
+# Whether the pages can switch to the font set NAME as written: vtium has
+# it, and none of the files of its copy in the pages folder WORK is missing.
+walkable() {
+	frit_file "$2" >/dev/null && [ -f "$1/sections/frits/$2.vtfrit" ] &&
+		[ -z "$(frit_missing "$1/sections/frits/$2.vtfrit")" ]
+}
+
+# One line that says why the review's fonts are not installed, and how the
+# pages walk without them.
+not_installed() {
+	printf 'vtium-review: the fonts are not installed: %s. The pages walk in the demo'\''s own font sets, and a page whose fonts are missing is a skip.\n' "$1"
+}
+
+# Asks the font service to install the review's fonts and shows its
+# progress until it answers ok or failed; fails with one line that says why.
+request_fonts() {
+	local fifo=$service/review-fonts status=$service/review-fonts.status
+	local tag=r$$x$RANDOM$RANDOM shown=1 ticks=0 line last lines
+	if [ ! -p "$fifo" ] || [ ! -w "$fifo" ]; then
+		not_installed "the demo's font service is not running"
+		return 1
+	fi
+	# The demo user may only write to the FIFO, and opening it to write
+	# waits for the service to read: as long as the service has to answer.
+	# shellcheck disable=SC2016 # the inner shell expands its own arguments
+	if ! timeout "$answer_wait" /bin/bash -c 'printf "install %s\n" "$1" >"$2"' vtium-review "$tag" "$fifo" \
+		2>/dev/null; then
+		not_installed "the demo's font service did not answer"
+		return 1
+	fi
+	printf 'Downloading and installing the fonts. This takes a few minutes.\n'
+	while :; do
+		# Whole lines only: read leaves out a last line still being written.
+		lines=()
+		[ -r "$status" ] && while IFS= read -r line; do lines+=("$line"); done <"$status"
+		if [ "${lines[0]:-}" = "request $tag" ]; then
+			last=${lines[${#lines[@]} - 1]}
+			for ((; shown < ${#lines[@]}; shown++)); do
+				case ${lines[shown]} in ok | 'failed: '*) ;; *) printf '  %s\n' "${lines[shown]}" ;; esac
+			done
+			case $last in
+			ok)
+				printf 'The fonts are installed, and vtium draws with them now.\n\n'
+				return 0
+				;;
+			'failed: '*)
+				not_installed "${last#failed: }"
+				return 1
+				;;
+			esac
+		elif [ $((ticks / 2)) -ge "$answer_wait" ]; then
+			not_installed "the demo's font service did not answer"
+			return 1
+		fi
+		# Half an hour at most.
+		if [ "$ticks" -ge 3600 ]; then
+			not_installed "the demo's font service did not finish in half an hour"
+			return 1
+		fi
+		sleep 0.5
+		ticks=$((ticks + 1))
+	done
+}
+
+# Before the pages named in the arguments are walked or listed: when apt is
+# here and their font sets name files that the review's packages hold and
+# that are missing, asks once whether to download them, and on yes has the
+# font service install them. WORK is a folder for a copy of each set.
+offer() {
+	local work=$1 name file missing=0 path answer
+	local -a count=(none one two three four five six seven eight nine ten eleven twelve)
+	shift
+	[ -x "$root/usr/bin/apt-get" ] && [ ${#review_packages[@]} -gt 0 ] || return 0
+	while IFS= read -r name; do
+		file=$review/sections/frits/$name.vtfrit
+		[ -f "$file" ] || continue
+		review_map_frit "$file" "$work/offer.vtfrit" "$root"
+		while IFS= read -r path; do
+			[ -z "${review_map[$path]:-}" ] || missing=$((missing + 1))
+		done < <(frit_missing "$work/offer.vtfrit")
+	done < <(ACCEPT_PAGES="$review/sections" /bin/bash "$review/accept.sh" --frits "$@" 2>/dev/null)
+	rm -f "$work/offer.vtfrit"
+	[ "$missing" -gt 0 ] || return 0
+	{
+		printf 'The review'\''s pages use fonts this demo does not carry: %s. ' "$review_fonts"
+		printf 'They are %s Debian 13 packages: %s MB to download, %s MB once installed. ' \
+			"${count[${#review_packages[@]}]:-${#review_packages[@]}}" \
+			"$(review_mb "$review_download")" "$(review_mb "$review_installed")"
+		printf 'They come from this site'\''s copy of Debian'\''s packages, checked against Debian'\''s signature, '
+		printf 'and they stay in this browser until you clear the site'\''s data.\n'
+	} | fold -s -w 80 | sed 's/ *$//'
+	printf 'Download them now? [y/N] '
+	read -r answer || answer=
+	case $answer in
+	[yY] | [yY][eE][sS]) request_fonts || true ;;
+	*) printf 'The pages walk in the demo'\''s own font sets, and a page whose fonts are missing is a skip.\n' ;;
+	esac
+}
+
+# Copies the pages into WORK and stages what the pages that open
 # vtium-config's TUI need: vtium, vtium-config, the font sets and vtium.conf.
+# Each copied font set names Debian's path for each font that
+# review-fonts.tsv maps, once Debian's file is there. Each page that names a
+# swapped font set that cannot be walked as written names the demo's set in
+# its place.
 stage_pages() {
-	local work=$1 from to file
+	local work=$1 from to file map=
 	{ cp "$review/blink.inc" "$review/mode.inc" "$work/" && cp -R "$review/sections" "$work/sections"; } ||
 		die "cannot copy the pages into $work"
+	for file in "$work"/sections/frits/*.vtfrit; do
+		[ -f "$file" ] || continue
+		review_map_frit "$file" "$file.new" "$root" && cat "$file.new" >"$file"
+		rm -f "$file.new"
+	done
+	mkdir -p "$work/stage/frits" "$work/stage/config"
+	cp -R "$fonts"/. "$work/stage/frits/"
 	for from in "${!swap[@]}"; do
+		! walkable "$work" "$from" || continue
 		to=${swap[$from]}
 		file=$(frit_file "$to") || die "the demo's font set $to is not in $fonts"
 		cp "$file" "$work/sections/frits/$to.vtfrit"
 		# For the TUI's pages: the demo's set under the name the page writes.
-		mkdir -p "$work/stage/frits"
 		sed "s/^name=.*/name=$from/" "$file" >"$work/stage/frits/$from.vtfrit"
+		map+="$from=$to "
 	done
 	# Each page names its font sets on a "# frits:" or "# font-switch:" line.
-	for file in "$work"/sections/*.sh; do
-		awk -v map="$(for from in "${!swap[@]}"; do printf '%s=%s ' "$from" "${swap[$from]}"; done)" '
-			BEGIN { n = split(map, pairs, " "); for (i = 1; i <= n; i++) { split(pairs[i], kv, "="); to[kv[1]] = kv[2] } }
-			/^# (frits|font-switch):/ { for (i = 3; i <= NF; i++) if ($i in to) $i = to[$i] }
-			{ print }' "$file" >"$file.new" && cat "$file.new" >"$file"
-		rm -f "$file.new"
-	done
-	mkdir -p "$work/stage/config"
-	cp -R "$fonts"/. "$work/stage/frits/"
+	if [ -n "$map" ]; then
+		for file in "$work"/sections/*.sh; do
+			awk -v map="$map" '
+				BEGIN { n = split(map, pairs, " "); for (i = 1; i <= n; i++) { split(pairs[i], kv, "="); to[kv[1]] = kv[2] } }
+				/^# (frits|font-switch):/ { for (i = 3; i <= NF; i++) if ($i in to) $i = to[$i] }
+				{ print }' "$file" >"$file.new" && cat "$file.new" >"$file"
+			rm -f "$file.new"
+		done
+	fi
 	cp "$conf" "$work/stage/config/vtium.conf"
 	ln -s /usr/bin/vtium "$work/stage/vtium"
 	ln -s /usr/bin/vtium-config "$work/stage/vtium-config"
 }
 
+# The pass, or with --check or --frits the pages or their font sets. With
+# --frits, each font set whose files are missing gets a line that names
+# them.
 accept() {
-	local work version features status
+	local work version features status mode='' names name gone
+	case ${1:-} in --check | --frits) mode=$1 && shift ;; esac
 	# Not /tmp: vtium refuses a font set in a folder that other users can write.
 	work=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME}/vtium-review.XXXXXX") || die "cannot make a folder for the pages"
 	# shellcheck disable=SC2064 # the folder's name is fixed now
 	trap "rm -rf -- $(printf %q "$work")" EXIT
+	[ "$mode" = --check ] || offer "$work" "$@"
 	stage_pages "$work"
 	version=$(vtium --version 2>/dev/null | sed -n '1s/^vtium //p')
 	features=$(vtium --version 2>/dev/null | sed -n 's/^features //p')
-	ACCEPT_LABEL="vtium-demo, vtium ${version:-unknown}" \
+	export ACCEPT_LABEL="vtium-demo, vtium ${version:-unknown}" \
 		ACCEPT_BINARY=/usr/bin/vtium ACCEPT_FEATURES="${features:-none}" \
 		ACCEPT_RENDER_PATH=cpu ACCEPT_PAGES="$work/sections" \
-		ACCEPT_VTIUM_CONF="$work/stage/config/vtium.conf" \
-		/bin/bash "$review/accept.sh" "$@"
+		ACCEPT_VTIUM_CONF="$work/stage/config/vtium.conf"
+	if [ "$mode" = --frits ]; then
+		names=$(/bin/bash "$review/accept.sh" --frits "$@")
+		status=$?
+		[ -z "$names" ] || printf '%s\n' "$names"
+		for name in $names; do
+			[ -f "$work/sections/frits/$name.vtfrit" ] || continue
+			gone=$(frit_missing "$work/sections/frits/$name.vtfrit" | paste -sd, - | sed 's/,/, /g')
+			[ -z "$gone" ] || printf 'the font set %s needs files this machine lacks: %s\n' "$name" "$gone"
+		done
+		return "$status"
+	fi
+	/bin/bash "$review/accept.sh" ${mode:+"$mode"} "$@"
 	status=$?
-	case ${1:-} in --check | --frits) ;; *) [ "$status" -ne 0 ] || /bin/bash "$review/feedback.sh" ;; esac
+	[ -n "$mode" ] || [ "$status" -ne 0 ] || /bin/bash "$review/feedback.sh"
 	return "$status"
 }
 

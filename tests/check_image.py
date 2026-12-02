@@ -55,6 +55,14 @@ The checks, all of them unless CHECK names some:
               indexes, each index with the SHA-256 and size InRelease gives
               it, and the root's apt sources name only that copy's suite
               and component at deb.debian.org (build/mirror.py)
+    reviewfonts
+              the Debian root only: the review's font list names the
+              packages of the site's copy of Debian, and the download and
+              installed sizes the root's apt lists give them; each font
+              file the review's font sets name is a file in the root, which
+              a batch list activates, or a path the list maps to a Debian
+              package's path; and the root has the font service that
+              /etc/inittab starts
 
 Each failure is a line that starts with FAIL, and the status is 1 when any
 check fails.
@@ -504,6 +512,90 @@ def check_apt(entries, _src):
     return failures
 
 
+REVIEW_FONTS = "usr/share/vtium-demo/review-fonts.tsv"
+# The lists that make fonts active for vtium: the batch file and the
+# packages' and root's list folders.
+BATCH_LISTS = re.compile(r"^(etc/vtium/batch\.conf|usr/share/vtium/batch\.d/[^/]+\.conf|etc/vtium/batch\.d/[^/]+\.conf)$")
+# A font set's source line that names a font file by its path.
+FONT_PATH = re.compile(r"^[a-z-]+=(?:outline|file|bdf):(/.+)$", re.M)
+
+
+def read_review_fonts(text):
+    """The rows of the review's font list: its packages, its sizes and its
+    map, Arch path -> Debian path."""
+    packages, sizes, paths = [], None, {}
+    for line in text.splitlines():
+        cols = line.split("\t")
+        if cols[0] == "package" and len(cols) == 2:
+            packages.append(cols[1])
+        elif cols[0] == "size" and len(cols) == 3:
+            sizes = (int(cols[1]), int(cols[2]))
+        elif cols[0] == "path" and len(cols) == 3:
+            paths[cols[1]] = cols[2]
+    return packages, sizes, paths
+
+
+def check_reviewfonts(entries, _src):
+    """The Debian root's offer of the review's fonts holds together: the
+    list's packages and sizes are the site's copy's, and every font the
+    review's font sets name is in the root and active, or is a package's."""
+    by_path = {e.path: e for e in entries}
+    listed = by_path.get(REVIEW_FONTS)
+    if listed is None or listed.kind != "file":
+        return [f"the root has no /{REVIEW_FONTS}"]
+    packages, sizes, paths = read_review_fonts(listed.data.decode("utf-8", "replace"))
+    failures = []
+    if sorted(packages) != sorted(mirror.PACKAGES):
+        failures.append(f"/{REVIEW_FONTS} names the packages {', '.join(packages)}, not the site's copy's "
+                        f"{', '.join(mirror.PACKAGES)}")
+    pins = mirror.fetch.read_pins(mirror.PINS)
+    suite = mirror.fetch.read_settings(mirror.PINS)["suite"]
+    want = {name: pins[name].version for name in mirror.PACKAGES if name in pins}
+    download = installed = 0
+    found = set()
+    for arch in mirror.ARCHES:
+        index = mirror.index_path(arch, "Packages").replace("/", "_")
+        e = by_path.get(f"{mirror.LISTS}/{mirror.HOST}_{mirror.ARCHIVE}_dists_{suite}_{index}")
+        if e is None:
+            continue
+        for block in re.split(rb"\n\n+", e.data):
+            name = re.match(rb"Package: (\S+)", block)
+            if not name or name.group(1).decode() not in want:
+                continue
+            fields = mirror.stanzas(block.decode("utf-8", "replace"))[0]
+            if fields.get("Version") == want[fields["Package"]] and fields["Package"] not in found:
+                found.add(fields["Package"])
+                download += int(fields["Size"])
+                installed += int(fields["Installed-Size"]) * 1024
+    if found != set(want):
+        failures.append(f"the root's apt lists lack {', '.join(sorted(set(want) - found))} at the pinned versions")
+    elif sizes != (download, installed):
+        failures.append(f"/{REVIEW_FONTS} gives the sizes {sizes}, and the root's apt lists "
+                        f"{(download, installed)}")
+    active = set()
+    for e in entries:
+        if e.kind == "file" and BATCH_LISTS.match(e.path):
+            active |= {line.strip() for line in e.data.decode("utf-8", "replace").splitlines()
+                       if line.strip().startswith("/")}
+    prefix = f"{demo.REVIEW}/sections/frits/"
+    frits = [e for e in entries if e.kind == "file" and e.path.startswith(prefix) and e.path.endswith(".vtfrit")]
+    if not frits:
+        failures.append(f"the root has none of the review's font sets in /{prefix}")
+    for e in sorted(frits, key=lambda e: e.path):
+        for path in FONT_PATH.findall(e.data.decode("utf-8", "replace")):
+            font = lookup(by_path, path.lstrip("/"))
+            if font is not None and font.kind == "file":
+                if path not in active:
+                    failures.append(f"/{e.path} names {path}, which no batch list in the root activates")
+            elif path not in paths:
+                failures.append(f"/{e.path} names {path}, which is neither in the root nor in "
+                                f"/{REVIEW_FONTS}'s map")
+    service = lookup(by_path, demo.REVIEW_SERVICE.lstrip("/"))
+    if service is None or service.kind != "file" or not service.mode & 0o111:
+        failures.append(f"the root has no font service {demo.REVIEW_SERVICE}")
+    return failures
+
+
 def root_entries(image):
     """The entries of the Debian root at image, an EROFS disk, as newc
     entries with their data, and the disk's label."""
@@ -531,7 +623,7 @@ def root_entries(image):
 CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_machine,
           "texts": check_texts, "modes": check_modes, "review": check_review, "lang": check_lang,
           "welcome": check_welcome, "config": check_config, "init": check_init,
-          "distro": check_distro, "apt": check_apt}
+          "distro": check_distro, "apt": check_apt, "reviewfonts": check_reviewfonts}
 
 
 def main():
@@ -558,7 +650,7 @@ def main():
                   modes=functools.partial(check_modes, root=root),
                   distro=functools.partial(check_distro, label=label))
     failed = False
-    for name in args.checks or [c for c in CHECKS if root or c not in ("distro", "apt")]:
+    for name in args.checks or [c for c in CHECKS if root or c not in ("distro", "apt", "reviewfonts")]:
         failures = checks[name](entries, args.vtium_src)
         for line in failures:
             print(f"FAIL {name}: {line}")

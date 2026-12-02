@@ -60,6 +60,7 @@ import frames  # noqa: E402
 import gpu  # noqa: E402
 import mirror  # noqa: E402
 import newc  # noqa: E402
+import reviewfonts  # noqa: E402
 import root as rootfs  # noqa: E402
 import versions  # noqa: E402
 
@@ -547,10 +548,11 @@ def stage_debs(stage, pins, inputs_dir, downloads):
     stage.share_copies("usr/lib/locale")
 
 
-def stage_fonts(stage, pins, downloads):
+def stage_fonts(stage, pins, downloads, extra=()):
     """The fonts, each release's licence text, and the list that activates
-    the fonts, so that vtium's font helper may read them."""
-    fonts = []
+    the fonts, so that vtium's font helper may read them. extra names fonts
+    already staged that the list activates too."""
+    fonts = list(extra)
     for name, family in NOTO_FAMILIES.items():
         archive = fetch.fetch(pins[name], downloads)
         for face in ("Regular", "Bold"):
@@ -572,8 +574,11 @@ def stage_fonts(stage, pins, downloads):
                "usr/share/licenses/noto-color-emoji/LICENSE", "noto-color-emoji-licence")
     batch = (
         "# The fonts the demo image carries for the font sets of vtium's locale mode\n"
-        "# scripts. vtium-demo's builder wrote this list, and vtium reads it beside\n"
-        "# /etc/vtium/batch.conf, so these fonts are active from the first start.\n\n"
+        + ("# scripts and of vtium's review. vtium-demo's builder wrote this list, and\n"
+           "# vtium reads it beside /etc/vtium/batch.conf, so these fonts are active from\n"
+           "# the first start.\n\n" if extra else
+           "# scripts. vtium-demo's builder wrote this list, and vtium reads it beside\n"
+           "# /etc/vtium/batch.conf, so these fonts are active from the first start.\n\n")
         + "".join(f"/{f}\n" for f in sorted(fonts))
     )
     stage.data(BATCH_LIST, batch.encode(), "vtium-demo")
@@ -592,6 +597,20 @@ def stage_from_vtium_source(stage, src, licence_rules):
             stage.file(os.path.join(scripts, name), f"{LOCALE_SCRIPTS}/{name}", "vtium")
     for rel in review_files(src):
         stage.file(os.path.join(src, "tools/vt", rel), f"{REVIEW}/{rel}", "vtium")
+
+
+INITTAB = "etc/inittab"
+REVIEW_SERVICE = "/usr/lib/vtium-demo/review-fonts-service"
+
+
+def without_review_service(table):
+    """busybox init's table without the line that starts the font service,
+    for the initramfs images, which have no apt for it to run."""
+    lines = table.decode().splitlines(keepends=True)
+    kept = [line for line in lines if line.startswith("#") or REVIEW_SERVICE not in line]
+    if len(kept) == len(lines):
+        die(f"guest/{INITTAB} starts no {REVIEW_SERVICE}")
+    return "".join(kept).encode()
 
 
 def stage_guest(stage, init="usr/bin/busybox", edits=None):
@@ -646,25 +665,27 @@ def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules, dis
     frames.stage_video(stage, lambda rel: classify(licence_rules, rel))
     stage_boing(stage, src, inputs_dir, licence_rules)
     if disk is None:
-        stage_guest(stage)
+        stage_guest(stage, edits={INITTAB: without_review_service})
     else:
         gpu.stage_disk(disk, stage, pins, inputs_dir, downloads, die)
         stage_guest(stage, init=gpu.INIT,
-                    edits={gpu.VTIUM_CONF: lambda data: gpu.vtium_conf(data, die)})
+                    edits={gpu.VTIUM_CONF: lambda data: gpu.vtium_conf(data, die),
+                           INITTAB: without_review_service})
 
 
 def stage_debian_root(stage, src, tree, pins, root_pins, inputs_dir, downloads, licence_rules, owners):
     """Stages the Debian flavour's root (build/root.py): trixie-slim's root,
     the packages vtium needs, vtium's tree and the files from vtium's
-    source, the locale folders, the fonts, the video, the Boing Ball and
-    the guest's files. owners gathers the owners and modes the packer
+    source, the locale folders, the fonts, with the review's fonts that no
+    Debian package holds (reviewfonts.py), the video, the Boing Ball and the
+    guest's files. owners gathers the owners and modes the packer
     gives."""
     rootfs.unpack_tarball(fetch.fetch(root_pins[rootfs.TARBALL], downloads), stage.root, owners)
     for name in rootfs.PACKAGES:
         rootfs.install_package(stage.root, owners, name, fetch.fetch(root_pins[name], downloads))
     stage_tree(stage, tree, licence_rules)
     rootfs.stage_locales(stage, root_pins, inputs_dir, downloads, LOCALES)
-    stage_fonts(stage, pins, downloads)
+    stage_fonts(stage, pins, downloads, reviewfonts.stage(stage, pins, inputs_dir, downloads))
     stage_from_vtium_source(stage, src, licence_rules)
     frames.stage_video(stage, lambda rel: classify(licence_rules, rel))
     stage_boing(stage, src, inputs_dir, licence_rules)

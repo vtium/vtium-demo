@@ -2,9 +2,13 @@
 # one vtium and starts it again whenever it exits, and runs rcK at poweroff
 # and reboot. vtium is given no VT, because the kernel the browser runs has
 # none, so it runs on a fake VT of its own and starts the login prompt
-# itself. The Debian root has no reboot command of its own, so Ctrl+Alt+Del
+# itself. On the Debian root init also keeps the font service running,
+# which installs the review's fonts when the demo user asks (vtium-review);
+# the builder leaves that line out of the initramfs images, which have no
+# apt. The Debian root has no reboot command of its own, so Ctrl+Alt+Del
 # runs busybox's.
 ::sysinit:/etc/init.d/rcS
 ::respawn:/usr/bin/vtium
+::respawn:/usr/lib/vtium-demo/review-fonts-service
 ::ctrlaltdel:/usr/bin/busybox reboot
 ::shutdown:/etc/init.d/rcK

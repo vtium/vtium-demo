@@ -1,0 +1,39 @@
+# The fonts vtium's review pages name that the demo image does not carry,
+# which the review offers to download (vtium's ADR-1511 D7). vtium-review
+# reads this list to make the offer and to map the review's font paths,
+# its root service reads it to install the packages and to map the same
+# paths, and the welcome reads the download's size. The image carries this
+# list, and the service installs nothing that it does not name.
+#
+#   fonts    the fonts' names, as the offer says them
+#   package  a Debian 13 package that the service installs from the site's
+#            copy of Debian; build/mirror.py's PACKAGES, which make test
+#            compares
+#   size     the packages' download size and installed size, in bytes, as
+#            the copy's Packages index gives them (Size, and Installed-Size
+#            in KiB times 1024); make check compares them with the root's
+#            apt lists
+#   path     a font file that the review's font sets name by its path on
+#            Arch Linux, then the path Debian's package installs it at; the
+#            review's font sets name the first, and the demo's copies of them
+#            name the second once that file is there
+#
+# The Terminus console fonts and Monoid Nerd Font Mono, which no Debian
+# package holds, are in the image at the paths the font sets name.
+fonts	DejaVu Sans Mono, Noto Sans and Noto Sans CJK, Noto Color Emoji and JetBrains Mono
+package	fonts-dejavu-mono
+package	fonts-dejavu-core
+package	fonts-noto-core
+package	fonts-noto-mono
+package	fonts-noto-cjk
+package	fonts-noto-color-emoji
+package	fonts-jetbrains-mono
+size	81420528	160738304
+path	/usr/share/fonts/TTF/DejaVuSansMono.ttf	/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf
+path	/usr/share/fonts/noto/NotoSansHebrew-Regular.ttf	/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf
+path	/usr/share/fonts/noto/NotoSansArabic-Regular.ttf	/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf
+path	/usr/share/fonts/noto/NotoSansDevanagari-Regular.ttf	/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf
+path	/usr/share/fonts/noto/NotoSansThai-Regular.ttf	/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf
+path	/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc	/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+path	/usr/share/fonts/noto/NotoColorEmoji.ttf	/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf
+path	/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf	/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf
