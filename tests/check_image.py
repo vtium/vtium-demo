@@ -26,14 +26,17 @@ The checks, all of them unless CHECK names some:
               their owners and modes, and /etc/shadow is Debian's, readable
               by the group shadow
     review    the image's VT review files are vtium's tools/vt files that
-              build/demo.py's REVIEW_FILES names, byte for byte, and no others
+              build/demo.py's REVIEW_FILES names, byte for byte, and no others,
+              and the page that vtium-review's mouse_page= names, which the
+              browser's roots skip for want of a mouse, is one of them
     lang      for each locale mode script in the image, the image's start
               script, given the script's language as vtium.demo.lang=, writes
               the keyboard layout and the LANG the script names
     welcome   the image has the login's welcome and the picture it shows,
               its list of things to try names each locale mode script in
-              the image, and the image has /usr/bin/vtium-demo-help, which
-              shows the welcome again, at mode 0755
+              the image, the image has /usr/bin/vtium-demo-help, which
+              shows the welcome again, at mode 0755, and the demo user's
+              home holds the link welcome, which leads to the welcome
     config    vtium check-config exits 0 on the image's vtium.conf, run as
               root of a user namespace in a copy of the image's root, so that
               it finds the image's font sets and fonts and no others; it needs
@@ -48,12 +51,15 @@ The checks, all of them unless CHECK names some:
               a program, it holds nothing under /usr/lib/kw, where
               unkernel's base puts its own layer, and /usr/lib/kw-distro and
               /usr/lib/kw-image name it for the base, which keeps the
-              visitor's changes only for a root with a name
+              visitor's changes only for a root with a name; it does not
+              hold /usr/share/vtium-demo/virtual-machine, so its welcome and
+              vtium-review describe the browser
     vm        the VM flavour's root alone: /sbin/init leads to a program,
               it holds nothing of unkernel's base, no layer and no name, and
               busybox init's table starts vtium on tty1 and on tty2, each
-              again whenever it exits, and the start script's DHCP script
-              is a program
+              again whenever it exits, the start script's DHCP script
+              is a program, and it holds /usr/share/vtium-demo/virtual-machine,
+              so its welcome and vtium-review describe the virtual machine
     apt       apt's lists for the site's copy of
               Debian are there, InRelease and the unpacked arm64 and all
               indexes, each index with the SHA-256 and size InRelease gives
@@ -129,6 +135,13 @@ VTIUM_CONF = "etc/vtium/vtium.conf"
 WELCOME = "usr/lib/vtium-demo/welcome"
 THINGS = "usr/share/vtium-demo/things-to-try"
 HELP = "usr/bin/vtium-demo-help"
+# The link in the demo user's home to the welcome, so that the welcome can
+# be read again.
+WELCOME_LINK = "home/demo/welcome"
+# The file that only the virtual machine's root holds, by which its welcome
+# and vtium-review tell it from the browser's roots.
+VIRTUAL_MACHINE = "usr/share/vtium-demo/virtual-machine"
+REVIEW_PROGRAM = "usr/bin/vtium-review"
 
 
 def check_licences(entries, _src):
@@ -284,6 +297,15 @@ def check_review(entries, src):
             failures.append(f"/{prefix}{rel} is not one of the VT review's files in vtium's tools/vt")
         elif ours[rel] != theirs[rel]:
             failures.append(f"/{prefix}{rel} differs from vtium's tools/vt/{rel}")
+    program = next((e for e in entries if e.path == REVIEW_PROGRAM and e.kind == "file"), None)
+    page = re.search(r"^mouse_page=([\w.-]+)$", program.data.decode("utf-8", "replace"), re.M) if program else None
+    if program is None:
+        failures.append(f"the image has no /{REVIEW_PROGRAM}")
+    elif page is None:
+        failures.append(f"/{REVIEW_PROGRAM} names no mouse_page=")
+    elif f"sections/{page.group(1)}.sh" not in ours:
+        failures.append(f"/{REVIEW_PROGRAM}'s mouse_page={page.group(1)} is not one of the review's pages, "
+                        "so the browser's roots would walk the page that needs a mouse")
     return failures
 
 
@@ -361,6 +383,12 @@ def check_welcome(entries, _src):
         failures.append(f"the image has no /{HELP}")
     elif files[HELP].mode != 0o755:
         failures.append(f"/{HELP} is mode {files[HELP].mode:04o}, not 0755")
+    by_path = {e.path: e for e in entries}
+    link = by_path.get(WELCOME_LINK)
+    if link is None or link.kind != "link":
+        failures.append(f"the image has no link /{WELCOME_LINK}")
+    elif resolve(by_path, WELCOME_LINK) is not files[WELCOME]:
+        failures.append(f"/{WELCOME_LINK} leads to {link.target}, not to /{WELCOME}")
     text = files[THINGS].data.decode("utf-8", "replace")
     return failures + [f"/{THINGS} does not name the locale mode script {lang}.sh"
                        for lang, _, _ in locale_scripts(entries)
@@ -470,7 +498,8 @@ def check_init(entries, _src):
 
 def check_distro(entries, _src, label=None):
     """The Debian root carries what unkernel's base needs of a distribution's
-    root, and none of the base's own files."""
+    root, none of the base's own files, and not the virtual machine's
+    file that would make its welcome and vtium-review describe the VM."""
     failures = []
     if label != rootfs.LABEL:
         failures.append(f"the disk's label is {label!r}, not {rootfs.LABEL!r}")
@@ -489,6 +518,9 @@ def check_distro(entries, _src, label=None):
     image = by_path.get(rootfs.KW_IMAGE)
     if image is None or image.kind != "file" or not image.data.strip():
         failures.append(f"/{rootfs.KW_IMAGE} names no image id")
+    if VIRTUAL_MACHINE in by_path:
+        failures.append(f"/{VIRTUAL_MACHINE} is the virtual machine's, so the welcome and vtium-review "
+                        "would describe the virtual machine in the browser")
     return failures
 
 
@@ -501,7 +533,9 @@ def check_vm(entries, _src):
     """The VM flavour's root boots on its own kernel: it carries none of
     unkernel's base, neither its layer nor a name for it, its init is a
     program, busybox init's table starts vtium on tty1 and on tty2, each
-    again whenever it exits, and the DHCP script rcS names is a program."""
+    again whenever it exits, the DHCP script rcS names is a program, and it
+    holds the file that makes its welcome and vtium-review describe the
+    virtual machine."""
     by_path = {e.path: e for e in entries}
     failures = []
     init = lookup(by_path, "sbin/init")
@@ -526,6 +560,10 @@ def check_vm(entries, _src):
     dhcp = lookup(by_path, DHCP)
     if dhcp is None or dhcp.kind != "file" or not dhcp.mode & 0o111:
         failures.append(f"the root has no program /{DHCP}, the script rcS gives udhcpc")
+    marker = by_path.get(VIRTUAL_MACHINE)
+    if marker is None or marker.kind != "file":
+        failures.append(f"the root has no /{VIRTUAL_MACHINE}, so the welcome and vtium-review "
+                        "would describe the browser")
     return failures
 
 
