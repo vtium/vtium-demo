@@ -27,18 +27,25 @@ first that fails.
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
 import time
 
-# The colors a screen of text holds at most, and the colors that show the
-# welcome's picture.
+# The colors of a login prompt: vtium draws it in the demo's outline font,
+# whose smoothed edges give it more than PROMPT_COLORS, where the kernel's
+# own console, in its bitmap font, has at most 16, and a screen of text
+# holds at most TEXT_COLORS. The welcome's picture gives the screen after
+# the login at least PICTURE_COLORS.
+PROMPT_COLORS = 16
 TEXT_COLORS = 256
 PICTURE_COLORS = 2000
-# The pixels in which two dumps of one screen may differ: vtium's cursor
-# blinks, and one cell of the demo's largest look is under 32x64 pixels.
-CURSOR = 32 * 64
+# The box in which two dumps of one screen may differ, in pixels: vtium's
+# cursor blinks, and one cell of the demo's largest look is under 32x64.
+CURSOR = (32, 64)
+# The line vtium logs once it has set up a display.
+DISPLAY_LINE = re.compile(rb"^Display \S+ with backend ", re.M)
 
 
 class BootError(Exception):
@@ -97,36 +104,48 @@ class Qmp:
         self.call("send-key", keys=[{"type": "qcode", "data": n} for n in names])
 
     def screen(self, path):
-        """The screen's pixels, read from a dump in PPM format at path."""
+        """The screen, (width, pixels), read from a dump in PPM format at
+        path."""
         self.call("screendump", filename=path)
         with open(path, "rb") as f:
             data = f.read()
         fields = data.split(maxsplit=4)
         if fields[0] != b"P6" or fields[3] != b"255":
             raise BootError(f"QEMU's screen dump {path} is not a PPM file of 8-bit colors")
-        return data[-int(fields[1]) * int(fields[2]) * 3:]
+        return int(fields[1]), data[-int(fields[1]) * int(fields[2]) * 3:]
 
 
-def colors(pixels):
+def colors(screen):
+    _, pixels = screen
     return len({pixels[i:i + 3] for i in range(0, len(pixels), 3)})
 
 
 def differ(a, b):
-    """The number of pixels in which the screens a and b differ."""
-    if len(a) != len(b):
-        return len(a) // 3
-    return sum(1 for i in range(0, len(a), 3) if a[i:i + 3] != b[i:i + 3])
+    """The box that holds every pixel in which the screens a and b differ,
+    (width, height), or None where they are the same."""
+    (width, pa), (_, pb) = a, b
+    if len(pa) != len(pb):
+        return (width, len(pa) // 3 // width)
+    rows = [y for y in range(len(pa) // 3 // width)
+            if pa[y * width * 3:(y + 1) * width * 3] != pb[y * width * 3:(y + 1) * width * 3]]
+    if not rows:
+        return None
+    cols = [x for x in range(width) for y in rows
+            if pa[(y * width + x) * 3:(y * width + x) * 3 + 3] != pb[(y * width + x) * 3:(y * width + x) * 3 + 3]]
+    return (max(cols) - min(cols) + 1, rows[-1] - rows[0] + 1)
 
 
 def same(a, b):
-    """Whether a and b are one screen, but for the blinking cursor."""
-    return differ(a, b) <= CURSOR
+    """Whether a and b are one screen, but for the blinking cursor: they
+    differ in no more than a box of one cell."""
+    box = differ(a, b)
+    return box is None or (box[0] <= CURSOR[0] and box[1] <= CURSOR[1])
 
 
 def settled(qmp, out, name, timeout, unlike=()):
     """The screen once two dumps half a second apart are the same but for
-    the cursor, it is not blank and it is none of unlike. Saves it as
-    OUT/NAME.png."""
+    the cursor, it is not blank and it is none of unlike, but for the
+    cursor. Saves it as OUT/NAME.png."""
     ppm = os.path.join(out, name + ".ppm")
     deadline = time.monotonic() + timeout
     last = None
@@ -142,7 +161,7 @@ def settled(qmp, out, name, timeout, unlike=()):
 
 def displays(out):
     with open(os.path.join(out, "serial.log"), "rb") as f:
-        return f.read().count(b"\nDisplay ")
+        return len(DISPLAY_LINE.findall(f.read()))
 
 
 def wait_for(what, test, timeout):
@@ -168,8 +187,9 @@ def check(disk, out):
         wait_for("the serial console logged no Display line of vtium's",
                  lambda: displays(out) >= 1, 60 * slow)
         login = settled(qmp, out, "login", 30 * slow)
-        if colors(login) > TEXT_COLORS:
-            raise BootError(f"tty1's login screen holds {colors(login)} colors, more than text's {TEXT_COLORS}")
+        if not PROMPT_COLORS < colors(login) <= TEXT_COLORS:
+            raise BootError(f"tty1's screen holds {colors(login)} colors, where vtium's login prompt "
+                            f"holds more than {PROMPT_COLORS} and at most {TEXT_COLORS}")
         print(f"ok: tty1 shows vtium's login prompt ({colors(login)} colors)")
 
         for key in ("d", "e", "m", "o", "ret"):
@@ -182,7 +202,7 @@ def check(disk, out):
 
         qmp.keys("ctrl", "alt", "f2")
         tty2 = settled(qmp, out, "tty2", 30 * slow, unlike=(welcome,))
-        if not same(tty2, login):
+        if not same(tty2, login) or colors(tty2) <= PROMPT_COLORS:
             raise BootError("tty2's screen is not the login prompt that tty1 showed")
         wait_for("the serial console logged no second Display line, for tty2's vtium",
                  lambda: displays(out) >= 2, 10 * slow)

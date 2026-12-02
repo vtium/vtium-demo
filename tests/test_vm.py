@@ -411,17 +411,34 @@ class PinsTest(unittest.TestCase):
 
 
 class BootCheckTest(unittest.TestCase):
-    def screen(self, changed=0):
+    def screen(self, *boxes):
+        """A black screen of 100x100 pixels with white boxes, each (x, y,
+        width, height)."""
         pixels = bytearray(b"\0\0\0" * 100 * 100)
-        for i in range(changed):
-            pixels[3 * i:3 * i + 3] = b"\xff\xff\xff"
-        return bytes(pixels)
+        for x0, y0, w, h in boxes:
+            for y in range(y0, y0 + h):
+                for x in range(x0, x0 + w):
+                    pixels[3 * (y * 100 + x):3 * (y * 100 + x) + 3] = b"\xff\xff\xff"
+        return (100, bytes(pixels))
 
     def test_screens_compare_but_for_the_cursor(self):
-        self.assertEqual(boot_vm.differ(self.screen(), self.screen(5)), 5)
-        self.assertTrue(boot_vm.same(self.screen(), self.screen(boot_vm.CURSOR)))
-        self.assertFalse(boot_vm.same(self.screen(), self.screen(boot_vm.CURSOR + 1)))
-        self.assertEqual(boot_vm.colors(self.screen(3)), 2)
+        self.assertIsNone(boot_vm.differ(self.screen(), self.screen()))
+        self.assertEqual(boot_vm.differ(self.screen(), self.screen((10, 20, 3, 4))), (3, 4))
+        width, height = boot_vm.CURSOR
+        self.assertTrue(boot_vm.same(self.screen(), self.screen((0, 0, width, height))))
+        self.assertFalse(boot_vm.same(self.screen(), self.screen((0, 0, width + 1, height))))
+        self.assertFalse(boot_vm.same(self.screen(), self.screen((0, 0, width, height + 1))))
+        # A few pixels far apart, such as a line of text against a blank
+        # screen with a cursor, are not one cell.
+        self.assertFalse(boot_vm.same(self.screen((0, 0, 1, 1)), self.screen((60, 0, 1, 1))))
+        self.assertEqual(boot_vm.colors(self.screen((0, 0, 1, 1))), 2)
+
+    def test_the_display_line_is_counted_once_a_display(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "serial.log"), "wb") as f:
+                f.write(b"x\nDisplay Virtual-1 with backend [drm2d] text renderer [cpu]\n"
+                        b"Display Virtual-1 is 1280x800 and holds 142 columns\n")
+            self.assertEqual(boot_vm.displays(tmp), 1)
 
     def test_qemu_writes_nothing_to_the_disk(self):
         cmd = boot_vm.qemu_command("/d.img", "/out", "tcg")
