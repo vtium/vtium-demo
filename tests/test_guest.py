@@ -81,10 +81,11 @@ vtium build.
     review     vtium-review says which guides run in the image and what the
                others need, refuses to run one that cannot, walks the pages
                that name vtium's acceptance font sets in the demo's, and
-               gives the pass 8 seconds for each answer; in the browser's
-               roots it walks the links page, which needs a mouse, as a page
-               that says the demo in the browser has no mouse and exits 77,
-               a skip, and in the virtual machine's root as vtium wrote it;
+               gives the pass 8 seconds for each answer; in the GPU root,
+               which it knows by its DRM card, it walks the links page,
+               which needs a mouse, as a page that says the demo in the
+               browser has no mouse and exits 77, a skip, and in the Debian
+               root and the virtual machine's root as vtium wrote it;
                in the virtual machine's root its offer of the fonts says
                they come from Debian's archive and names no browser;
                the builder takes the files of vtium's tools/vt that
@@ -1111,7 +1112,14 @@ class ReviewTest(unittest.TestCase):
         page, out = run.stdout.split("---\n")
         return page, out.splitlines()
 
-    def test_the_browsers_roots_skip_the_page_that_needs_a_mouse(self):
+    def gpu_card(self):
+        """The GPU root's graphics card: a DRM card under the root's
+        /dev/dri."""
+        os.makedirs(os.path.join(self.root, "dev/dri"), exist_ok=True)
+        open(os.path.join(self.root, "dev/dri/card0"), "w").close()
+
+    def test_the_gpu_root_skips_the_page_that_needs_a_mouse(self):
+        self.gpu_card()
         page, out = self.walk_the_mouse_page()
         self.assertEqual(out, [f"cannot show: {self.NO_MOUSE}", "status 77"])
         # The page keeps its guidance, which the pass shows.
@@ -1122,7 +1130,17 @@ class ReviewTest(unittest.TestCase):
         with open(os.path.join(self.review, "sections/80-links.sh")) as f:
             self.assertEqual(f.read(), self.MOUSE_PAGE)
 
+    def test_the_debian_root_walks_the_page_that_needs_a_mouse(self):
+        # The launch page passes the mouse, and the Debian root has no
+        # graphics card, only unkernel's framebuffer.
+        os.makedirs(os.path.join(self.root, "dev/dri"), exist_ok=True)
+        page, out = self.walk_the_mouse_page()
+        self.assertEqual(page, self.MOUSE_PAGE)
+        self.assertEqual(out, ["Move the mouse pointer over each word below.", "status 0"])
+
     def test_the_virtual_machine_walks_the_page_that_needs_a_mouse(self):
+        # Whatever graphics card the virtual machine has.
+        self.gpu_card()
         os.makedirs(os.path.join(self.root, "usr/share/vtium-demo"), exist_ok=True)
         shutil.copy(VIRTUAL_MACHINE, os.path.join(self.root, "usr/share/vtium-demo"))
         page, out = self.walk_the_mouse_page()
