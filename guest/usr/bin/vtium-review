@@ -45,7 +45,10 @@
 # review folder, font set folder and vtium.conf, for the tests;
 # VTIUM_REVIEW_ROOT stands in for / where vtium-review finds the font list,
 # the font service, apt-get and the fonts, and VTIUM_REVIEW_WAIT is how many
-# seconds the font service has to answer (20).
+# seconds the font service has to answer (20). ACCEPT_ANSWER_WAIT is how many
+# seconds the pass waits for each answer vtium owes it, such as the font
+# set a switch took: 8 unless set, since this machine is slow to answer a
+# switch to a font set it has not loaded yet.
 set -u
 
 review=${VTIUM_REVIEW_DIR:-/usr/share/vtium-demo/review}
@@ -308,10 +311,15 @@ accept() {
 	stage_pages "$work"
 	version=$(vtium --version 2>/dev/null | sed -n '1s/^vtium //p')
 	features=$(vtium --version 2>/dev/null | sed -n 's/^features //p')
+	# The emulated machine takes longer than accept.sh's one second to
+	# answer once a page switches to a font set it has not loaded yet:
+	# vtium measured 4.2 to 5.5 s in the demo. A pass that gives up sooner
+	# skips the page, and the answer that comes late reaches the next one.
 	export ACCEPT_LABEL="vtium-demo, vtium ${version:-unknown}" \
 		ACCEPT_BINARY=/usr/bin/vtium ACCEPT_FEATURES="${features:-none}" \
 		ACCEPT_RENDER_PATH=cpu ACCEPT_PAGES="$work/sections" \
-		ACCEPT_VTIUM_CONF="$work/stage/config/vtium.conf"
+		ACCEPT_VTIUM_CONF="$work/stage/config/vtium.conf" \
+		ACCEPT_ANSWER_WAIT="${ACCEPT_ANSWER_WAIT:-8}"
 	if [ "$mode" = --frits ]; then
 		names=$(/bin/bash "$review/accept.sh" --frits "$@")
 		status=$?
