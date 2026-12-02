@@ -1,5 +1,6 @@
 #!/bin/sh
-# Resolves the deb rows of pins.tsv again from the pinned Debian snapshot.
+# Resolves the deb rows of pins.tsv, or of PINS, again from the pinned Debian
+# snapshot that the file's settings rows name.
 # It verifies the suite's InRelease against the pinned key, the arm64
 # Packages.xz against InRelease, and reads each package's version, pool
 # path, SHA-256 and source package from Packages. It then writes pins.tsv
@@ -7,13 +8,14 @@
 # snapshot or package goes in a commit of its own.
 #
 #   resolve              resolve pins.tsv's deb rows
+#   resolve PINS         resolve the deb rows of PINS, such as build/root.tsv
 #
 # The key is fetched into a keyring under DEMO_DOWNLOADS (default
 # out/downloads), never the user's own. vtium's tools/arm/sysroot pin
 # resolves vtium's own pins the same way.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-pins=$here/pins.tsv
+pins=${1:-$here/pins.tsv}
 downloads=${DEMO_DOWNLOADS:-$here/../out/downloads}
 
 die() { echo "resolve: $*" >&2; exit 1; }
@@ -70,4 +72,4 @@ while IFS= read -r line; do
     esac
 done < "$pins" > "$work/pins.tsv"
 mv "$work/pins.tsv" "$pins"
-echo "resolve: pins.tsv's deb rows resolved from $snapshot"
+echo "resolve: $(basename "$pins")'s deb rows resolved from $snapshot"

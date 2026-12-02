@@ -3,6 +3,11 @@
 
     check_image.py --vtium-src DIR [--vtium-bin DIR] [--disk DISK] IMAGE [CHECK...]
 
+IMAGE is an initramfs, a gzip compressed cpio archive, or the Debian
+flavour's root, an EROFS disk whose name ends in .erofs. The root's owners,
+modes and folders come from erofs.py, and its files from fsck.erofs, which
+checks that each decompresses as it extracts them.
+
 With --disk, the GPU image's Mesa disk, the disk's files join the image's
 at the path the image's /init mounts the disk at, as the guest sees them,
 so the checks read them too. fsck.erofs, from erofs-utils, checks the disk
@@ -20,7 +25,9 @@ The checks, all of them unless CHECK names some:
               file names is a licence text in the image
     modes     no entry is setuid or setgid, only /tmp is sticky, and
               /etc/shadow, /root, /home/demo and /dev/console keep their
-              owners and modes
+              owners and modes; in the Debian root, /var/tmp and /run/lock
+              are sticky too, /etc/shadow is Debian's, readable by the
+              group shadow, and the root has no /dev/console
     review    the image's VT review files are vtium's tools/vt files that
               build/demo.py's REVIEW_FILES names, byte for byte, and no others
     lang      for each locale mode script in the image, the image's start
@@ -36,6 +43,9 @@ The checks, all of them unless CHECK names some:
               --vtium-bin DIR, a folder that holds vtium and vtium-font-helper
               built for this machine from the image's vtium tree, unshare,
               and subordinate ids for the user in /etc/subuid and /etc/subgid
+    distro    the Debian root only: its label is kwroot, /sbin/init leads to
+              a program, and it holds nothing under /usr/lib/kw, where
+              unkernel's base puts its own layer
 
 Each failure is a line that starts with FAIL, and the status is 1 when any
 check fails.
@@ -54,8 +64,10 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "build"))
 import demo  # noqa: E402
+import erofs  # noqa: E402
 import gpu  # noqa: E402
 import newc  # noqa: E402
+import root as rootfs  # noqa: E402
 
 LICENCE_LIST = "usr/share/vtium-demo/licences.tsv"
 LOCALE_SCRIPTS = "usr/share/vtium-demo/locale"
@@ -135,6 +147,10 @@ def check_machine(entries, _src):
 # A path under /usr/share/common-licenses as a copyright file writes it,
 # without a full stop that ends its sentence.
 COMMON_LICENCE = re.compile(r"/usr/share/common-licenses/([A-Za-z0-9+_.-]*[A-Za-z0-9+_-])")
+# Names of texts that a copyright file gets wrong, and the text it means.
+# trixie's gzip names GFDL-3, which Debian never had, for the licence its
+# License field calls GFDL-1.3+-no-invariant.
+MISNAMED = {"GFDL-3": "GFDL-1.3"}
 
 
 def resolve(by_path, path):
@@ -157,7 +173,7 @@ def check_texts(entries, _src):
         return ["the image holds no copyright file under /usr/share/doc"]
     for e in copyrights:
         for name in sorted(set(COMMON_LICENCE.findall(e.data.decode("utf-8", "replace")))):
-            text = resolve(by_path, f"usr/share/common-licenses/{name}")
+            text = resolve(by_path, f"usr/share/common-licenses/{MISNAMED.get(name, name)}")
             if text is None or text.kind != "file":
                 failures.append(f"/{e.path} names /usr/share/common-licenses/{name}, "
                                 "which is not a file in the image")
@@ -177,17 +193,23 @@ EXPECTED = {
     "dev/console": ("char", 0o600, 0, 0),
 }
 CONSOLE = (5, 1)
+# The same for the Debian root, whose /etc/shadow is Debian's, and the
+# folders that may be sticky.
+EXPECTED_ROOT = dict(EXPECTED, **{"etc/shadow": ("file", 0o640, 0, 42)})
+del EXPECTED_ROOT["dev/console"]
+STICKY = {"tmp"}
+STICKY_ROOT = {"tmp", "var/tmp", "run/lock"}
 
 
-def check_modes(entries, _src):
+def check_modes(entries, _src, root=False):
     by_path = {e.path: e for e in entries}
     failures = []
     for e in entries:
         if e.mode & 0o6000:
             failures.append(f"/{e.path} is setuid or setgid, mode {e.mode:04o}")
-        if e.mode & 0o1000 and e.path != "tmp":
+        if e.mode & 0o1000 and e.path not in (STICKY_ROOT if root else STICKY):
             failures.append(f"/{e.path} is sticky, mode {e.mode:04o}")
-    for path, want in EXPECTED.items():
+    for path, want in (EXPECTED_ROOT if root else EXPECTED).items():
         e = by_path.get(path)
         got = (e.kind, e.mode, e.uid, e.gid) if e else None
         if got != want:
@@ -360,9 +382,71 @@ def disk_entries(disk):
     return entries
 
 
+def lookup(by_path, path):
+    """The entry path names in the image, with the links on its way and at
+    its end followed, or None."""
+    done = ""
+    parts = path.split("/")
+    for _ in range(40):
+        if not parts:
+            return by_path.get(done or ".")
+        part = parts.pop(0)
+        here = posixpath.normpath(posixpath.join(done, part)) if done else part
+        e = by_path.get(here)
+        if e is None:
+            return None
+        if e.kind == "link":
+            base = "" if e.target.startswith("/") else posixpath.dirname(here)
+            target = posixpath.normpath(posixpath.join(base, e.target.lstrip("/")))
+            parts = [p for p in target.split("/") if p and p != "."] + parts
+            done = ""
+        else:
+            done = here
+    return None
+
+
+def check_distro(entries, _src, label=None):
+    """The Debian root carries what unkernel's base needs of a distribution's
+    root, and none of the base's own files."""
+    failures = []
+    if label != rootfs.LABEL:
+        failures.append(f"the disk's label is {label!r}, not {rootfs.LABEL!r}")
+    by_path = {e.path: e for e in entries}
+    init = lookup(by_path, "sbin/init")
+    if init is None or init.kind != "file" or not init.mode & 0o111:
+        failures.append("/sbin/init leads to no program")
+    failures += [f"/{e.path} is in unkernel's base layer's folder /usr/lib/kw" for e in entries
+                 if e.path == "usr/lib/kw" or e.path.startswith("usr/lib/kw/")]
+    return failures
+
+
+def root_entries(image):
+    """The entries of the Debian root at image, an EROFS disk, as newc
+    entries with their data, and the disk's label."""
+    disk = erofs.read(image)
+    tree = disk.entries()
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "root")
+        run = subprocess.run(["fsck.erofs", f"--extract={out}", image], capture_output=True, text=True)
+        if run.returncode != 0:
+            sys.exit(f"check_image.py: fsck.erofs exits {run.returncode} on {image}: {run.stderr.strip()}")
+        entries = []
+        for e in tree:
+            data = b""
+            if e.kind == "file":
+                with open(os.path.join(out, e.path), "rb") as f:
+                    data = f.read()
+            entries.append(newc.Entry(e.path, e.kind, e.mode, e.uid, e.gid, data=data, target=e.target))
+        for dirpath, dirnames, _ in os.walk(tmp):
+            for d in dirnames:
+                if not os.path.islink(os.path.join(dirpath, d)):
+                    os.chmod(os.path.join(dirpath, d), 0o755)
+    return entries, disk.label
+
+
 CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_machine,
           "texts": check_texts, "modes": check_modes, "review": check_review, "lang": check_lang,
-          "welcome": check_welcome, "config": check_config}
+          "welcome": check_welcome, "config": check_config, "distro": check_distro}
 
 
 def main():
@@ -376,13 +460,20 @@ def main():
     for name in args.checks:
         if name not in CHECKS:
             parser.error(f"no check {name}; the checks are {', '.join(CHECKS)}")
-    with gzip.open(args.image) as f:
-        entries = newc.read(f.read())
+    root = args.image.endswith(".erofs")
+    label = None
+    if root:
+        entries, label = root_entries(args.image)
+    else:
+        with gzip.open(args.image) as f:
+            entries = newc.read(f.read())
     if args.disk:
         entries += disk_entries(args.disk)
-    checks = dict(CHECKS, config=functools.partial(check_config, vtium_bin=args.vtium_bin))
+    checks = dict(CHECKS, config=functools.partial(check_config, vtium_bin=args.vtium_bin),
+                  modes=functools.partial(check_modes, root=root),
+                  distro=functools.partial(check_distro, label=label))
     failed = False
-    for name in args.checks or list(CHECKS):
+    for name in args.checks or [c for c in CHECKS if root or c != "distro"]:
         failures = checks[name](entries, args.vtium_src)
         for line in failures:
             print(f"FAIL {name}: {line}")

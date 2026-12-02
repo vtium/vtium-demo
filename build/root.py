@@ -1,0 +1,514 @@
+"""The Debian flavour's root: Debian 13's trixie-slim root for arm64, with
+vtium's install tree, the packages vtium needs that trixie-slim lacks and the
+demo's own files, packed as an EROFS file system labelled kwroot.
+
+unkernel's base initramfs mounts a disk labelled kwroot read-only as the
+lower layer of its overlay root and runs the disk's /sbin/init. unkernel's
+guest/README.md says so under "Adding a distro". The root therefore carries
+an /sbin/init, which is busybox's init here, and none of the files of
+unkernel's kw layer, which the base puts on top of every root.
+
+demo.py builds the root in these steps, with the functions below:
+
+1. unpack_tarball unpacks the pinned trixie-slim tarball (root.tsv) with
+   Python's tar reader and keeps each entry's owner and mode for the
+   packer. The setuid and setgid bits are dropped, because the demo runs
+   no program that raises its privileges, and check_image.py refuses them.
+2. install_package unpacks each package of PACKAGES whole and records it in
+   dpkg's database the way dpkg records a package it installs, so dpkg and
+   apt know it: its files in info/NAME.list, its control files beside it,
+   and its stanza in the status file. A package that ships a maintainer
+   script stops the build, because no script of the root's can run on this
+   machine. A trigger that a package activates is left pending for the
+   package that waits on it, so the guest's next dpkg run handles it:
+   libxkbcommon0 leaves ldconfig pending for libc-bin.
+3. demo.py stages vtium's install tree, the fonts, the pictures, the
+   review's files, the video and the Boing Ball into the root, as it
+   stages them into the initramfs.
+4. stage_locales takes the folders of the locale mode scripts' locales
+   from trixie's locales-all, which the root does not install whole.
+5. stage_guest stages the demo's guest/ files. Two of them replace
+   Debian's: /etc/profile and /etc/hostname. The account files merge: the
+   demo's users and groups join Debian's, and Debian's lines stay as they
+   are. /usr/sbin/init leads to busybox.
+6. licence_rows gives every file and link that demo.py did not stage to
+   the Debian package that owns it, as dpkg's lists name it, or to the
+   component a root row of licences.tsv names.
+7. pack writes the root as a tar archive in path order, with every time
+   SOURCE_DATE_EPOCH and the owners and modes the steps above kept, and
+   mkfs.erofs packs the archive. Two builds from the same vtium tree and
+   the same pins give the same bytes.
+"""
+
+import fnmatch
+import hashlib
+import io
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tarfile
+
+import fetch
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PINS = os.path.join(HERE, "root.tsv")
+# The pin of the root's tarball, and of the package the locale folders
+# come from.
+TARBALL = "debian-trixie-slim"
+LOCALES = "locales-all"
+# The packages the root installs on top of trixie-slim: vtium's keyboard
+# library, which trixie-slim lacks, with its keyboard layouts, and busybox,
+# which serves as init.
+PACKAGES = ("busybox-static", "libxkbcommon0", "xkb-data")
+LABEL = "kwroot"
+UUID = "00000000-0000-0000-0000-000000000000"
+ARCH = "arm64"
+
+DPKG = "var/lib/dpkg"
+STATUS = f"{DPKG}/status"
+INFO = f"{DPKG}/info"
+# The control files of a package that are maintainer scripts.
+SCRIPTS = ("preinst", "postinst", "prerm", "postrm", "config")
+SPECIAL = stat.S_ISUID | stat.S_ISGID
+
+# The guest's files that replace Debian's, and those that merge with
+# Debian's. Any other guest file that Debian's root already has stops the
+# build.
+REPLACE = {"etc/profile", "etc/hostname"}
+ACCOUNTS = ("etc/passwd", "etc/group", "etc/shadow")
+SHELLS = "etc/shells"
+GSHADOW = "etc/gshadow"
+# The init that unkernel's base runs, and the demo's home folder.
+INIT = ("usr/sbin/init", "../bin/busybox")
+HOME = ("home/demo", (0o755, 1000, 1000))
+
+
+class RootError(Exception):
+    pass
+
+
+def read_pins():
+    return fetch.read_pins(PINS)
+
+
+def read_licences(path):
+    """The root's rows of licences.tsv: package rows, NAME -> LICENCE, which
+    give each Debian package of the root its licence as its copyright file
+    states it, and root rows, (PATTERN, COMPONENT) in order, which give a
+    file no package owns to a package or a component."""
+    packages, rules = {}, []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            cols = line.rstrip("\n").split("\t")
+            if cols[0] == "package" and len(cols) == 3:
+                packages[cols[1]] = cols[2]
+            elif cols[0] == "root" and len(cols) == 3:
+                rules.append((cols[1], cols[2]))
+    return packages, rules
+
+
+def unpack_tarball(path, root, owners):
+    """Unpacks the root's tarball into root, which must be empty, and records
+    each entry's owner and mode in owners, without setuid and setgid."""
+    with tarfile.open(path, "r:gz") as tar:
+        fetch.unpack_members(tar, root, path, owners, strict=True)
+    for rel, (mode, uid, gid) in owners.items():
+        owners[rel] = (mode & ~SPECIAL, uid, gid)
+
+
+# A stanza of dpkg's status file, and its fields.
+FIELD = re.compile(r"^([A-Za-z0-9-]+):", re.M)
+
+
+def stanzas(text):
+    """The stanzas of a status or control file, each as its text without the
+    blank line that ends it."""
+    return [s for s in re.split(r"\n\n+", text.strip("\n")) if s]
+
+
+def field(stanza, name):
+    found = re.search(rf"^{name}: *(.*)$", stanza, re.M)
+    return found.group(1).strip() if found else None
+
+
+def info_name(control):
+    """The name dpkg gives the package's files in its info folder: NAME, or
+    NAME:ARCH for a package that may be installed for several machines."""
+    name = field(control, "Package")
+    if field(control, "Multi-Arch") == "same":
+        return f"{name}:{field(control, 'Architecture')}"
+    return name
+
+
+def install_package(root, owners, name, deb):
+    """Unpacks the Debian package deb into root and records it in dpkg's
+    database, as dpkg records a package it installs. Returns the paths it
+    installed."""
+    kind, body = fetch._deb_member(deb, "control.tar")
+    control_files = {}
+    with tarfile.open(fileobj=io.BytesIO(body), mode=f"r:{kind}") as tar:
+        for m in tar.getmembers():
+            rel = fetch._safe_member(m.name, deb)
+            if m.isreg() and "/" not in rel:
+                control_files[rel] = tar.extractfile(m).read()
+    control = control_files.pop("control").decode()
+    if field(control, "Package") != name:
+        raise RootError(f"{deb} holds the package {field(control, 'Package')}, not {name}")
+    scripts = sorted(set(control_files) & set(SCRIPTS))
+    if scripts:
+        raise RootError(f"{name} has the maintainer scripts {', '.join(scripts)}, "
+                        "which cannot run on this machine")
+    kind, body = fetch._deb_member(deb, "data.tar")
+    added = {}
+    with tarfile.open(fileobj=io.BytesIO(body), mode=f"r:{kind}") as tar:
+        listed = ["/."] + ["/" + fetch._safe_member(m.name, deb) for m in tar.getmembers()
+                           if fetch._safe_member(m.name, deb)]
+        fetch.unpack_members(tar, root, deb, added, strict=True)
+    added.pop(".", None)
+    for rel, (mode, uid, gid) in added.items():
+        owners[rel] = (mode & ~SPECIAL, uid, gid)
+
+    base = os.path.join(root, INFO, info_name(control))
+    files = dict(control_files, list=("\n".join(listed) + "\n").encode())
+    for ext, data in sorted(files.items()):
+        with open(f"{base}.{ext}", "xb") as f:
+            f.write(data)
+        os.chmod(f"{base}.{ext}", 0o644)
+
+    stanza = control.strip("\n")
+    lines = stanza.split("\n")
+    lines.insert(1, "Status: install ok installed")
+    conffiles = control_files.get("conffiles", b"").decode().split()
+    if conffiles:
+        lines.append("Conffiles:")
+        for path in conffiles:
+            with open(os.path.join(root, path.lstrip("/")), "rb") as f:
+                lines.append(f" {path} {hashlib.md5(f.read()).hexdigest()}")
+    add_status(root, "\n".join(lines))
+    pend_triggers(root, control_files.get("triggers", b"").decode())
+    return [p.lstrip("/") for p in listed[1:]]
+
+
+def add_status(root, stanza):
+    """Adds stanza to dpkg's status file, which keeps its stanzas in the
+    order of their package names."""
+    path = os.path.join(root, STATUS)
+    with open(path, encoding="utf-8") as f:
+        old = stanzas(f.read())
+    name = field(stanza, "Package")
+    if any(field(s, "Package") == name for s in old):
+        raise RootError(f"dpkg's status file has {name} already")
+    new = sorted(old + [stanza], key=lambda s: field(s, "Package"))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n\n".join(new) + "\n\n")
+
+
+def pend_triggers(root, triggers):
+    """For each trigger that triggers, a package's triggers file, activates,
+    marks the packages that wait on it as having it pending, as dpkg marks
+    them when it installs the package."""
+    names = [line.split()[1] for line in triggers.splitlines()
+             if line.split() and line.split()[0] in ("activate", "activate-await", "activate-noawait")]
+    if not names:
+        return
+    info = os.path.join(root, INFO)
+    waiting = {}
+    for entry in sorted(os.listdir(info)):
+        if not entry.endswith(".triggers"):
+            continue
+        package = entry[:-len(".triggers")].split(":")[0]
+        with open(os.path.join(info, entry), encoding="utf-8") as f:
+            for line in f:
+                words = line.split()
+                if len(words) == 2 and words[0] in ("interest", "interest-await", "interest-noawait") and words[1] in names:
+                    waiting.setdefault(package, []).append(words[1])
+    if not waiting:
+        return
+    path = os.path.join(root, STATUS)
+    with open(path, encoding="utf-8") as f:
+        old = stanzas(f.read())
+    new = []
+    for s in old:
+        package = field(s, "Package")
+        if package in waiting:
+            pending = sorted(set((field(s, "Triggers-Pending") or "").split()) | set(waiting[package]))
+            s = re.sub(r"^Triggers-Pending:.*\n?", "", s, flags=re.M).rstrip("\n")
+            s = re.sub(r"^Status: install ok \S+$", "Status: install ok triggers-pending", s, flags=re.M)
+            s += "\nTriggers-Pending: " + " ".join(pending)
+        new.append(s)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n\n".join(new) + "\n\n")
+
+
+def packages(root):
+    """The packages of dpkg's status file in root: name -> (version, source
+    package, source version)."""
+    with open(os.path.join(root, STATUS), encoding="utf-8") as f:
+        text = f.read()
+    out = {}
+    for s in stanzas(text):
+        name, version = field(s, "Package"), field(s, "Version")
+        source = field(s, "Source") or name
+        found = re.match(r"^(\S+) \((\S+)\)$", source)
+        out[name] = (version, *(found.groups() if found else (source, version)))
+    return out
+
+
+# A file of dpkg's info folder: the package's name, an optional :ARCH, and
+# the kind of file.
+INFO_FILE = re.compile(r"^(.+?)(?::[a-z0-9]+)?\.([a-z0-9]+)$")
+
+
+def owners_of(root):
+    """The package that owns each path in root, as dpkg's lists name it,
+    with each package's own files in dpkg's info folder."""
+    info = os.path.join(root, INFO)
+    owned = {}
+    for entry in sorted(os.listdir(info)):
+        found = INFO_FILE.match(entry)
+        if not found:
+            continue
+        package = found.group(1)
+        owned[f"{INFO}/{entry}"] = package
+        if found.group(2) != "list":
+            continue
+        with open(os.path.join(info, entry), encoding="utf-8") as f:
+            for line in f:
+                rel = line.rstrip("\n").lstrip("/")
+                if rel and rel != ".":
+                    owned.setdefault(rel, package)
+    return owned
+
+
+def stage_locales(stage, pins, inputs_dir, downloads, locales):
+    """The folders of locales, from trixie's locales-all, at their paths in
+    the package. The root takes them as files, so dpkg does not list
+    locales-all as installed."""
+    pin = pins[LOCALES]
+    unpacked = os.path.join(inputs_dir, LOCALES)
+    shutil.rmtree(unpacked, ignore_errors=True)
+    fetch.unpack_deb(fetch.fetch(pin, downloads), unpacked)
+    for loc in locales:
+        rel = f"usr/lib/locale/{loc}"
+        if not os.path.isdir(os.path.join(unpacked, rel)):
+            raise RootError(f"{LOCALES} {pin.version} has no {rel}")
+        stage.file(os.path.join(unpacked, rel), rel, LOCALES, follow=True, within=unpacked)
+    stage.share_copies("usr/lib/locale")
+
+
+def merge_lines(debian, guest, path):
+    """Debian's lines of an account file, then each of the guest's whose
+    name Debian's lacks. A group both have gains the guest's members. A new
+    name whose id Debian's file already uses stops the build. Returns the
+    merged text, the names added and the members added to each group."""
+    lines = [line.split(":") for line in debian.splitlines() if line]
+    names = {cols[0]: cols for cols in lines}
+    ids = {cols[2] for cols in lines if len(cols) > 2 and path != "etc/shadow"}
+    added, members = [], {}
+    for line in guest.splitlines():
+        if not line:
+            continue
+        cols = line.split(":")
+        if cols[0] in names:
+            if path == "etc/group":
+                have = [m for m in names[cols[0]][3].split(",") if m]
+                new = [m for m in cols[3].split(",") if m and m not in have]
+                if new:
+                    names[cols[0]][3] = ",".join(have + new)
+                    members[cols[0]] = new
+            continue
+        if path != "etc/shadow" and cols[2] in ids:
+            raise RootError(f"/{path}: the demo's {cols[0]} has the id {cols[2]}, which Debian's root uses")
+        lines.append(cols)
+        names[cols[0]] = cols
+        added.append(cols[0])
+    return "".join(":".join(cols) + "\n" for cols in lines), added, members
+
+
+def merge_gshadow(debian, groups, added, members):
+    """Debian's gshadow, with a line for each group the demo adds and the
+    members the demo adds to Debian's groups."""
+    lines = [line.split(":") for line in debian.splitlines() if line]
+    by_name = {cols[0]: cols for cols in lines}
+    for name, new in members.items():
+        if name in by_name:
+            have = [m for m in by_name[name][3].split(",") if m]
+            by_name[name][3] = ",".join(have + [m for m in new if m not in have])
+    for name in added:
+        lines.append([name, "!", "", groups[name][3]])
+    return "".join(":".join(cols) + "\n" for cols in lines)
+
+
+def stage_guest(stage, guest):
+    """The guest's files on the root, the link /usr/sbin/init to busybox,
+    and the demo's home folder. Returns the owners and modes of the entries
+    it adds that differ from the packer's default."""
+    texts = {}
+    for dirpath, dirnames, filenames in os.walk(guest):
+        dirnames.sort()
+        for name in sorted(filenames):
+            full = os.path.join(dirpath, name)
+            rel = os.path.relpath(full, guest)
+            there = stage.path(rel)
+            if not os.path.lexists(there):
+                stage.file(full, rel, "vtium-demo", follow=False)
+                continue
+            if rel in REPLACE:
+                os.remove(there)
+                stage.file(full, rel, "vtium-demo", follow=False)
+            elif rel in ACCOUNTS or rel == SHELLS:
+                with open(there, encoding="utf-8") as f:
+                    texts[rel] = f.read()
+                with open(full, encoding="utf-8") as f:
+                    texts[rel + ":guest"] = f.read()
+            else:
+                raise RootError(f"guest/{rel} would replace Debian's /{rel}")
+    added_groups, group_members = [], {}
+    for rel in ACCOUNTS:
+        if rel not in texts:
+            raise RootError(f"Debian's root or the guest has no /{rel}")
+        merged, added, members = merge_lines(texts[rel], texts[rel + ":guest"], rel)
+        if rel == "etc/group":
+            added_groups, group_members = added, members
+            groups = {line.split(":")[0]: line.split(":") for line in merged.splitlines()}
+        replace_data(stage, rel, merged.encode())
+    if SHELLS in texts:
+        have = texts[SHELLS].splitlines()
+        new = [line for line in texts[SHELLS + ":guest"].splitlines() if line and line not in have]
+        replace_data(stage, SHELLS, ("\n".join(have + new) + "\n").encode())
+    with open(stage.path(GSHADOW), encoding="utf-8") as f:
+        gshadow = merge_gshadow(f.read(), groups, added_groups, group_members)
+    replace_data(stage, GSHADOW, gshadow.encode())
+    stage.link(*INIT, "vtium-demo")
+    os.makedirs(stage.path(HOME[0]), exist_ok=True)
+    return {HOME[0]: HOME[1]}
+
+
+def replace_data(stage, rel, data):
+    """Writes data over Debian's rel, which keeps Debian's owner and mode."""
+    os.remove(stage.path(rel))
+    stage.data(rel, data, "vtium-demo")
+
+
+def classify(rules, rel):
+    """The component the first root row whose pattern matches rel names, or
+    None."""
+    for pattern, component in rules:
+        if fnmatch.fnmatchcase(rel, pattern):
+            return component
+    return None
+
+
+def tree(root):
+    """Every path under root, files, links and folders, in path order."""
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in dirnames + filenames:
+            out.append(os.path.relpath(os.path.join(dirpath, name), root))
+    return sorted(out, key=lambda p: p.split("/"))
+
+
+def licence_rows(stage, rules):
+    """(path, component) for each file and link of the root that demo.py did
+    not stage: the Debian package that owns it, else the component of the
+    first root row that matches it. A path that neither gives raises
+    RootError."""
+    owned = owners_of(stage.root)
+    rows, missing = [], []
+    for rel in tree(stage.root):
+        if rel in stage.component or (os.path.isdir(stage.path(rel)) and not os.path.islink(stage.path(rel))):
+            continue
+        component = owned.get(rel) or classify(rules, rel)
+        if component is None:
+            missing.append(rel)
+        rows.append((rel, component))
+    if missing:
+        raise RootError("build/licences.tsv gives no licence to "
+                        + ", ".join(f"/{rel}" for rel in missing[:20])
+                        + (f" and {len(missing) - 20} more" if len(missing) > 20 else "")
+                        + "; no package of the root owns them, so add a root row for each")
+    return rows
+
+
+def package_rows(root, licences, components):
+    """name -> (version, licence, source) of each package of the root, from
+    dpkg's status file and the package rows of licences.tsv. A package with
+    no row, or a row for a package the root lacks, raises RootError."""
+    installed = packages(root)
+    missing = sorted(set(installed) - set(licences))
+    if missing:
+        raise RootError(f"build/licences.tsv has no package row for {', '.join(missing)}")
+    stale = sorted(set(licences) - set(installed))
+    if stale:
+        raise RootError(f"build/licences.tsv has a package row for {', '.join(stale)}, "
+                        "which the root does not have")
+    clash = sorted(set(installed) & set(components))
+    if clash:
+        raise RootError(f"build/licences.tsv names {', '.join(clash)} as a component and as a package")
+    return {name: (version, licences[name], f"https://snapshot.debian.org/package/{src}/{src_version}/")
+            for name, (version, src, src_version) in installed.items()}
+
+
+def default_attrs(path):
+    """The owner and mode of a file or folder the packer has no record of:
+    root's, 0755 for a folder and a file its owner may run, 0644 for any
+    other file, and 0777 for a link."""
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        return (0o777, 0, 0)
+    if stat.S_ISDIR(st.st_mode) or st.st_mode & stat.S_IXUSR:
+        return (0o755, 0, 0)
+    return (0o644, 0, 0)
+
+
+def write_tar(root, owners, out, mtime):
+    """Writes the tree under root as a tar archive at out, in path order,
+    every time mtime, each entry's owner and mode from owners or else
+    default_attrs, and no user or group names. Returns the bytes of the
+    files and link targets it holds."""
+    total = 0
+    with tarfile.open(out, "w", format=tarfile.GNU_FORMAT, encoding="utf-8") as tar:
+        for rel in ["."] + tree(root):
+            full = os.path.join(root, rel)
+            st = os.lstat(full)
+            mode, uid, gid = owners.get(rel) or default_attrs(full)
+            info = tarfile.TarInfo(rel)
+            info.mode, info.uid, info.gid, info.mtime = mode, uid, gid, mtime
+            info.uname = info.gname = ""
+            if stat.S_ISLNK(st.st_mode):
+                info.type, info.linkname = tarfile.SYMTYPE, os.readlink(full)
+                total += len(os.fsencode(info.linkname))
+                tar.addfile(info)
+            elif stat.S_ISDIR(st.st_mode):
+                info.type = tarfile.DIRTYPE
+                tar.addfile(info)
+            elif stat.S_ISREG(st.st_mode):
+                info.size = st.st_size
+                total += st.st_size
+                with open(full, "rb") as f:
+                    tar.addfile(info, f)
+            else:
+                raise RootError(f"{full} is neither a file, a folder nor a link")
+    return total
+
+
+def pack(root, owners, image, mtime):
+    """Packs root as the EROFS image at image, labelled kwroot: compressed
+    with microLZMA, which unkernel's kernel reads, as the GPU flavour's disk
+    is, every time mtime, the UUID zero, and the owners and modes of
+    write_tar. mkfs.erofs comes from erofs-utils. Returns the bytes of the
+    root's files and link targets, uncompressed."""
+    archive = image + ".tar"
+    part = image + ".part"
+    size = write_tar(root, owners, archive, mtime)
+    try:
+        subprocess.run(["mkfs.erofs", "--quiet", "--tar=f", "-zlzma", "-C65536", f"-T{mtime}",
+                        "-U", UUID, f"-L{LABEL}", part, archive], check=True)
+    except FileNotFoundError:
+        raise RootError("the Debian flavour's root needs mkfs.erofs, from erofs-utils") from None
+    finally:
+        os.remove(archive)
+    os.rename(part, image)
+    return size

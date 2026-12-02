@@ -1,0 +1,424 @@
+"""make test: the Debian flavour's root (build/root.py), with no network and
+no vtium build.
+
+    tarball    the root's tarball unpacks with its owners and modes, the
+               setuid and setgid bits dropped, and a member written through
+               a link stops it
+    install    a package unpacks whole and joins dpkg's database: its list,
+               its control files and its stanza in the status file, in the
+               order of the package names, with the triggers it activates
+               left pending for the package that waits on them; a package
+               with a maintainer script stops the build
+    guest      the demo's users and groups join Debian's account files,
+               Debian's lines stay, and a guest file that would replace
+               another Debian file stops the build
+    licences   every file and link of the root has a licence row: from the
+               package whose dpkg list names it, or from a root row; a file
+               with neither stops the build, and so does a Debian package
+               with no package row; check_image.py's licence check fails on
+               a root whose list leaves out a file
+    pack       the disk is the same bytes from the same tree, whatever times
+               the files on this machine carry, and a changed
+               SOURCE_DATE_EPOCH changes it; erofs.py reads back the owners
+               and modes the packer gave; check_image.py's distro check
+               fails on a disk with another label, no /sbin/init, or a file
+               of unkernel's base layer
+"""
+
+import io
+import os
+import shutil
+import sys
+import tarfile
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "build"))
+sys.path.insert(0, HERE)
+import check_image  # noqa: E402
+import demo  # noqa: E402
+import erofs  # noqa: E402
+import fetch  # noqa: E402
+import root as rootfs  # noqa: E402
+
+HAVE_EROFS = shutil.which("mkfs.erofs") and shutil.which("fsck.erofs")
+
+
+def tar_bytes(members, compress=""):
+    """A tar archive of members, each (name, kind, value, mode, uid, gid):
+    kind 'file' with its bytes, 'dir', or 'sym' with its target."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode=f"w:{compress}", format=tarfile.GNU_FORMAT) as tar:
+        for name, kind, value, mode, uid, gid in members:
+            info = tarfile.TarInfo(name)
+            info.mode, info.uid, info.gid = mode, uid, gid
+            if kind == "file":
+                info.size = len(value)
+                tar.addfile(info, io.BytesIO(value))
+                continue
+            info.type = {"dir": tarfile.DIRTYPE, "sym": tarfile.SYMTYPE}[kind]
+            if kind == "sym":
+                info.linkname = value
+            tar.addfile(info)
+    return buf.getvalue()
+
+
+def ar_member(name, body):
+    header = (name.encode().ljust(16) + b"0".ljust(12) + b"0".ljust(6) + b"0".ljust(6)
+              + b"100644".ljust(8) + str(len(body)).encode().ljust(10) + b"`\n")
+    return header + body + (b"\n" if len(body) % 2 else b"")
+
+
+def make_deb(path, control, data):
+    """A Debian package at path: control maps a control file's name to its
+    bytes, and data lists the members of its data archive."""
+    ctl = tar_bytes([(f"./{name}", "file", body, 0o644, 0, 0) for name, body in control.items()])
+    with open(path, "wb") as f:
+        f.write(b"!<arch>\n" + ar_member("debian-binary", b"2.0\n") + ar_member("control.tar", ctl)
+                + ar_member("data.tar", tar_bytes(data)))
+
+
+STATUS = """Package: base-files
+Status: install ok installed
+Version: 13.8
+
+Package: libc-bin
+Status: install ok installed
+Source: glibc
+Version: 2.41-12
+Description: the C library's programs
+ with a second line
+
+Package: zlib1g
+Status: install ok installed
+Source: zlib (1:1.3)
+Version: 1:1.3+b1
+
+"""
+
+
+def debian_root(tmp):
+    """A small Debian root: dpkg's status file and info folder, with
+    libc-bin waiting on the trigger ldconfig, and the account files."""
+    root = os.path.join(tmp, "root")
+    info = os.path.join(root, rootfs.INFO)
+    os.makedirs(info)
+    os.makedirs(os.path.join(root, "etc"))
+    files = {
+        rootfs.STATUS: STATUS,
+        f"{rootfs.INFO}/libc-bin.triggers": "# a comment\ninterest-await ldconfig\n",
+        f"{rootfs.INFO}/libc-bin.list": "/.\n/usr\n/usr/bin\n/usr/bin/ldd\n",
+        f"{rootfs.INFO}/base-files.list": "/.\n/etc\n/etc/os-release\n",
+        f"{rootfs.INFO}/zlib1g:arm64.list": "/.\n/usr\n/usr/lib\n/usr/lib/libz.so.1\n",
+        "etc/os-release": "PRETTY_NAME=Debian\n",
+        "etc/passwd": "root:x:0:0:root:/root:/bin/bash\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n",
+        "etc/group": "root:x:0:\nvideo:x:44:\nnogroup:x:65534:\n",
+        "etc/shadow": "root:*:20000:0:99999:7:::\nnobody:*:20000:0:99999:7:::\n",
+        "etc/gshadow": "root:*::\nvideo:*::\nnogroup:*::\n",
+        "etc/shells": "/bin/sh\n/usr/bin/bash\n",
+        "etc/profile": "debian\n",
+        "usr/bin/ldd": "#!/bin/sh\n",
+        "usr/lib/libz.so.1": "z",
+    }
+    for rel, text in files.items():
+        os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+        with open(os.path.join(root, rel), "w", encoding="utf-8") as f:
+            f.write(text)
+    return root
+
+
+def read(root, rel):
+    with open(os.path.join(root, rel), encoding="utf-8") as f:
+        return f.read()
+
+
+class TarballTest(unittest.TestCase):
+    def unpack(self, members):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "rootfs.tar.gz")
+            with open(path, "wb") as f:
+                f.write(tar_bytes(members, "gz"))
+            root = os.path.join(tmp, "root")
+            os.makedirs(root)
+            owners = {}
+            rootfs.unpack_tarball(path, root, owners)
+            return owners
+
+    def test_keeps_owners_and_modes_and_drops_setuid_and_setgid(self):
+        owners = self.unpack([
+            (".", "dir", None, 0o755, 0, 0),
+            ("etc", "dir", None, 0o755, 0, 0),
+            ("etc/shadow", "file", b"root:*:::::::\n", 0o640, 0, 42),
+            ("tmp", "dir", None, 0o1777, 0, 0),
+            ("var", "dir", None, 0o755, 0, 0),
+            ("var/mail", "dir", None, 0o2775, 0, 8),
+            ("usr", "dir", None, 0o755, 0, 0),
+            ("usr/bin", "dir", None, 0o755, 0, 0),
+            ("usr/bin/su", "file", b"su", 0o4755, 0, 0),
+            ("bin", "sym", "usr/bin", 0o777, 0, 0),
+        ])
+        self.assertEqual(owners["."], (0o755, 0, 0))
+        self.assertEqual(owners["etc/shadow"], (0o640, 0, 42))
+        self.assertEqual(owners["tmp"], (0o1777, 0, 0))
+        self.assertEqual(owners["var/mail"], (0o775, 0, 8))
+        self.assertEqual(owners["usr/bin/su"], (0o755, 0, 0))
+
+    def test_stops_on_a_member_written_through_a_link(self):
+        with self.assertRaises(fetch.PinError):
+            self.unpack([
+                ("usr", "dir", None, 0o755, 0, 0),
+                ("usr/bin", "dir", None, 0o755, 0, 0),
+                ("bin", "sym", "usr/bin", 0o777, 0, 0),
+                ("bin/sh", "file", b"sh", 0o755, 0, 0),
+            ])
+
+
+class InstallTest(unittest.TestCase):
+    CONTROL = (b"Package: libxkbcommon0\nSource: libxkbcommon\nVersion: 1.7.0-2\nArchitecture: arm64\n"
+               b"Multi-Arch: same\nDescription: a keyboard library\n second line\n")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.root = debian_root(self.tmp)
+        self.deb = os.path.join(self.tmp, "pkg.deb")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def install(self, control=None, extra=None):
+        files = {"control": control or self.CONTROL, "md5sums": b"00  usr/lib/libxkbcommon.so.0\n",
+                 "triggers": b"activate-noawait ldconfig\n"}
+        files.update(extra or {})
+        make_deb(self.deb, files, [
+            (".", "dir", None, 0o755, 0, 0),
+            ("./usr", "dir", None, 0o755, 0, 0),
+            ("./usr/lib", "dir", None, 0o755, 0, 0),
+            ("./usr/lib/libxkbcommon.so.0", "file", b"xkb", 0o644, 0, 0),
+        ])
+        owners = {}
+        return rootfs.install_package(self.root, owners, "libxkbcommon0", self.deb), owners
+
+    def test_the_package_joins_dpkgs_database(self):
+        installed, owners = self.install()
+        self.assertEqual(installed, ["usr", "usr/lib", "usr/lib/libxkbcommon.so.0"])
+        self.assertEqual(owners["usr/lib/libxkbcommon.so.0"], (0o644, 0, 0))
+        base = os.path.join(rootfs.INFO, "libxkbcommon0:arm64")
+        self.assertEqual(read(self.root, base + ".list"), "/.\n/usr\n/usr/lib\n/usr/lib/libxkbcommon.so.0\n")
+        self.assertEqual(read(self.root, base + ".md5sums"), "00  usr/lib/libxkbcommon.so.0\n")
+        self.assertTrue(os.path.exists(os.path.join(self.root, base + ".triggers")))
+        packages = rootfs.packages(self.root)
+        self.assertEqual(list(packages), ["base-files", "libc-bin", "libxkbcommon0", "zlib1g"])
+        self.assertEqual(packages["libxkbcommon0"], ("1.7.0-2", "libxkbcommon", "1.7.0-2"))
+        self.assertEqual(packages["zlib1g"], ("1:1.3+b1", "zlib", "1:1.3"))
+        status = read(self.root, rootfs.STATUS)
+        self.assertIn("Package: libxkbcommon0\nStatus: install ok installed\nSource: libxkbcommon\n", status)
+        self.assertIn("Description: a keyboard library\n second line\n\nPackage: zlib1g", status)
+
+    def test_the_trigger_it_activates_is_left_pending(self):
+        self.install()
+        status = read(self.root, rootfs.STATUS)
+        self.assertIn("Package: libc-bin\nStatus: install ok triggers-pending\n", status)
+        self.assertIn(" with a second line\nTriggers-Pending: ldconfig\n\n", status)
+        self.assertIn("Package: zlib1g\nStatus: install ok installed\n", status)
+
+    def test_stops_on_a_maintainer_script(self):
+        with self.assertRaises(rootfs.RootError):
+            self.install(extra={"postinst": b"#!/bin/sh\n"})
+
+    def test_stops_on_another_package(self):
+        with self.assertRaises(rootfs.RootError):
+            self.install(control=self.CONTROL.replace(b"libxkbcommon0", b"libother"))
+
+
+class GuestTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.root = debian_root(self.tmp)
+        self.guest = os.path.join(self.tmp, "guest")
+        files = {
+            "etc/passwd": "root:x:0:0:root:/root:/bin/sh\ndemo::1000:1000:vtium demo:/home/demo:/usr/bin/bash\n",
+            "etc/group": "root:x:0:\nvideo:x:44:demo\ndemo:x:1000:\n",
+            "etc/shadow": "root:*:20000:0:99999:7:::\ndemo::20000:0:99999:7:::\n",
+            "etc/shells": "/bin/sh\n/usr/bin/bash\n/usr/bin/zsh\n",
+            "etc/profile": "the demo's\n",
+            "etc/vtium/vtium.conf": "conf\n",
+        }
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(self.guest, rel)), exist_ok=True)
+            with open(os.path.join(self.guest, rel), "w", encoding="utf-8") as f:
+                f.write(text)
+        self.stage = demo.Stage(self.root)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_the_demos_accounts_join_debians(self):
+        extra = rootfs.stage_guest(self.stage, self.guest)
+        self.assertEqual(read(self.root, "etc/passwd"),
+                         "root:x:0:0:root:/root:/bin/bash\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n"
+                         "demo::1000:1000:vtium demo:/home/demo:/usr/bin/bash\n")
+        self.assertEqual(read(self.root, "etc/group"), "root:x:0:\nvideo:x:44:demo\nnogroup:x:65534:\ndemo:x:1000:\n")
+        self.assertEqual(read(self.root, "etc/gshadow"), "root:*::\nvideo:*::demo\nnogroup:*::\ndemo:!::\n")
+        self.assertTrue(read(self.root, "etc/shadow").endswith("demo::20000:0:99999:7:::\n"))
+        self.assertEqual(read(self.root, "etc/shells"), "/bin/sh\n/usr/bin/bash\n/usr/bin/zsh\n")
+        self.assertEqual(read(self.root, "etc/profile"), "the demo's\n")
+        self.assertEqual(os.readlink(os.path.join(self.root, "usr/sbin/init")), "../bin/busybox")
+        self.assertEqual(extra, {"home/demo": (0o755, 1000, 1000)})
+        self.assertEqual(self.stage.component["etc/passwd"], "vtium-demo")
+
+    def test_stops_on_a_guest_file_that_would_replace_another(self):
+        with open(os.path.join(self.guest, "etc/os-release"), "w", encoding="utf-8") as f:
+            f.write("PRETTY_NAME=demo\n")
+        with self.assertRaises(rootfs.RootError):
+            rootfs.stage_guest(self.stage, self.guest)
+
+    def test_stops_on_a_new_user_with_an_id_debian_uses(self):
+        with open(os.path.join(self.guest, "etc/passwd"), "a", encoding="utf-8") as f:
+            f.write("clash:x:65534:65534::/:/bin/false\n")
+        with self.assertRaises(rootfs.RootError):
+            rootfs.stage_guest(self.stage, self.guest)
+
+
+class LicencesTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.root = debian_root(self.tmp)
+        self.stage = demo.Stage(self.root)
+        self.stage.data("usr/bin/vtium", b"vtium", "vtium", mode=0o755)
+        self.rules = [("etc/passwd", "base-passwd"), ("etc/group", "base-passwd"), ("etc/shadow", "passwd"),
+                      ("etc/gshadow", "passwd"), ("etc/shells", "debianutils"), ("etc/profile", "base-files"),
+                      ("var/lib/dpkg/*", "dpkg")]
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_every_file_has_a_package_or_a_root_row(self):
+        rows = dict(rootfs.licence_rows(self.stage, self.rules))
+        self.assertEqual(rows["usr/bin/ldd"], "libc-bin")
+        self.assertEqual(rows["usr/lib/libz.so.1"], "zlib1g")
+        self.assertEqual(rows[f"{rootfs.INFO}/zlib1g:arm64.list"], "zlib1g")
+        self.assertEqual(rows["etc/passwd"], "base-passwd")
+        self.assertEqual(rows[rootfs.STATUS], "dpkg")
+        self.assertNotIn("usr/bin/vtium", rows)
+        self.assertNotIn("usr", rows)
+
+    def test_stops_on_a_file_with_no_row(self):
+        with open(os.path.join(self.root, "etc/machine-id"), "w", encoding="utf-8") as f:
+            f.write("0\n")
+        with self.assertRaisesRegex(rootfs.RootError, "/etc/machine-id"):
+            rootfs.licence_rows(self.stage, self.rules)
+
+    def test_each_package_has_a_row_and_each_row_a_package(self):
+        licences = {"base-files": "GPL-2.0-or-later", "libc-bin": "LGPL-2.1-or-later", "zlib1g": "Zlib"}
+        rows = rootfs.package_rows(self.root, licences, {"vtium": ("MIT", "")})
+        self.assertEqual(rows["zlib1g"], ("1:1.3+b1", "Zlib", "https://snapshot.debian.org/package/zlib/1:1.3/"))
+        with self.assertRaisesRegex(rootfs.RootError, "no package row for zlib1g"):
+            rootfs.package_rows(self.root, {k: v for k, v in licences.items() if k != "zlib1g"}, {})
+        with self.assertRaisesRegex(rootfs.RootError, "libgone"):
+            rootfs.package_rows(self.root, dict(licences, libgone="MIT"), {})
+
+    def test_the_repositorys_rows_name_known_components(self):
+        path = os.path.join(HERE, "..", "build", "licences.tsv")
+        packages, rules = rootfs.read_licences(path)
+        components, _ = demo.read_licences(path)
+        self.assertGreater(len(packages), 70)
+        for pattern, component in rules:
+            self.assertTrue(component in packages or component in components, (pattern, component))
+        for name in rootfs.PACKAGES:
+            self.assertIn(name, packages)
+
+
+@unittest.skipUnless(HAVE_EROFS, "the root's disk needs erofs-utils")
+class PackTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.root = os.path.join(self.tmp, "root")
+        for rel in ("etc", "tmp", "home/demo", "usr/sbin", "usr/bin", "usr/share/vtium-demo"):
+            os.makedirs(os.path.join(self.root, rel))
+        for rel, data in (("etc/shadow", b"root:*:::::::\n"), ("usr/bin/busybox", b"\x7fELF"),
+                          ("usr/share/vtium-demo/licences.tsv", b"")):
+            with open(os.path.join(self.root, rel), "wb") as f:
+                f.write(data)
+        os.chmod(os.path.join(self.root, "usr/bin/busybox"), 0o755)
+        os.symlink("usr/sbin", os.path.join(self.root, "sbin"))
+        os.symlink("../bin/busybox", os.path.join(self.root, "usr/sbin/init"))
+        self.owners = {".": (0o755, 0, 0), "etc/shadow": (0o640, 0, 42), "tmp": (0o1777, 0, 0),
+                       "home/demo": (0o755, 1000, 1000)}
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def pack(self, name, mtime):
+        image = os.path.join(self.tmp, name)
+        rootfs.pack(self.root, self.owners, image, mtime)
+        with open(image, "rb") as f:
+            return f.read()
+
+    def touch_all(self, when):
+        for dirpath, dirnames, filenames in os.walk(self.root):
+            for name in dirnames + filenames:
+                os.utime(os.path.join(dirpath, name), (when, when), follow_symlinks=False)
+
+    def test_the_same_tree_gives_the_same_bytes_whatever_its_times(self):
+        self.touch_all(1_000_000_000)
+        first = self.pack("a.erofs", 1_700_000_000)
+        self.touch_all(1_900_000_000)
+        second = self.pack("b.erofs", 1_700_000_000)
+        self.assertEqual(first, second)
+
+    def test_a_changed_mtime_makes_two_builds_differ(self):
+        self.assertNotEqual(self.pack("a.erofs", 1_700_000_000), self.pack("b.erofs", 1_700_000_001))
+
+    def test_the_owners_and_modes_come_back(self):
+        self.pack("root.erofs", 1_700_000_000)
+        disk = erofs.read(os.path.join(self.tmp, "root.erofs"))
+        self.assertEqual(disk.label, "kwroot")
+        got = {e.path: (e.kind, e.mode, e.uid, e.gid, e.target) for e in disk.entries()}
+        self.assertEqual(got["."], ("dir", 0o755, 0, 0, ""))
+        self.assertEqual(got["etc/shadow"], ("file", 0o640, 0, 42, ""))
+        self.assertEqual(got["tmp"], ("dir", 0o1777, 0, 0, ""))
+        self.assertEqual(got["home/demo"], ("dir", 0o755, 1000, 1000, ""))
+        self.assertEqual(got["usr/bin/busybox"], ("file", 0o755, 0, 0, ""))
+        self.assertEqual(got["sbin"], ("link", 0o777, 0, 0, "usr/sbin"))
+
+    def entries(self, name="root.erofs"):
+        self.pack(name, 1_700_000_000)
+        return check_image.root_entries(os.path.join(self.tmp, name))
+
+    def test_the_licence_check_fails_on_a_root_file_with_no_row(self):
+        rows = "".join(f"/{p}\tc\t1\tMIT\thttps://example.org/\n" for p in
+                       ("etc/shadow", "usr/bin/busybox", "usr/share/vtium-demo/licences.tsv", "sbin"))
+        with open(os.path.join(self.root, "usr/share/vtium-demo/licences.tsv"), "w", encoding="utf-8") as f:
+            f.write(rows)
+        entries, _ = self.entries()
+        self.assertEqual(check_image.check_licences(entries, None),
+                         ["/usr/sbin/init has no row in the licence list"])
+        with open(os.path.join(self.root, "usr/share/vtium-demo/licences.tsv"), "a", encoding="utf-8") as f:
+            f.write("/usr/sbin/init\tc\t1\tMIT\thttps://example.org/\n")
+        entries, _ = self.entries("again.erofs")
+        self.assertEqual(check_image.check_licences(entries, None), [])
+
+    def test_the_modes_check_takes_debians_shadow(self):
+        entries, _ = self.entries()
+        os.makedirs(os.path.join(self.root, "root"))
+        self.owners["root"] = (0o700, 0, 0)
+        entries, _ = self.entries("again.erofs")
+        self.assertEqual(check_image.check_modes(entries, None, root=True), [])
+        self.assertTrue(check_image.check_modes(entries, None))
+
+    def test_the_distro_check(self):
+        entries, label = self.entries()
+        self.assertEqual(check_image.check_distro(entries, None, label=label), [])
+        self.assertTrue(check_image.check_distro(entries, None, label="other"))
+        os.remove(os.path.join(self.root, "usr/sbin/init"))
+        entries, label = self.entries("noinit.erofs")
+        self.assertEqual(check_image.check_distro(entries, None, label=label), ["/sbin/init leads to no program"])
+        os.makedirs(os.path.join(self.root, "usr/lib/kw"))
+        entries, label = self.entries("kw.erofs")
+        self.assertIn("/usr/lib/kw is in unkernel's base layer's folder /usr/lib/kw",
+                      check_image.check_distro(entries, None, label=label))
+
+
+if __name__ == "__main__":
+    unittest.main()

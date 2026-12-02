@@ -15,8 +15,10 @@ VTIUM ?=
 TAG ?=
 COMMIT ?=
 # The image make image builds: cpu, the image that draws with vtium's CPU
-# path, or gpu, the image that draws with its GPU path, with its Mesa disk
-# (build/flavours.py). make check builds and checks each of FLAVOURS.
+# path, gpu, the image that draws with its GPU path, with its Mesa disk, or
+# debian, Debian 13's root with vtium on an EROFS disk labelled kwroot
+# (build/flavours.py, build/root.py). make check builds and checks each of
+# FLAVOURS.
 FLAVOUR ?= cpu
 FLAVOURS ?= cpu gpu
 PY := python3 -E -s
@@ -43,14 +45,14 @@ endef
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-13s %s\n", $$1, $$2}'
 
-image: ## Build OUT/vtium-demo-aarch64.cpio.gz from VTIUM=DIR, TAG=TAG or COMMIT=SHA, or with FLAVOUR=gpu the GPU image OUT/vtium-demo-gpu-aarch64.cpio.gz and its disk OUT/vtium-demo-gpu-mesa.erofs (needs mkfs.erofs)
+image: ## Build OUT/vtium-demo-aarch64.cpio.gz from VTIUM=DIR, TAG=TAG or COMMIT=SHA, with FLAVOUR=gpu the GPU image OUT/vtium-demo-gpu-aarch64.cpio.gz and its disk OUT/vtium-demo-gpu-mesa.erofs, or with FLAVOUR=debian the Debian root OUT/vtium-demo-debian-aarch64.erofs (both need mkfs.erofs)
 	$(need-source)
 	$(PY) build/demo.py image $(SOURCE) --out $(OUT) --flavour $(FLAVOUR)
 
 test: ## Test the builder's format and safety code, with no network and no vtium build
 	$(PY) -m unittest discover -s tests -p 'test_*.py'
 
-check: ## Build each image of FLAVOURS (cpu gpu) twice from VTIUM=DIR, TAG=TAG or COMMIT=SHA, check that both builds are the same bytes, and check each image's licence list and texts, locale mode scripts, binaries, owners and modes
+check: ## Build each image of FLAVOURS (cpu gpu, or add debian) twice from VTIUM=DIR, TAG=TAG or COMMIT=SHA, check that both builds are the same bytes, and check each image's licence list and texts, locale mode scripts, binaries, owners and modes
 	$(need-source)
 	tests/check $(OUT) $(VTIUM_SRC) '$(FLAVOURS)' $(SOURCE)
 

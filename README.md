@@ -26,6 +26,19 @@ The builder makes one file, `vtium-demo-aarch64.cpio.gz`. It is an initramfs: a 
 
 unkernel's kernel has no VTs, so init starts one vtium without a VT, and vtium runs on a VT of its own making.
 
+## The Debian root
+
+ADR-1511 moves the demo to a Debian 13 (trixie) root that unkernel reads in pieces, and `make image FLAVOUR=debian` builds that root as `vtium-demo-debian-aarch64.erofs`. The file is an [EROFS](https://docs.kernel.org/filesystems/erofs.html) file system, a compressed read-only Linux file system, labelled `kwroot`. unkernel's base initramfs mounts a disk with that label as the read-only lower layer of its overlay root, and runs the disk's `/sbin/init`. The launch page does not boot the root yet, and the CPU and GPU images stay as they are. The root holds:
+
+- Debian's own trixie-slim root for arm64, which the official `debian:trixie-slim` image is made from, with apt and dpkg and 78 packages. The setuid and setgid bits are dropped from its programs, so no program in the root raises its privileges.
+- busybox from trixie's `busybox-static`, which serves as init through `/usr/sbin/init`, and vtium's keyboard library `libxkbcommon0` with the layouts of `xkb-data`. The builder unpacks each of the three packages whole and records it in dpkg's database, as dpkg records a package it installs, so dpkg and apt know them. No maintainer script runs, and a package that has one stops the build. The trigger `libxkbcommon0` activates stays pending, so the guest's next dpkg run updates the loader's cache.
+- the locale data of the locale mode scripts' locales, from trixie's `locales-all`;
+- vtium's install tree, the fonts, the pictures, the review's files, the video and the Boing Ball, as in the CPU image;
+- `guest/`, the files of the guest system. Its `/etc/profile` and `/etc/hostname` replace Debian's. The demo's users and groups join Debian's account files, and Debian's own lines stay as they are.
+- the licence list, `/usr/share/vtium-demo/licences.tsv`, which names every file of the root, Debian's included.
+
+The root carries none of the files of unkernel's own layer, which unkernel's base puts on top of every root under `/usr/lib/kw`.
+
 ## Building it
 
 ```sh
@@ -34,6 +47,8 @@ make image TAG=TAG          # from a vtium tag, which the builder clones once
 make image COMMIT=SHA       # from a vtium commit, named by its full SHA
 make test                   # test the builder's own code, with no network
 make check VTIUM=../vtium   # build the image twice and check it
+make image FLAVOUR=debian COMMIT=SHA          # the Debian root
+make check FLAVOURS="cpu debian" COMMIT=SHA   # build each twice and check it
 ```
 
 Before each build from a tag, the builder checks its clone: the clone must be at the tag's commit and hold no changes. The tag must also carry a good signature by the key that `build/pins.tsv` pins as `vtium-key`, so gpg must hold that key. A build from a commit clones vtium whole once and checks, before each build, that the clone is at that commit and holds no changes. `COMMIT` takes only a full 40-character SHA, and never beside `TAG`.
@@ -56,11 +71,15 @@ The build needs what vtium's `make install-tree` needs for an aarch64 build: Rus
 
 `build/licences.tsv` gives the licence and source of the files from vtium's tree and of the builder's own files. `pins.tsv` gives them for each pinned input.
 
+`build/root.py` builds the Debian root, and `build/root.tsv` pins its inputs in `pins.tsv`'s format: the trixie-slim tarball at a commit of debuerreotype's `docker-debian-artifacts`, by the SHA-256 that the commit's `oci/index.json` names, and the packages the root adds, from a trixie snapshot of the tarball's date. `build/resolve build/root.tsv` reads the package rows again from that snapshot. The root's packages come from Debian 13 while the CPU and GPU images take theirs from Debian 12, so the two files keep their pins apart. `root.py` writes the root as a tar archive in path order, with every time `SOURCE_DATE_EPOCH`, the owners and modes of Debian's tarball and packages, and the UUID zero, and `mkfs.erofs` packs the archive with microLZMA. So two builds from the same vtium tree and the same pins give the same bytes, and the build needs no root.
+
+Each file of the root takes its licence from one of three kinds of row in `build/licences.tsv`. A file that dpkg's list of a Debian package names takes the package's row, which gives the licences that the package's copyright file names, as an SPDX expression. Its version is the one in dpkg's status file, and its source that version on snapshot.debian.org. A file that no package lists, such as `/etc/passwd`, which a package's script made, takes a root row, which names the package or the tool that made it. A file the builder stages takes a path or component row, as in the CPU image. A file with no row stops the build, and so do a package with no row and a row for a package the root lacks.
+
 ## The checks
 
-`make test` tests the builder's own code and the guest's files in about a second, with no network and no vtium build. It covers the cpio writer, the unpacking of packages, the licence rules, the pins, the checks of a tag's clone and of a commit's clone, the choice between the `INSTALL_TARGET` and `X86_TARGET` builds and what each passes to vtium's `make install-tree`, the check of the tree's machine, `set-lang` for each locale mode script's language, `vtium-review`'s choice of guides and font sets, the welcome's text and picture, five of the image checks below and the reading of the GPU image's disk for them, and the checks `release.yml` makes of a vtium commit and of the vtium the live page runs.
+`make test` tests the builder's own code and the guest's files in about a second, with no network and no vtium build. It covers the cpio writer, the unpacking of packages, the licence rules, the pins, the checks of a tag's clone and of a commit's clone, the choice between the `INSTALL_TARGET` and `X86_TARGET` builds and what each passes to vtium's `make install-tree`, the check of the tree's machine, `set-lang` for each locale mode script's language, `vtium-review`'s choice of guides and font sets, the welcome's text and picture, five of the image checks below and the reading of the GPU image's disk for them, the Debian root's unpacking, package records, accounts, licence rows and packing, and the reading of its disk, and the checks `release.yml` makes of a vtium commit and of the vtium the live page runs.
 
-`make check` builds each image of `FLAVOURS`, the CPU image and the GPU image with its Mesa disk unless it names one, twice, each time in a folder of its own, and fails unless the two builds are the same bytes, disk included. Both builds run on one machine and share one Rust build folder. So they show that staging and packing repeat for one vtium tree, and they do not build vtium twice from scratch. `make check` then reads each image, the GPU image's disk with it at the path the image mounts it at, and checks that:
+`make check` builds each image of `FLAVOURS`, the CPU image and the GPU image with its Mesa disk unless it names others, such as the Debian root with `FLAVOURS="cpu debian"`, twice, each time in a folder of its own, and fails unless the two builds are the same bytes, disk included. Both builds run on one machine and share one Rust build folder. So they show that staging and packing repeat for one vtium tree, and they do not build vtium twice from scratch. `make check` then reads each image, the GPU image's disk with it at the path the image mounts it at, and checks that:
 
 - every file in the image has a row in the licence list;
 - every licence text that a package's copyright file refers to in `/usr/share/common-licenses` is in the image;
@@ -70,9 +89,12 @@ The build needs what vtium's `make install-tree` needs for an aarch64 build: Rus
 - the review files in the image are the files of vtium's `tools/vt` that `vtium-review` runs, byte for byte;
 - for each locale mode script in the image, `set-lang` writes the keyboard layout and the `LANG` that the script names, given the script's language;
 - the image has the welcome's picture and `/usr/bin/vtium-demo-help` at mode 0755, and the welcome's things to try name each locale mode script;
-- `vtium check-config` exits 0 on the image's vtium.conf, with the image's font sets and fonts and no others.
+- `vtium check-config` exits 0 on the image's vtium.conf, with the image's font sets and fonts and no others;
+- for the Debian root, the disk's label is `kwroot`, `/sbin/init` leads to a program, and nothing is under `/usr/lib/kw`.
 
-For the last check, `make check` builds vtium and its font helper for the build machine from the same vtium tree, and `tests/inroot` runs them in a copy of the image's root. It runs them as root of a user namespace, which needs `unshare` from util-linux and subordinate ids for your user in `/etc/subuid` and `/etc/subgid`, and no root.
+The Debian root differs in three places. `/var/tmp` and `/run/lock` are sticky too, `/etc/shadow` is Debian's, readable by the group `shadow`, and the root has no `/dev/console`, because unkernel's base mounts `/dev`. `make check` reads the root's owners and modes with `tests/erofs.py`, and its files with `fsck.erofs`, which checks that each one decompresses.
+
+For the `vtium check-config` check, `make check` builds vtium and its font helper for the build machine from the same vtium tree, and `tests/inroot` runs them in a copy of the image's root. It runs them as root of a user namespace, which needs `unshare` from util-linux and subordinate ids for your user in `/etc/subuid` and `/etc/subgid`, and no root.
 
 ## How the image is published
 
