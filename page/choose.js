@@ -59,6 +59,38 @@ export function flavourFiles(site, flavour) {
   return { image: site.image.file, disk: null, diskBytes: 0, memoryMiB: null, download: site.download.bytes };
 }
 
+// The address of a large file of the site, path, such as the Debian root or
+// the copy of Debian: under site.json's largeFiles, which is ./, the site
+// itself, unless the files moved elsewhere, such as to a Cloudflare R2
+// bucket that keeps their paths. page is the page's own address.
+export function largeFileUrl(site, path, page) {
+  return new URL(path, new URL(site.largeFiles ?? "./", page)).href;
+}
+
+// The guest's network, as host -> base URL, or null for none: the Debian
+// root's apt host routed to the site's copy of Debian, and nothing else.
+// unkernel's fetch routes answer the guest's plain HTTP to that host with
+// the browser's fetch() from the copy, so the copy's address must answer
+// the page (it does, as the site itself). ?net=0 boots with no network.
+export function aptRoutes(site, page, search) {
+  const apt = site.debian?.apt;
+  if (!apt || new URLSearchParams(search).get("net") === "0") return null;
+  return { [apt.host]: largeFileUrl(site, apt.path, page) };
+}
+
+// The Wisp server the worker's network names, which is none: a worker takes
+// its network as a spec, and the spec's routes need a Wisp backend, whose
+// servers are required. The browser refuses a WebSocket address whose
+// scheme is not ws or wss at once, so the backend counts the server as
+// unavailable at once, a host the page does not route fails at once, and
+// no connection leaves the browser except the routes' fetches.
+export const NO_PROXY = "none:";
+
+// The network spec a worker boots with for routes, aptRoutes()'s.
+export function netSpec(routes) {
+  return { kind: "net", backend: { kind: "wisp", servers: [NO_PROXY], routes } };
+}
+
 // The Web Lock that one tab holds while it boots and runs with the data
 // disk name. unkernel's own page names its lock the same way, after its
 // store: kwdisk:kwdata.
