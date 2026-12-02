@@ -3,7 +3,7 @@ requests as GitHub Pages does, and cross-origin isolated.
 
     serve.py --directory SITE --port PORT [--no-isolation]
 
-unkernel reads the GPU image's Mesa disk over HTTP Range requests, and
+unkernel reads the Debian and GPU roots over HTTP Range requests, and
 Python's own http.server answers every request with the whole file, which
 unkernel refuses. This server answers a request for one range of bytes with
 206 and that range, and any other request as http.server does. It binds to

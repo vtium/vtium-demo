@@ -11,12 +11,16 @@ no vtium build.
                with a maintainer script stops the build
     guest      the demo's users and groups join Debian's account files,
                Debian's lines stay, and a guest file that would replace
-               another Debian file stops the build
+               another Debian file stops the build; the GPU root's copy of
+               vtium.conf turns the framebuffer off
     licences   every file and link of the root has a licence row: from the
                package whose dpkg list names it, or from a root row; a file
                with neither stops the build, and so does a Debian package
-               with no package row; check_image.py's licence check fails on
-               a root whose list leaves out a file
+               with no package row, and a row for a package no flavour's
+               root installs; build/licences.tsv and build/root.tsv give
+               each of the GPU root's Mesa packages a licence and a pin;
+               check_image.py's licence check fails on a root whose list
+               leaves out a file
     sources    a package's source link names its source package at that
                source's exact version, a binNMU's included, from the Source
                field of its record; check_image.py's sources check fails on
@@ -47,6 +51,7 @@ import check_image  # noqa: E402
 import demo  # noqa: E402
 import erofs  # noqa: E402
 import fetch  # noqa: E402
+import gpu  # noqa: E402
 import newc  # noqa: E402
 import root as rootfs  # noqa: E402
 
@@ -281,6 +286,22 @@ class GuestTest(unittest.TestCase):
         with self.assertRaises(rootfs.RootError):
             rootfs.stage_guest(self.stage, self.guest)
 
+    def test_the_gpu_roots_vtium_conf_turns_the_framebuffer_off(self):
+        conf = os.path.join(self.guest, "etc/vtium/vtium.conf")
+        with open(conf, "w", encoding="utf-8") as f:
+            f.write("[rules]\ndisplay connector:platform-kwvirtio.0/Virtual-1 -> demo\ndisplay * -> demo\n")
+        edit = {gpu.VTIUM_CONF: lambda data: gpu.vtium_conf(data, self.fail)}
+        rootfs.stage_guest(self.stage, self.guest, edit)
+        self.assertEqual(read(self.root, "etc/vtium/vtium.conf"),
+                         "[rules]\ndisplay connector:platform-kwvirtio.0/Virtual-1 -> demo\ndisplay * -> off\n")
+        self.assertEqual(self.stage.component["etc/vtium/vtium.conf"], "vtium-demo")
+
+    def test_an_edit_never_replaces_a_debian_file(self):
+        with open(os.path.join(self.guest, "etc/os-release"), "w", encoding="utf-8") as f:
+            f.write("PRETTY_NAME=demo\n")
+        with self.assertRaisesRegex(rootfs.RootError, "etc/os-release"):
+            rootfs.stage_guest(self.stage, self.guest, {"etc/os-release": lambda data: data})
+
     def test_the_root_names_itself_for_unkernels_base(self):
         rootfs.stage_distro(self.stage, "a" * 40, "b" * 40)
         name = read(self.root, rootfs.KW_DISTRO)
@@ -335,6 +356,18 @@ class LicencesTest(unittest.TestCase):
         with self.assertRaisesRegex(rootfs.RootError, "libgone"):
             rootfs.package_rows(self.root, dict(licences, libgone="MIT"), {})
 
+    def test_a_row_another_flavours_root_installs_is_no_stale_row(self):
+        # The Debian flavour's root lacks Mesa, whose rows serve the GPU
+        # flavour's root; a row for a package no flavour installs is stale.
+        licences = {"base-files": "GPL-2.0-or-later", "libc-bin": "LGPL-2.1-or-later", "zlib1g": "Zlib",
+                    "libgbm1": "MIT"}
+        rows = rootfs.package_rows(self.root, licences, {}, other=("libgbm1",))
+        self.assertNotIn("libgbm1", rows)
+        with self.assertRaisesRegex(rootfs.RootError, "libgbm1, which the root does not have"):
+            rootfs.package_rows(self.root, licences, {})
+        with self.assertRaisesRegex(rootfs.RootError, "libgone"):
+            rootfs.package_rows(self.root, dict(licences, libgone="MIT"), {}, other=("libgbm1",))
+
     def test_the_repositorys_rows_name_known_components(self):
         path = os.path.join(HERE, "..", "build", "licences.tsv")
         packages, rules = rootfs.read_licences(path)
@@ -344,6 +377,23 @@ class LicencesTest(unittest.TestCase):
             self.assertTrue(component in packages or component in components, (pattern, component))
         for name in rootfs.PACKAGES:
             self.assertIn(name, packages)
+
+    def test_the_repositorys_rows_cover_mesas_packages(self):
+        # The GPU root's licence list takes each Mesa package's licence from
+        # its package row, its version and source from dpkg's status file,
+        # and the build fetches it by its pin in root.tsv.
+        packages, _ = rootfs.read_licences(os.path.join(HERE, "..", "build", "licences.tsv"))
+        pins = rootfs.read_pins()
+        for name in ("libegl1", "libegl-mesa0", "libgbm1", "mesa-libgallium", "libllvm19", "libsensors5"):
+            self.assertIn(name, rootfs.MESA)
+        self.assertEqual(len(set(rootfs.MESA)), len(rootfs.MESA))
+        for name in rootfs.MESA:
+            self.assertIn(name, packages)
+            pin = pins.get(name)
+            self.assertIsNotNone(pin, name)
+            self.assertEqual(pin.kind, "deb", name)
+            self.assertEqual(pin.licence, packages[name], name)
+            self.assertRegex(pin.source, r"^https://snapshot\.debian\.org/package/[a-z0-9.+-]+/[^/]+/$", name)
 
 
 class SourcesTest(unittest.TestCase):

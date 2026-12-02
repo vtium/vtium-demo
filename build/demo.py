@@ -2,8 +2,8 @@
 """Builds vtium-demo-aarch64.cpio.gz, the demo image: vtium's install tree
 for aarch64 with what it needs to boot into vtium, packed as one gzip
 compressed newc cpio initramfs. The other flavours of build/flavours.py
-build the GPU image, and the Debian root, an EROFS disk that build/root.py
-describes.
+build the Debian root and the GPU root, each an EROFS disk that
+build/root.py describes.
 
     demo.py image --vtium DIR    build from the vtium checkout DIR
     demo.py image --tag TAG      build from vtium's tag TAG, cloned once and
@@ -613,13 +613,12 @@ def without_review_service(table):
     return "".join(kept).encode()
 
 
-def stage_guest(stage, init="usr/bin/busybox", edits=None):
+def stage_guest(stage, edits=None):
     """The guest system's own files, then the links and folders it boots
-    with. The kernel runs /init, which is init, busybox's init unless the
-    flavour names another; /usr is merged, so the loader the binaries name,
-    /lib/ld-linux-aarch64.so.1, is found through lib. edits maps a file's
-    path in the image to a function that gives the flavour's copy of it
-    from the guest's bytes."""
+    with. The kernel runs /init, which is busybox's init; /usr is merged, so
+    the loader the binaries name, /lib/ld-linux-aarch64.so.1, is found
+    through lib. edits maps a file's path in the image to a function that
+    gives the image's copy of it from the guest's bytes."""
     edits = edits or {}
     guest = os.path.join(REPO, "guest")
     for dirpath, dirnames, filenames in os.walk(guest):
@@ -635,7 +634,7 @@ def stage_guest(stage, init="usr/bin/busybox", edits=None):
                 stage.file(full, rel, "vtium-demo", follow=False)
     for rel, target in [
         ("bin", "usr/bin"), ("sbin", "usr/sbin"), ("lib", "usr/lib"),
-        ("init", init), ("usr/bin/sh", "busybox"),
+        ("init", "usr/bin/busybox"), ("usr/bin/sh", "busybox"),
         ("usr/sbin/init", "../bin/busybox"),
         ("usr/lib/ld-linux-aarch64.so.1", "aarch64-linux-gnu/ld-linux-aarch64.so.1"),
     ]:
@@ -655,33 +654,28 @@ def stage_boing(stage, src, inputs_dir, licence_rules):
         die(str(e))
 
 
-def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules, disk=None):
-    """Stages the image's root, each part in turn, and with disk, a Stage,
-    the GPU flavour's disk and the files in the image that go with it."""
+def stage_root(stage, src, tree, pins, inputs_dir, downloads, licence_rules):
+    """Stages the CPU image's root, each part in turn."""
     stage_tree(stage, tree, licence_rules)
     stage_debs(stage, pins, inputs_dir, downloads)
     stage_fonts(stage, pins, downloads)
     stage_from_vtium_source(stage, src, licence_rules)
     frames.stage_video(stage, lambda rel: classify(licence_rules, rel))
     stage_boing(stage, src, inputs_dir, licence_rules)
-    if disk is None:
-        stage_guest(stage, edits={INITTAB: without_review_service})
-    else:
-        gpu.stage_disk(disk, stage, pins, inputs_dir, downloads, die)
-        stage_guest(stage, init=gpu.INIT,
-                    edits={gpu.VTIUM_CONF: lambda data: gpu.vtium_conf(data, die),
-                           INITTAB: without_review_service})
+    stage_guest(stage, edits={INITTAB: without_review_service})
 
 
-def stage_debian_root(stage, src, tree, pins, root_pins, inputs_dir, downloads, licence_rules, owners):
-    """Stages the Debian flavour's root (build/root.py): trixie-slim's root,
-    the packages vtium needs, vtium's tree and the files from vtium's
+def stage_debian_root(stage, src, tree, pins, root_pins, inputs_dir, downloads, licence_rules, owners,
+                      flavour=flavours.DEBIAN):
+    """Stages a root of build/root.py for flavour, the Debian flavour's or
+    the GPU flavour's: trixie-slim's root, the packages vtium needs, with
+    Mesa's for the GPU flavour, vtium's tree and the files from vtium's
     source, the locale folders, the fonts, with the review's fonts that no
     Debian package holds (reviewfonts.py), the video, the Boing Ball and the
-    guest's files. owners gathers the owners and modes the packer
-    gives."""
+    guest's files, with the GPU flavour's vtium.conf. owners gathers the
+    owners and modes the packer gives."""
     rootfs.unpack_tarball(fetch.fetch(root_pins[rootfs.TARBALL], downloads), stage.root, owners)
-    for name in rootfs.PACKAGES:
+    for name in rootfs.PACKAGES + (rootfs.MESA if flavour.mesa else ()):
         rootfs.install_package(stage.root, owners, name, fetch.fetch(root_pins[name], downloads))
     stage_tree(stage, tree, licence_rules)
     rootfs.stage_locales(stage, root_pins, inputs_dir, downloads, LOCALES)
@@ -689,19 +683,19 @@ def stage_debian_root(stage, src, tree, pins, root_pins, inputs_dir, downloads, 
     stage_from_vtium_source(stage, src, licence_rules)
     frames.stage_video(stage, lambda rel: classify(licence_rules, rel))
     stage_boing(stage, src, inputs_dir, licence_rules)
-    owners.update(rootfs.stage_guest(stage, os.path.join(REPO, "guest")))
+    edits = {gpu.VTIUM_CONF: lambda data: gpu.vtium_conf(data, die)} if flavour.mesa else None
+    owners.update(rootfs.stage_guest(stage, os.path.join(REPO, "guest"), edits))
 
 
-def licence_list(stage, pins, components, vtium_rev, demo_rev, disk_rows=(), packages=None):
+def licence_list(stage, pins, components, vtium_rev, demo_rev, root_rows=(), packages=None):
     """The image's licence list: a row for each file and link of stage, and
-    for each of disk_rows, (path, component): the files of the GPU
-    flavour's disk at the paths they have once it is mounted, or the files
-    of the Debian root that the builder did not stage. packages gives the
-    version, licence and source of each Debian package of the root."""
+    for each of root_rows, (path, component): the files of a Debian root
+    that the builder did not stage. packages gives the version, licence and
+    source of each Debian package of the root."""
     rows = []
     packages = packages or {}
     named = dict(stage.component)
-    named.update(disk_rows)
+    named.update(root_rows)
     for rel in sorted(named) + [LICENCE_LIST]:
         name = named.get(rel, "vtium-demo")
         if name in packages:
@@ -724,9 +718,6 @@ def licence_list(stage, pins, components, vtium_rev, demo_rev, disk_rows=(), pac
     if packages:
         head += ("# A Debian package's version is the one in /var/lib/dpkg/status, and its\n"
                  "# licence is the one its copyright file in /usr/share/doc states.\n")
-    elif disk_rows:
-        head += (f"# The files under /{gpu.MESA_MOUNT} are on the disk {flavours.GPU.disk},\n"
-                 "# which /init mounts there.\n")
     return (head + "".join(sorted(rows))).encode()
 
 
@@ -750,14 +741,14 @@ def pack(root, image, mtime):
 
 
 def build_debian_root(stage, src, tree, pins, components, rules, work, downloads, image, mtime,
-                      vtium_rev, demo_rev):
-    """Stages the Debian root in stage, writes its licence list and packs it
-    as the EROFS disk image."""
+                      vtium_rev, demo_rev, flavour=flavours.DEBIAN):
+    """Stages flavour's Debian root in stage, writes its licence list and
+    packs it as the EROFS disk image."""
     owners = {}
     try:
         root_pins = rootfs.read_pins()
         stage_debian_root(stage, src, tree, pins, root_pins, os.path.join(work, "inputs"), downloads,
-                          rules, owners)
+                          rules, owners, flavour)
         rootfs.stage_distro(stage, vtium_rev, demo_rev)
         # apt's lists for the site's copy of Debian, so that apt in the
         # guest knows its packages with no apt-get update.
@@ -766,7 +757,8 @@ def build_debian_root(stage, src, tree, pins, components, rules, work, downloads
         packages, root_rules = rootfs.read_licences(os.path.join(HERE, "licences.tsv"))
         rows = rootfs.licence_rows(stage, root_rules)
         known = set(components) | set(root_pins) | set(pins)
-        packages = rootfs.package_rows(stage.root, packages, components)
+        packages = rootfs.package_rows(stage.root, packages, components,
+                                       () if flavour.mesa else rootfs.MESA)
         unknown = sorted({c for _, c in rows if c not in known and c not in packages})
         if unknown:
             die(f"build/licences.tsv's root rows name {', '.join(unknown)}, which is no package "
@@ -794,7 +786,6 @@ def parse_args(argv=None):
     p.add_argument("--out", default=os.path.join(REPO, "out"))
     p.add_argument("--work")
     p.add_argument("--image")
-    p.add_argument("--disk")
     p.add_argument("--tree")
     p.add_argument("--flavour", default=flavours.CPU.name, choices=sorted(flavours.FLAVOURS))
     args = parser.parse_args(argv)
@@ -810,8 +801,6 @@ def main():
     out = os.path.abspath(args.out)
     work = os.path.abspath(args.work or os.path.join(out, flavour.work))
     image = os.path.abspath(args.image or os.path.join(out, flavour.image))
-    disk_image = os.path.abspath(args.disk or os.path.join(os.path.dirname(image), flavour.disk)) \
-        if flavour.disk else None
     downloads = os.path.join(out, "downloads")
     src = vtium_checkout(args, out, fetch.read_settings(os.path.join(HERE, "pins.tsv"))["vtium-key"])
     vtium_rev = git(src, "rev-parse", "HEAD")
@@ -836,28 +825,17 @@ def main():
     stage = Stage(root)
     if flavour.root:
         build_debian_root(stage, src, tree, pins, components, rules, work, downloads, image, mtime,
-                          vtium_rev, demo_rev)
+                          vtium_rev, demo_rev, flavour)
         return
-    disk = None
-    if disk_image:
-        disk_root = os.path.join(work, "disk")
-        shutil.rmtree(disk_root, ignore_errors=True)
-        os.makedirs(disk_root)
-        disk = Stage(disk_root)
     try:
-        stage_root(stage, src, tree, pins, os.path.join(work, "inputs"), downloads, rules, disk)
+        stage_root(stage, src, tree, pins, os.path.join(work, "inputs"), downloads, rules)
     except fetch.PinError as e:
         die(str(e))
-    extra = gpu.disk_rows(disk) if disk else ()
-    stage.data(LICENCE_LIST, licence_list(stage, pins, components, vtium_rev, demo_rev, extra),
-               "vtium-demo")
+    stage.data(LICENCE_LIST, licence_list(stage, pins, components, vtium_rev, demo_rev), "vtium-demo")
 
     size = pack(root, image, mtime)
     print(f"demo: {image}: {os.path.getsize(image)} bytes, {size} unpacked, "
           f"vtium {vtium_rev[:12]}, SOURCE_DATE_EPOCH {mtime}")
-    if disk:
-        gpu.pack_disk(disk.root, disk_image, mtime)
-        print(f"demo: {disk_image}: {os.path.getsize(disk_image)} bytes")
 
 
 if __name__ == "__main__":

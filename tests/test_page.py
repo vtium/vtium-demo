@@ -2,10 +2,11 @@
 no browser.
 
     flavour    the page boots the Debian root when the site carries it,
-               and ?cpu and ?gpu still boot the initramfs images; without
-               the root it chooses as before
-    files      the Debian root's files name the root, its data disk and
-               what the boot reads, and no initramfs
+               ?cpu the CPU image and ?gpu the GPU root; without the
+               Debian root it chooses as before
+    files      a root's files name the root, its data disk and what the
+               boot reads, and no initramfs; the GPU root's ask for
+               unkernel's virtio-gpu card and its guest memory
     disk       the data disk lives in OPFS where the kernel runs in a
                worker and in IndexedDB on the page's thread, named for the
                root, and optional, so a browser that refuses the store
@@ -15,14 +16,17 @@ no browser.
                by default, and from site.json's largeFiles when it names
                another address
     net        the guest's network routes the copy's host to the copy and
-               nothing else, ?net=0 and a site without the copy give no
+               nothing else, for the Debian root and for the GPU root, ?net=0
+               and a site without the copy give no
                network, and a worker's spec names a Wisp server the
                browser refuses at once, so an unrouted host is refused
     page       the page passes the root as unkernel's distro and no
                initramfs of its own, from the large files' address, with
-               the routes as a worker's spec or as fetch routes with no
-               backend on the page's thread, holds the lock before it
-               boots, and syncs the guest's disks when the page is hidden
+               the routes of the flavour it boots as a worker's spec or as
+               fetch routes with no backend on the page's thread, holds the
+               lock before it boots, and syncs the guest's disks when the
+               page is hidden; the GPU root gets unkernel's GL renderer and
+               virtio-gpu card and no disk of Mesa's
 
 Node runs choose.js as a module; a machine without Node skips these tests.
 """
@@ -52,8 +56,14 @@ SITE = {
 }
 PAGE_URL = "https://vtium.github.io/vtium-demo/?debian"
 R2 = "https://files.example/vtium-demo/"
-GPU = {"image": {"file": "image/gpu.cpio.gz"}, "disk": {"file": "image/gpu.erofs", "bytes": 9},
-       "memoryMiB": 1024, "download": {"bytes": 70}}
+GPU = {
+    "image": {"file": "image/vtium-demo-gpu-aarch64.erofs", "bytes": 120},
+    "disk": {"name": "vtium-demo-fedcba9876543210"},
+    "boot": {"login": 50, "welcome": 55, "measured": "2026-12-02", "vtium": "d" * 40},
+    "memoryMiB": 1024,
+    "download": {"bytes": 70},
+    "apt": {"host": "deb.debian.org", "path": "apt", "packages": ["fonts-dejavu-mono"], "bytes": 5},
+}
 
 
 def choose(expression):
@@ -75,10 +85,10 @@ class FlavourTest(unittest.TestCase):
         self.assertEqual(self.flavour(dict(SITE, gpu=GPU)), {"flavour": "debian", "why": "debian"})
         self.assertEqual(self.flavour(SITE, "?debian"), {"flavour": "debian", "why": "asked"})
 
-    def test_cpu_and_gpu_still_boot_the_initramfs_images(self):
+    def test_cpu_boots_the_initramfs_and_gpu_the_gpu_root(self):
         self.assertEqual(self.flavour(SITE, "?cpu"), {"flavour": "cpu", "why": "asked"})
         self.assertEqual(self.flavour(dict(SITE, gpu=GPU), "?gpu"), {"flavour": "gpu", "why": "asked"})
-        # A site without the GPU image boots the root for ?gpu.
+        # A site without the GPU root boots the Debian root for ?gpu.
         self.assertEqual(self.flavour(SITE, "?gpu"), {"flavour": "debian", "why": "debian"})
 
     def test_a_site_without_the_root_chooses_as_before(self):
@@ -120,6 +130,23 @@ class DiskTest(unittest.TestCase):
 
     def test_an_initramfs_image_gets_no_disk(self):
         self.assertIsNone(self.spec(True, True, "cpu"))
+        self.assertIsNone(self.files("cpu")["root"])
+        self.assertFalse(self.files("cpu")["gpu"])
+
+    def test_the_gpu_roots_files(self):
+        f = choose(f"c.flavourFiles({json.dumps(dict(SITE, gpu=GPU))}, 'gpu')")
+        self.assertIsNone(f["image"])
+        self.assertEqual(f["root"], "image/vtium-demo-gpu-aarch64.erofs")
+        self.assertEqual(f["rootBytes"], 120)
+        self.assertTrue(f["gpu"])
+        self.assertEqual(f["dataDisk"], "vtium-demo-fedcba9876543210")
+        self.assertEqual(f["boot"]["welcome"], 55)
+        self.assertEqual(f["memoryMiB"], 1024)
+        self.assertEqual(f["download"], 70)
+        self.assertFalse(self.files()["gpu"])
+        self.assertIsNone(self.files()["memoryMiB"])
+        spec = choose(f"c.dataDiskSpec(c.flavourFiles({json.dumps(dict(SITE, gpu=GPU))}, 'gpu'), true, true)")
+        self.assertEqual(spec["name"], "vtium-demo-fedcba9876543210")
 
     def test_the_lock_is_named_after_the_disk(self):
         self.assertEqual(choose('c.diskLock("vtium-demo-0123456789abcdef")'), "kwdisk:vtium-demo-0123456789abcdef")
@@ -143,11 +170,20 @@ class LargeFilesTest(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "the page's tests need Node")
 class NetTest(unittest.TestCase):
-    def routes(self, site=SITE, search=""):
-        return choose(f"c.aptRoutes({json.dumps(site)}, {json.dumps(PAGE_URL)}, {json.dumps(search)})")
+    def routes(self, site=SITE, search="", flavour=None):
+        extra = f", {json.dumps(flavour)}" if flavour else ""
+        return choose(f"c.aptRoutes({json.dumps(site)}, {json.dumps(PAGE_URL)}, {json.dumps(search)}{extra})")
 
     def test_routes_the_copys_host_to_the_copy_alone(self):
         self.assertEqual(self.routes(), {"deb.debian.org": "https://vtium.github.io/vtium-demo/apt"})
+
+    def test_the_gpu_root_routes_to_the_copy_too(self):
+        gpu_only = dict({k: v for k, v in SITE.items() if k != "debian"}, gpu=GPU)
+        self.assertEqual(self.routes(gpu_only, flavour="gpu"),
+                         {"deb.debian.org": "https://vtium.github.io/vtium-demo/apt"})
+        self.assertIsNone(self.routes(gpu_only, "?net=0", "gpu"))
+        # The CPU image has no apt, so no network.
+        self.assertIsNone(self.routes(dict(SITE, gpu=GPU), flavour="cpu"))
 
     def test_routes_to_a_changed_address(self):
         self.assertEqual(self.routes(dict(SITE, largeFiles=R2)), {"deb.debian.org": R2 + "apt"})
@@ -188,9 +224,14 @@ class PageTest(unittest.TestCase):
         self.assertNotIn("initrd: url(files.image),\n", self.page)
 
     def test_the_root_boots_with_the_routes(self):
-        self.assertIn("state.routes = aptRoutes(site, location.href, location.search);", self.page)
+        self.assertIn("state.routes = aptRoutes(site, location.href, location.search, state.flavour);", self.page)
         self.assertIn("boot.net = plan.worker ? netSpec(state.routes) : sdk.fetchRoutes(undefined, state.routes);",
                       self.page)
+
+    def test_the_gpu_root_gets_the_renderer_and_the_card_and_no_mesa_disk(self):
+        self.assertIn("const gpu = files.gpu ? { gl: true, gpu: true } : {};", self.page)
+        self.assertNotIn('kind: "http"', self.page)
+        self.assertNotIn("files.disk", self.page)
 
     def test_the_lock_comes_before_the_boot(self):
         claim = self.page.index("await claimDisk(diskLock(files.dataDisk))")

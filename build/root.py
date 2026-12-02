@@ -1,6 +1,8 @@
 """The Debian flavour's root: Debian 13's trixie-slim root for arm64, with
 vtium's install tree, the packages vtium needs that trixie-slim lacks and the
-demo's own files, packed as an EROFS file system labelled kwroot.
+demo's own files, packed as an EROFS file system labelled kwroot. The GPU
+flavour's root is built the same way, with its own vtium and with trixie's
+Mesa (MESA, gpu.py).
 
 unkernel's base initramfs mounts a disk labelled kwroot read-only as the
 lower layer of its overlay root and runs the disk's /sbin/init. unkernel's
@@ -14,10 +16,11 @@ demo.py builds the root in these steps, with the functions below:
    Python's tar reader and keeps each entry's owner and mode for the
    packer. The setuid and setgid bits are dropped, because the demo runs
    no program that raises its privileges, and check_image.py refuses them.
-2. install_package unpacks each package of PACKAGES whole and records it in
-   dpkg's database the way dpkg records a package it installs, so dpkg and
-   apt know it: its files in info/NAME.list, its control files beside it,
-   and its stanza in the status file. A package that ships a maintainer
+2. install_package unpacks each package of PACKAGES whole, and in the GPU
+   flavour's root each of MESA too, and records it in dpkg's database the
+   way dpkg records a package it installs, so dpkg and apt know it: its
+   files in info/NAME.list, its control files beside it, and its stanza in
+   the status file. A package that ships a maintainer
    script stops the build, because no script of the root's can run on this
    machine. A trigger that a package activates is left pending for the
    package that waits on it, so the guest's next dpkg run handles it:
@@ -68,6 +71,23 @@ LOCALES = "locales-all"
 # library, which trixie-slim lacks, with its keyboard layouts, and busybox,
 # which serves as init.
 PACKAGES = ("busybox-static", "libxkbcommon0", "xkb-data")
+# The packages the GPU flavour's root installs on top of those: trixie's
+# Mesa, as vtium's GPU path loads it, and every package that Mesa's depend
+# on in turn that trixie-slim lacks, so that dpkg and apt find the root
+# whole. vtium opens libEGL.so.1, glvnd's, which loads Mesa's EGL through
+# its vendor file, and libgbm.so.1, which loads its backend gbm/dri_gbm.so.
+# Mesa's EGL and that backend both link Mesa's Gallium driver,
+# libgallium-VERSION.so, which holds virtio_gpu's virgl driver. Mesa's
+# libgl1-mesa-dri, whose files only an X server's driver loader opens, and
+# the Vulkan loader it needs stay out. gpu.py lists what vtium loads.
+MESA = (
+    "libegl1", "libglvnd0", "libegl-mesa0", "libgbm1", "mesa-libgallium",
+    "libdrm2", "libdrm-common", "libdrm-amdgpu1", "libllvm19", "libz3-4", "libxml2",
+    "libedit2", "libffi8", "libelf1t64", "libsensors5", "libsensors-config", "libexpat1",
+    "libwayland-client0", "libwayland-server0", "libx11-6", "libx11-data", "libx11-xcb1",
+    "libxau6", "libxdmcp6", "libxcb1", "libxcb-dri3-0", "libxcb-present0", "libxcb-randr0",
+    "libxcb-shm0", "libxcb-sync1", "libxcb-xfixes0", "libxshmfence1",
+)
 LABEL = "kwroot"
 UUID = "00000000-0000-0000-0000-000000000000"
 ARCH = "arm64"
@@ -389,10 +409,13 @@ def merge_gshadow(debian, groups, added, members):
     return "".join(":".join(cols) + "\n" for cols in lines)
 
 
-def stage_guest(stage, guest):
+def stage_guest(stage, guest, edits=None):
     """The guest's files on the root, the link /usr/sbin/init to busybox,
-    and the demo's home folder. Returns the owners and modes of the entries
-    it adds that differ from the packer's default."""
+    and the demo's home folder. edits maps a guest file's path to a function
+    that gives the flavour's copy of it from the guest's bytes; Debian's root
+    must not have the file. Returns the owners and modes of the entries it
+    adds that differ from the packer's default."""
+    edits = edits or {}
     texts = {}
     for dirpath, dirnames, filenames in os.walk(guest):
         dirnames.sort()
@@ -400,6 +423,13 @@ def stage_guest(stage, guest):
             full = os.path.join(dirpath, name)
             rel = os.path.relpath(full, guest)
             there = stage.path(rel)
+            if rel in edits:
+                if os.path.lexists(there):
+                    raise RootError(f"guest/{rel} would replace Debian's /{rel}")
+                with open(full, "rb") as f:
+                    stage.data(rel, edits[rel](f.read()), "vtium-demo",
+                               mode=stat.S_IMODE(os.stat(full).st_mode))
+                continue
             if not os.path.lexists(there):
                 stage.file(full, rel, "vtium-demo", follow=False)
                 continue
@@ -488,15 +518,17 @@ def licence_rows(stage, rules):
     return rows
 
 
-def package_rows(root, licences, components):
+def package_rows(root, licences, components, other=()):
     """name -> (version, licence, source) of each package of the root, from
     dpkg's status file and the package rows of licences.tsv. A package with
-    no row, or a row for a package the root lacks, raises RootError."""
+    no row, or a row for a package the root lacks, raises RootError, unless
+    other names it: the packages another flavour's root installs, such as
+    MESA for the Debian flavour's root."""
     installed = packages(root)
     missing = sorted(set(installed) - set(licences))
     if missing:
         raise RootError(f"build/licences.tsv has no package row for {', '.join(missing)}")
-    stale = sorted(set(licences) - set(installed))
+    stale = sorted(set(licences) - set(installed) - set(other))
     if stale:
         raise RootError(f"build/licences.tsv has a package row for {', '.join(stale)}, "
                         "which the root does not have")

@@ -37,6 +37,14 @@ same check as a download.
                 on snapshot.debian.org, as its record gives it; a GPL or
                 LGPL row with no link to its source, and a copy's pin that
                 names another source than its record, stop the assembly
+    gpu         a release with the GPU root gives site.json the root, a data
+                disk named for it, the guest memory, the copy of Debian and
+                a first visit of the kernel, the page code, unkernel's GL
+                renderer and what build/boot.tsv's gpu- rows say the boot
+                reads, with or without the Debian root; sources.html links
+                each GPL or LGPL package of Mesa that licences-gpu.tsv
+                lists; a release that names a Mesa disk, or a GPU root
+                without its measurement, stops the assembly
     large       site.json gives the large files' address: ./, the site
                 itself, by default, and the address --large-files names;
                 an address that is not https or does not end in / stops
@@ -124,8 +132,7 @@ class Inputs:
                                  {"file": "virgl.wasm", "sha256": sha(self.package["package/dist/virgl.wasm"])}]}
         self.image = gzip.compress(b"070701 cpio", mtime=0)
         self.licences = LICENCES.encode()
-        # The GPU flavour's three files, or None for a release of the CPU
-        # flavour alone.
+        # The GPU flavour's two files, or None for a release without it.
         self.gpu = None
         self.page = {"index.html": b"<!doctype html>\n", "page.css": b"body{}\n", "page.js": b"// page\n",
                      "coi-sw.js": b"// service worker\n"}
@@ -545,6 +552,85 @@ class DebianTest(SiteTest):
 
     def test_the_repositorys_measurement_reads(self):
         boot = site_py.read_boot_reads(site_py.BOOT_READS)
+        self.assertGreater(boot["welcome"], 1_000_000)
+        self.assertRegex(boot["measured"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertRegex(boot["vtium"], "^[0-9a-f]{40}$")
+
+
+# Rows of the GPU root's licence list: Mesa's driver, and an LGPL package
+# Mesa depends on, whose source has another name.
+GPU_ROWS = (
+    "/usr/lib/aarch64-linux-gnu/libgallium-25.0.7-2+deb13u1.so\tmesa-libgallium\t25.0.7-2+deb13u1\t"
+    "MIT AND GPL-2.0-only\thttps://snapshot.debian.org/package/mesa/25.0.7-2+deb13u1/\n"
+    "/usr/lib/aarch64-linux-gnu/libsensors.so.5\tlibsensors5\t1:3.6.2-2\tGPL-2.0-or-later AND LGPL-2.1-or-later\t"
+    "https://snapshot.debian.org/package/lm-sensors/1:3.6.2-2/\n"
+)
+
+
+class GpuTest(SiteTest):
+    ROOT = b"\0" * 1024 + b"kwroot erofs with mesa"
+    BOOT = ("gpu-login\t50000000\ngpu-welcome\t55000000\ngpu-measured\t2026-12-02\ngpu-vtium\t" + "d" * 40 + "\n")
+
+    def setUp(self):
+        super().setUp()
+        self.inputs.gpu = {site_py.GPU_ROOT: self.ROOT, site_py.GPU_LICENCES: (LICENCES + GPU_ROWS).encode()}
+        self.inputs.apt = fakeapt.Archive(os.path.join(self.inputs.tmp, "archive"))
+        self.inputs.boot = self.inputs.boot + self.BOOT
+
+    def test_site_json_gives_the_root_its_disk_its_renderer_and_its_first_visit(self):
+        self.inputs.make()
+        m = self.inputs.assemble()
+        g = m["gpu"]
+        self.assertEqual(g["image"], {"file": "image/vtium-demo-gpu-aarch64.erofs", "bytes": len(self.ROOT),
+                                      "sha256": sha(self.ROOT)})
+        self.assertEqual(g["disk"], {"name": "vtium-demo-" + sha(self.ROOT)[:16]})
+        self.assertEqual(g["boot"], {"login": 50000000, "welcome": 55000000, "measured": "2026-12-02",
+                                     "vtium": "d" * 40})
+        self.assertEqual(g["memoryMiB"], 1024)
+        self.assertEqual(g["apt"]["host"], "deb.debian.org")
+        self.assertNotIn("debian", m)
+        # The CPU image's first visit, with unkernel's GL renderer and what
+        # the boot reads by the welcome in place of the CPU image.
+        site = self.inputs.site
+        renderer = (len(gzip.compress(self.inputs.package["package/dist/virgl.mjs"], 6, mtime=0))
+                    + len(self.inputs.package["package/dist/virgl.wasm"]))
+        self.assertEqual(g["download"]["bytes"],
+                         m["download"]["bytes"] - len(self.inputs.image) + renderer + 55000000)
+        for name in ("image/vtium-demo-gpu-aarch64.erofs", "image/licences-gpu.tsv",
+                     "apt/debian/dists/trixie/InRelease", "apt/licences.tsv"):
+            self.assertTrue(os.path.isfile(os.path.join(site, name)), name)
+
+    def test_with_the_debian_root_each_root_has_its_own_disk_and_measurement(self):
+        self.inputs.debian = {site_py.DEBIAN_ROOT: DebianTest.ROOT, site_py.DEBIAN_LICENCES: LICENCES.encode()}
+        self.inputs.make()
+        m = self.inputs.assemble()
+        self.assertNotEqual(m["gpu"]["disk"], m["debian"]["disk"])
+        self.assertEqual(m["debian"]["boot"]["welcome"], 35000000)
+        self.assertEqual(m["gpu"]["boot"]["welcome"], 55000000)
+        self.assertEqual(m["gpu"]["apt"], m["debian"]["apt"])
+
+    def test_sources_link_each_gpl_or_lgpl_package_of_mesa(self):
+        self.inputs.make()
+        self.inputs.assemble()
+        with open(os.path.join(self.inputs.site, "sources.html")) as f:
+            page = f.read()
+        self.assertIn('href="image/licences-gpu.tsv"', page)
+        self.assertIn("<tr><td>mesa-libgallium</td><td>25.0.7-2+deb13u1</td><td>MIT AND GPL-2.0-only</td>"
+                      '<td><a href="https://snapshot.debian.org/package/mesa/25.0.7-2+deb13u1/">', page)
+        self.assertIn("<tr><td>libsensors5</td><td>1:3.6.2-2</td>", page)
+        self.assertIn('/">https://snapshot.debian.org/package/lm-sensors/1:3.6.2-2/</a></td>'
+                      '<td><a href="image/licences-gpu.tsv">licences-gpu.tsv</a></td></tr>', page)
+
+    def test_stops_without_the_gpu_roots_measurement(self):
+        self.inputs.boot = self.inputs.boot.replace("gpu-welcome\t55000000\n", "")
+        self.stops()
+
+    def test_stops_on_a_release_that_names_a_mesa_disk(self):
+        self.inputs.gpu["vtium-demo-gpu-mesa.erofs"] = b"mesa"
+        self.stops()
+
+    def test_the_repositorys_measurement_reads(self):
+        boot = site_py.read_boot_reads(site_py.BOOT_READS, site_py.GPU_BOOT)
         self.assertGreater(boot["welcome"], 1_000_000)
         self.assertRegex(boot["measured"], r"^\d{4}-\d{2}-\d{2}$")
         self.assertRegex(boot["vtium"], "^[0-9a-f]{40}$")

@@ -211,13 +211,12 @@ jobs:
         working-directory: release
         run: |
           cat > "$RUNNER_TEMP/notes.md" <<EOF
-          The demo images of [vtium $TAG]($VTIUM_URL): initramfs images for 64-bit ARM that boot into vtium, built by vtium-demo at $GITHUB_SHA from vtium's signed tag $TAG. make check built each image twice, found both builds the same bytes, and checked its licence list, licence texts, locale mode scripts, binaries, owners and modes.
+          The demo images of [vtium $TAG]($VTIUM_URL): an initramfs and a Debian root for 64-bit ARM that boot into vtium, built by vtium-demo at $GITHUB_SHA from vtium's signed tag $TAG. make check built each image twice, found both builds the same bytes, and checked its licence list, licence texts, locale mode scripts, binaries, owners and modes.
 
           - \`vtium-demo-aarch64.cpio.gz\`: the CPU image, in which vtium draws with its CPU path.
           - \`licences.tsv\`: the CPU image's licence list, which names every file's licence and where its source is. The image carries it as \`/usr/share/vtium-demo/licences.tsv\`.
-          - \`vtium-demo-gpu-aarch64.cpio.gz\`: the GPU image, in which vtium draws with its GPU path through Mesa's virgl driver.
-          - \`vtium-demo-gpu-mesa.erofs\`: the GPU image's disk, which holds Mesa and the libraries it loads.
-          - \`licences-gpu.tsv\`: the GPU image's licence list, its disk's files included. The GPU image carries it as \`/usr/share/vtium-demo/licences.tsv\`.
+          - \`vtium-demo-gpu-aarch64.erofs\`: the GPU root, Debian 13's root with trixie's Mesa on an EROFS disk labelled kwroot, in which vtium draws with its GPU path through Mesa's virgl driver.
+          - \`licences-gpu.tsv\`: the GPU root's licence list, Mesa's packages included. The GPU root carries it as \`/usr/share/vtium-demo/licences.tsv\`.
           - \`SHA256SUMS\`: the SHA-256 of each file.
 
           The run that built them: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
@@ -227,7 +226,7 @@ jobs:
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "vtium-demo for vtium $TAG" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" \
             vtium-demo-aarch64.cpio.gz licences.tsv \
-            vtium-demo-gpu-aarch64.cpio.gz vtium-demo-gpu-mesa.erofs licences-gpu.tsv SHA256SUMS
+            vtium-demo-gpu-aarch64.erofs licences-gpu.tsv SHA256SUMS
 
   # The launch page on GitHub Pages (ADR-1511 D4, D5, D6): make site
   # assembles page/ at this commit, unkernel's pinned kernels and page code,

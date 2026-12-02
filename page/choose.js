@@ -3,18 +3,18 @@
 // Node with no browser (tests/test_page.py).
 //
 // The page boots the Debian root when the site carries one. Otherwise it
-// boots the GPU image when the site carries one and the browser can give
+// boots the GPU root when the site carries one and the browser can give
 // unkernel a WebGL2 context, and the CPU image otherwise. A query parameter
-// chooses: ?cpu boots the CPU image, ?gpu the GPU image even without
+// chooses: ?cpu boots the CPU image, ?gpu the GPU root even without
 // WebGL2, in which case vtium draws with its CPU path there, and ?debian
 // the Debian root.
 
 // The image the page boots: { flavour, why }. flavour is "debian", "cpu"
 // or "gpu"; why is "asked" (a query parameter chose), "debian" (the site
 // carries the Debian root, which the page boots unless asked otherwise),
-// "no-gpu" (the site carries no GPU image), "no-webgl2" (the browser gave
+// "no-gpu" (the site carries no GPU root), "no-webgl2" (the browser gave
 // no WebGL2 context) or "webgl2" (the browser has WebGL2, so the GPU
-// image).
+// root).
 export function chooseFlavour(site, search, webgl2) {
   const query = new URLSearchParams(search);
   if (query.has("cpu")) return { flavour: "cpu", why: "asked" };
@@ -26,54 +26,45 @@ export function chooseFlavour(site, search, webgl2) {
   return { flavour: "gpu", why: "webgl2" };
 }
 
-// What the page needs to boot a flavour of site.json: the image (an
-// initramfs) or the root (the Debian root, read by range), the disk or
-// null, the guest memory or null for unkernel's own choice, the bytes a
-// first visit downloads, and for the root the name of the data disk that
-// keeps the visitor's changes and what the boot read of it when measured.
+// What the page needs to boot a flavour of site.json: the image (the CPU
+// flavour's initramfs) or the root (the Debian or the GPU root, read by
+// range), whether the guest gets unkernel's virtio-gpu card (gpu), the
+// guest memory or null for unkernel's own choice, the bytes a first visit
+// downloads, and for a root the name of the data disk that keeps the
+// visitor's changes and what the boot read of it when measured.
 export function flavourFiles(site, flavour) {
-  if (flavour === "debian") {
-    const debian = site.debian;
+  if (flavour === "debian" || flavour === "gpu") {
+    const root = site[flavour];
     return {
       image: null,
-      root: debian.image.file,
-      rootBytes: debian.image.bytes,
-      disk: null,
-      diskBytes: 0,
-      dataDisk: debian.disk.name,
-      boot: debian.boot,
-      memoryMiB: null,
-      download: debian.download.bytes,
+      root: root.image.file,
+      rootBytes: root.image.bytes,
+      gpu: flavour === "gpu",
+      dataDisk: root.disk.name,
+      boot: root.boot,
+      memoryMiB: root.memoryMiB ?? null,
+      download: root.download.bytes,
     };
   }
-  if (flavour === "gpu") {
-    const gpu = site.gpu;
-    return {
-      image: gpu.image.file,
-      disk: gpu.disk.file,
-      diskBytes: gpu.disk.bytes,
-      memoryMiB: gpu.memoryMiB,
-      download: gpu.download.bytes,
-    };
-  }
-  return { image: site.image.file, disk: null, diskBytes: 0, memoryMiB: null, download: site.download.bytes };
+  return { image: site.image.file, root: null, gpu: false, memoryMiB: null, download: site.download.bytes };
 }
 
-// The address of a large file of the site, path, such as the Debian root or
-// the copy of Debian: under site.json's largeFiles, which is ./, the site
+// The address of a large file of the site, path, such as a root or the copy
+// of Debian: under site.json's largeFiles, which is ./, the site
 // itself, unless the files moved elsewhere, such as to a Cloudflare R2
 // bucket that keeps their paths. page is the page's own address.
 export function largeFileUrl(site, path, page) {
   return new URL(path, new URL(site.largeFiles ?? "./", page)).href;
 }
 
-// The guest's network, as host -> base URL, or null for none: the Debian
-// root's apt host routed to the site's copy of Debian, and nothing else.
-// unkernel's fetch routes answer the guest's plain HTTP to that host with
-// the browser's fetch() from the copy, so the copy's address must answer
-// the page (it does, as the site itself). ?net=0 boots with no network.
-export function aptRoutes(site, page, search) {
-  const apt = site.debian?.apt;
+// The guest's network, as host -> base URL, or null for none: the apt host
+// of flavour's root, the Debian or the GPU root, routed to the site's copy
+// of Debian, and nothing else. unkernel's fetch routes answer the guest's
+// plain HTTP to that host with the browser's fetch() from the copy, so the
+// copy's address must answer the page (it does, as the site itself).
+// ?net=0 boots with no network.
+export function aptRoutes(site, page, search, flavour = "debian") {
+  const apt = site[flavour]?.apt;
   if (!apt || new URLSearchParams(search).get("net") === "0") return null;
   return { [apt.host]: largeFileUrl(site, apt.path, page) };
 }
