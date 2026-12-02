@@ -57,6 +57,22 @@ check: ## Build each image of FLAVOURS (debian gpu, or vm) twice from VTIUM=DIR,
 	$(need-source)
 	tests/check $(OUT) $(VTIUM_SRC) '$(FLAVOURS)' $(SOURCE)
 
+# The downloadable virtual machine's disk, which build/vm.py writes from the
+# VM flavour's root, and the folder of make vm-boot's serial log and
+# screens. ACCEL=kvm or ACCEL=tcg names QEMU's accelerator; by default the
+# check uses KVM where /dev/kvm opens and TCG elsewhere.
+DISK := $(OUT)/vtium-demo-vm-x86_64.img
+ACCEL ?=
+
+.PHONY: vm vm-boot
+vm: ## Build the virtual machine's disk OUT/vtium-demo-vm-x86_64.img from VTIUM=DIR, TAG=TAG or COMMIT=SHA: the VM flavour's root, Debian's kernel, a busybox initramfs and syslinux on a 2 GiB raw disk that boots with BIOS (needs mtools and mkfs.ext4 from e2fsprogs 1.47.1 or later)
+	$(need-source)
+	$(PY) build/demo.py image $(SOURCE) --out $(OUT) --flavour vm
+	$(PY) build/vm.py --out $(OUT)
+
+vm-boot: ## Boot OUT/vtium-demo-vm-x86_64.img in QEMU, log in as demo through QMP, and check the login prompt, the welcome and tty2's vtium; the serial log and screens go to OUT/vm-boot
+	ACCEL='$(ACCEL)' $(PY) tests/boot_vm.py $(DISK) $(OUT)/vm-boot
+
 # The launch page's site. IMAGE is a folder that holds the files of a
 # vtium-demo release: the Debian root and licences-debian.tsv, the GPU root
 # and licences-gpu.tsv, and SHA256SUMS. SITE is the folder the site is

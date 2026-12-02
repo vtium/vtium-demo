@@ -1,0 +1,56 @@
+#!/bin/sh
+# The init of the vtium demo virtual machine's initramfs, which build/vm.py
+# packs. The kernel runs it first, from the initramfs. It mounts the
+# kernel's file systems and loads the drivers that /etc/modules names, one
+# name to a line: the display, network, disk and input drivers of the
+# machines the download serves. It then finds the root's disk by the UUID
+# that root=UUID= on the kernel command line names, mounts it and runs the
+# root's own /sbin/init in its place, with /dev, /proc and /sys still
+# mounted.
+#
+# The initramfs has no udev, so it loads each driver of /etc/modules by
+# name, whether or not the machine has the device. A driver whose device is
+# missing loads and does nothing. busybox's modprobe loads the modules a
+# driver needs first, from modules.dep in /lib/modules.
+
+fail() {
+	echo "vtium-demo init: $*; here is a shell with busybox's commands" >&2
+	busybox --install -s /bin
+	exec sh
+}
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+
+while read -r module; do
+	modprobe -q "$module" || echo "vtium-demo init: the driver $module did not load" >&2
+done < /etc/modules
+
+# The kernel command line's words, unglobbed.
+read -r cmdline < /proc/cmdline
+set -f
+uuid=
+for word in $cmdline; do
+	case $word in
+	root=UUID=*) uuid=${word#root=UUID=} ;;
+	esac
+done
+set +f
+[ -n "$uuid" ] || fail "the kernel command line names no root=UUID="
+
+# A disk can appear a little after its driver has loaded, so the search
+# goes on for up to ten seconds.
+tries=0
+until disk=$(findfs "UUID=$uuid" 2>/dev/null); do
+	tries=$((tries + 1))
+	[ "$tries" -le 100 ] || fail "no disk has the root's UUID $uuid"
+	sleep 0.1
+done
+mount -t ext4 "$disk" /newroot || fail "$disk does not mount as ext4"
+echo "vtium-demo init: the root is $disk" >&2
+
+mount --move /dev /newroot/dev
+mount --move /proc /newroot/proc
+mount --move /sys /newroot/sys
+exec switch_root /newroot /sbin/init
