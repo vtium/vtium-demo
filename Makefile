@@ -58,13 +58,16 @@ check: ## Build each image of FLAVOURS (debian gpu, or vm) twice from VTIUM=DIR,
 	tests/check $(OUT) $(VTIUM_SRC) '$(FLAVOURS)' $(SOURCE)
 
 # The downloadable virtual machine's disk, which build/vm.py writes from the
-# VM flavour's root, and the folder of make vm-boot's serial log and
-# screens. ACCEL=kvm or ACCEL=tcg names QEMU's accelerator; by default the
-# check uses KVM where /dev/kvm opens and TCG elsewhere.
+# VM flavour's root, its two downloads, which build/vm.py writes from the
+# disk, and the folders of the boot checks' serial logs and screens.
+# ACCEL=kvm or ACCEL=tcg names QEMU's accelerator; by default the checks use
+# KVM where /dev/kvm opens and TCG elsewhere.
 DISK := $(OUT)/vtium-demo-vm-x86_64.img
+OVA := $(OUT)/vtium-demo-vm-x86_64.ova
+QEMU_ZIP := $(OUT)/vtium-demo-vm-x86_64-qemu.zip
 ACCEL ?=
 
-.PHONY: vm vm-boot
+.PHONY: vm vm-boot vm-files vm-boot-files
 vm: ## Build the virtual machine's disk OUT/vtium-demo-vm-x86_64.img from VTIUM=DIR, TAG=TAG or COMMIT=SHA: the VM flavour's root, Debian's kernel, a busybox initramfs and syslinux on a 2 GiB raw disk that boots with BIOS (needs mtools and mkfs.ext4 from e2fsprogs 1.47.1 or later)
 	$(need-source)
 	$(PY) build/demo.py image $(SOURCE) --out $(OUT) --flavour vm
@@ -72,6 +75,13 @@ vm: ## Build the virtual machine's disk OUT/vtium-demo-vm-x86_64.img from VTIUM=
 
 vm-boot: ## Boot OUT/vtium-demo-vm-x86_64.img in QEMU, log in as demo through QMP, and check the login prompt, the welcome and tty2's vtium; the serial log and screens go to OUT/vm-boot
 	ACCEL='$(ACCEL)' $(PY) tests/boot_vm.py $(DISK) $(OUT)/vm-boot
+
+vm-files: ## Write the downloads from make vm's disk: OUT/vtium-demo-vm-x86_64.ova for VirtualBox and VMware, and OUT/vtium-demo-vm-x86_64-qemu.zip for QEMU (needs qemu-img, mtools and debugfs from e2fsprogs)
+	$(PY) build/vm.py files --out $(OUT)
+
+vm-boot-files: ## Boot the VMDK out of OUT's OVA and, with the zip's own run-qemu.sh, the qcow2 out of OUT's zip, each checked as make vm-boot checks the disk, into OUT/vm-boot-ova and OUT/vm-boot-zip
+	ACCEL='$(ACCEL)' $(PY) tests/boot_vm.py --ova $(OVA) $(OUT)/vm-boot-ova
+	$(PY) tests/boot_vm.py --zip $(QEMU_ZIP) $(OUT)/vm-boot-zip
 
 # The launch page's site. IMAGE is a folder that holds the files of a
 # vtium-demo release: the Debian root and licences-debian.tsv, the GPU root

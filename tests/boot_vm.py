@@ -1,13 +1,27 @@
-"""make vm-boot: the boot check of the virtual machine's disk.
+"""make vm-boot and make vm-boot-files: the boot checks of the virtual
+machine's disk and of the two downloads.
 
     python3 tests/boot_vm.py DISK OUT
+    python3 tests/boot_vm.py --ova OVA OUT
+    python3 tests/boot_vm.py --zip ZIP OUT
 
-QEMU boots DISK, the disk build/vm.py writes, on a q35 machine with
-virtio's display, disk and network and a USB tablet, under KVM where
-/dev/kvm opens and else under TCG, or under the accelerator that the
-environment's ACCEL names. The disk is opened with snapshot=on, so
-the boot writes nothing to it. The check then drives the machine through
-QEMU's machine protocol (QMP) and its screen dumps:
+QEMU boots DISK, the disk build/vm.py writes, on a q35 machine with 4 CPUs,
+2 GiB of memory, virtio's display, disk and network and a USB tablet, under
+KVM where /dev/kvm opens and else under TCG, or under the accelerator that
+the environment's ACCEL names. The disk is opened with snapshot=on, so the
+boot writes nothing to it.
+
+With --ova, the check takes the VMDK out of the OVA, after it checks the
+SHA-256 sums of the OVA's manifest, and boots it as the OVF's machine has
+it where QEMU can: the disk on SATA (AHCI) and an e1000 network adapter.
+The display stays virtio-vga, since vmwgfx refuses QEMU's VMware SVGA.
+With --zip, it unpacks the zip and runs the zip's own run-qemu.sh, with
+options after it that boot with -snapshot and give the check its serial
+log, its machine protocol and no window; the script chooses the
+accelerator.
+
+The check then drives the machine through QEMU's machine protocol (QMP)
+and its screen dumps:
 
 1. vtium starts on tty1 and draws its login prompt: the serial console
    logs vtium's "Display" line, and the screen settles on a picture that is
@@ -34,13 +48,17 @@ welcome.png, sudo.png and tty2.png. The check prints each step and exits 1 at th
 first that fails.
 """
 
+import hashlib
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import time
+import zipfile
 
 # The colors of a login prompt: vtium draws it in the demo's outline font,
 # whose smoothed edges give it more than PROMPT_COLORS, where the kernel's
@@ -78,17 +96,92 @@ class BootError(Exception):
     pass
 
 
+# The machine the check boots: what vm.CPUS and vm.MEMORY_MIB give the
+# downloads.
+CPUS, MEMORY_MIB = 4, 2048
+
+
+def check_options(out):
+    """The serial log, the machine protocol's socket and no window, which
+    the check adds to each machine."""
+    return ["-serial", f"file:{os.path.join(out, 'serial.log')}",
+            "-qmp", f"unix:{os.path.join(out, 'qmp.sock')},server=on,wait=off",
+            "-display", "none", "-no-reboot"]
+
+
 def qemu_command(disk, out, accel):
+    """The disk on virtio, as the QEMU download's scripts give it."""
     return [
-        "qemu-system-x86_64", "-M", "q35", "-accel", accel, "-m", "2048", "-smp", "2",
+        "qemu-system-x86_64", "-M", "q35", "-accel", accel, "-m", str(MEMORY_MIB), "-smp", str(CPUS),
         "-drive", f"file={disk},format=raw,if=virtio,snapshot=on",
         "-device", "virtio-vga",
         "-netdev", "user,id=net", "-device", "virtio-net-pci,netdev=net",
         "-device", "qemu-xhci", "-device", "usb-tablet",
-        "-serial", f"file:{os.path.join(out, 'serial.log')}",
-        "-qmp", f"unix:{os.path.join(out, 'qmp.sock')},server=on,wait=off",
-        "-display", "none", "-no-reboot",
-    ]
+    ] + check_options(out)
+
+
+def ova_command(vmdk, out, accel):
+    """The OVA's VMDK as the OVF's machine has it: the disk on SATA (AHCI),
+    which if=ide gives on q35, and an e1000 network adapter."""
+    return [
+        "qemu-system-x86_64", "-M", "q35", "-accel", accel, "-m", str(MEMORY_MIB), "-smp", str(CPUS),
+        "-drive", f"file={vmdk},format=vmdk,if=ide,snapshot=on",
+        "-device", "virtio-vga",
+        "-netdev", "user,id=net", "-device", "e1000,netdev=net",
+        "-device", "qemu-xhci", "-device", "usb-tablet",
+    ] + check_options(out)
+
+
+def zip_command(script, out):
+    """The zip's run-qemu.sh, which writes nothing to the disk with
+    -snapshot."""
+    return ["sh", script, "-snapshot"] + check_options(out)
+
+
+def ova_disk(ova, out):
+    """Takes the VMDK out of the OVA into OUT/ova, after checking each
+    file's SHA-256 against the OVA's manifest. Returns its path."""
+    folder = os.path.join(out, "ova")
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder)
+    with tarfile.open(ova) as tar:
+        names = tar.getnames()
+        if not names or not names[0].endswith(".ovf"):
+            raise BootError(f"{ova} does not start with its OVF file")
+        tar.extractall(folder, filter="data")
+    [mf] = [n for n in names if n.endswith(".mf")]
+    sums = {}
+    with open(os.path.join(folder, mf), encoding="utf-8") as f:
+        for line in f:
+            m = re.fullmatch(r"SHA256\((.+)\)= ([0-9a-f]{64})", line.strip())
+            if not m:
+                raise BootError(f"the manifest's line {line.strip()!r} is not a SHA-256 sum")
+            sums[m.group(1)] = m.group(2)
+    if set(sums) != set(names) - {mf}:
+        raise BootError(f"the manifest names {sorted(sums)}, not the OVA's other files")
+    for name, want in sums.items():
+        with open(os.path.join(folder, name), "rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != want:
+                raise BootError(f"{name}'s SHA-256 is not the manifest's")
+    [vmdk] = [n for n in names if n.endswith(".vmdk")]
+    return os.path.join(folder, vmdk)
+
+
+def zip_script(qemu_zip, out):
+    """Unpacks the zip into OUT/zip, keeping each file's mode. Returns the
+    path of its run-qemu.sh."""
+    folder = os.path.join(out, "zip")
+    shutil.rmtree(folder, ignore_errors=True)
+    with zipfile.ZipFile(qemu_zip) as z:
+        for info in z.infolist():
+            path = os.path.realpath(os.path.join(folder, info.filename))
+            if not path.startswith(os.path.realpath(folder) + os.sep):
+                raise BootError(f"{info.filename} would unpack outside {folder}")
+            z.extract(info, folder)
+            if not info.is_dir():
+                os.chmod(path, info.external_attr >> 16 & 0o777)
+    [script] = [os.path.join(d, "run-qemu.sh") for d, _, files in os.walk(folder) if "run-qemu.sh" in files]
+    return script
 
 
 class Qmp:
@@ -224,16 +317,32 @@ def wait_for(what, test, timeout):
         time.sleep(0.25)
 
 
-def check(disk, out):
-    accel = os.environ.get("ACCEL") or ("kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg")
+def accelerator():
+    """ACCEL, or KVM where /dev/kvm opens and else TCG, as run-qemu.sh
+    chooses on Linux."""
+    return os.environ.get("ACCEL") or ("kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg")
+
+
+def check(what, path, out):
+    """Boots path, a disk, an OVA or a zip as what says, and checks the
+    login prompt, the welcome and tty2."""
+    accel = accelerator()
     # TCG emulates every instruction, so it gets more time.
     slow = 1 if accel == "kvm" else 6
     os.makedirs(out, exist_ok=True)
     for name in ("serial.log", "qmp.sock"):
         if os.path.lexists(os.path.join(out, name)):
             os.remove(os.path.join(out, name))
-    print(f"boot: {disk} on QEMU with {accel.upper()}")
-    qemu = subprocess.Popen(qemu_command(disk, out, accel), stdin=subprocess.DEVNULL)
+    if what == "disk":
+        cmd = qemu_command(path, out, accel)
+    elif what == "ova":
+        cmd = ova_command(ova_disk(path, out), out, accel)
+    else:
+        if os.environ.get("ACCEL"):
+            raise BootError("the zip's run-qemu.sh chooses its own accelerator; unset ACCEL")
+        cmd = zip_command(zip_script(path, out), out)
+    print(f"boot: {path} on QEMU with {accel.upper()}")
+    qemu = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
     try:
         qmp = Qmp(os.path.join(out, "qmp.sock"), time.monotonic() + 10)
         wait_for("the serial console logged no Display line of vtium's",
@@ -282,14 +391,18 @@ def check(disk, out):
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.exit("usage: boot_vm.py DISK OUT")
+    args = sys.argv[1:]
+    what = "disk"
+    if args and args[0] in ("--ova", "--zip"):
+        what = args.pop(0)[2:]
+    if len(args) != 2:
+        sys.exit("usage: boot_vm.py [--ova | --zip] DISK OUT")
     try:
-        check(os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]))
+        check(what, os.path.abspath(args[0]), os.path.abspath(args[1]))
     except BootError as e:
         print(f"FAIL boot: {e}", file=sys.stderr)
         sys.exit(1)
-    print("ok: the virtual machine boots to the welcome")
+    print(f"ok: the virtual machine boots to the welcome from the {what}")
 
 
 if __name__ == "__main__":
