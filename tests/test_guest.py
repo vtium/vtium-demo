@@ -8,8 +8,8 @@ vtium build.
     conf       the demo's vtium.conf has the one top-level xkb-layout= line
                that set-lang rewrites, each look names a font set the image
                carries, and the image carries the locale data of each LANG
-               that set-lang writes; its rules light Virtual-1 and the CPU
-               image's framebuffer, and the GPU image's copy turns the
+               that set-lang writes; its rules light Virtual-1 and the
+               Debian root's framebuffer, and the GPU root's copy turns the
                framebuffer off
     lang       check_image.py's lang check passes on locale mode scripts
                that agree with set-lang, and fails on one that does not
@@ -68,7 +68,9 @@ sys.path.insert(0, HERE)
 import check_image  # noqa: E402
 import demo  # noqa: E402
 import gpu  # noqa: E402
-import newc  # noqa: E402
+import erofs  # noqa: E402
+import root as rootfs  # noqa: E402
+import test_root  # noqa: E402
 
 SET_LANG = os.path.join(GUEST, "usr/lib/vtium-demo/set-lang")
 VTIUM_CONF = os.path.join(GUEST, "etc/vtium/vtium.conf")
@@ -115,8 +117,8 @@ def image(scripts=None, **files):
             check_image.welcome_picture(read(WELCOME).decode()): png(4, 2)}
     data.update({f"{check_image.LOCALE_SCRIPTS}/{lang}.sh": text for lang, text in scripts.items()})
     data.update({path.replace("__", "/"): text for path, text in files.items()})
-    return [newc.Entry(path, "file", 0o644, data=text) for path, text in data.items()] + \
-        [newc.Entry(check_image.HELP, "file", 0o755, data=read(HELP))]
+    return [erofs.Entry(path, "file", 0o644, data=text) for path, text in data.items()] + \
+        [erofs.Entry(check_image.HELP, "file", 0o755, data=read(HELP))]
 
 
 class SetLangTest(unittest.TestCase):
@@ -181,8 +183,8 @@ class ConfTest(unittest.TestCase):
             self.assertIn(name, ours | set(demo.FRITS.split()), name)
 
     def test_each_image_routes_the_head_to_one_display(self):
-        # The CPU image keeps the guest's rules, whose last display rule
-        # lights its framebuffer; the GPU image's copy turns that display
+        # The Debian root keeps the guest's rules, whose last display rule
+        # lights its framebuffer; the GPU root's copy turns that display
         # off, so only Virtual-1 is lit.
         with open(VTIUM_CONF, "rb") as f:
             data = f.read()
@@ -592,7 +594,7 @@ class WelcomeCheckTest(unittest.TestCase):
 
     def test_fails_on_a_help_nobody_may_run(self):
         entries = [e for e in image() if e.path != check_image.HELP] + \
-            [newc.Entry(check_image.HELP, "file", 0o644, data=read(HELP))]
+            [erofs.Entry(check_image.HELP, "file", 0o644, data=read(HELP))]
         failures = check_image.check_welcome(entries, None)
         self.assertEqual(failures, [f"/{check_image.HELP} is mode 0644, not 0755"])
 
@@ -647,11 +649,10 @@ class HelpTest(unittest.TestCase):
     def test_the_image_holds_it_executable(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)
-        stage = demo.Stage(os.path.join(tmp, "root"))
-        demo.stage_guest(stage)
+        stage = demo.Stage(test_root.debian_root(tmp))
+        rootfs.stage_guest(stage, GUEST)
         self.assertEqual(stage.component.get(check_image.HELP), "vtium-demo")
-        entries = {e.path: e for e in newc.from_tree(stage.root, demo.ATTRS)}
-        self.assertEqual((entries[check_image.HELP].kind, entries[check_image.HELP].mode), ("file", 0o755))
+        self.assertEqual(rootfs.default_attrs(stage.path(check_image.HELP)), (0o755, 0, 0))
 
 
 class ReviewTest(unittest.TestCase):
@@ -692,7 +693,7 @@ class ReviewTest(unittest.TestCase):
         self.write("fonts/console/terminus.vtfrit", "name=terminus\n")
         self.write("vtium.conf", "version = 1\n")
         # The root vtium-review finds the review's font list in, with no
-        # apt, as in the initramfs images.
+        # apt.
         self.root = os.path.join(self.tmp, "root")
         for rel in ("usr/lib/vtium-demo/review-fonts.sh", "usr/share/vtium-demo/review-fonts.tsv"):
             os.makedirs(os.path.dirname(os.path.join(self.root, rel)), exist_ok=True)
@@ -765,15 +766,15 @@ class ReviewTest(unittest.TestCase):
     def test_review_check(self):
         src = os.path.join(self.tmp, "src")
         shutil.copytree(self.review, os.path.join(src, "tools/vt"))
-        entries = [newc.Entry(f"{demo.REVIEW}/{rel}", "file", 0o644,
+        entries = [erofs.Entry(f"{demo.REVIEW}/{rel}", "file", 0o644,
                               data=read(os.path.join(src, "tools/vt", rel)))
                    for rel in demo.review_files(src)]
         self.assertEqual(check_image.check_review(entries, src), [])
-        changed = [newc.Entry(e.path, e.kind, e.mode, data=e.data + b"x") if e.path.endswith("accept.sh") else e
+        changed = [erofs.Entry(e.path, e.kind, e.mode, data=e.data + b"x") if e.path.endswith("accept.sh") else e
                    for e in entries]
         self.assertEqual(len(check_image.check_review(changed, src)), 1)
         self.assertEqual(len(check_image.check_review(entries[1:], src)), 1)
-        extra = entries + [newc.Entry(f"{demo.REVIEW}/sections/99-new.sh", "file", 0o644, data=b"")]
+        extra = entries + [erofs.Entry(f"{demo.REVIEW}/sections/99-new.sh", "file", 0o644, data=b"")]
         self.assertEqual(len(check_image.check_review(extra, src)), 1)
 
 
@@ -835,11 +836,11 @@ class InitCheckTest(unittest.TestCase):
 
     def image(self, table, programs=("usr/bin/busybox", "usr/bin/vtium", "etc/init.d/rcS", "etc/init.d/rcK",
                                      "usr/lib/vtium-demo/review-fonts-service")):
-        entries = [newc.Entry(d, "dir", 0o755) for d in ("etc", "etc/init.d", "usr", "usr/bin", "usr/sbin",
+        entries = [erofs.Entry(d, "dir", 0o755) for d in ("etc", "etc/init.d", "usr", "usr/bin", "usr/sbin",
                                                           "usr/lib", "usr/lib/vtium-demo")]
-        entries += [newc.Entry("etc/inittab", "file", 0o644, data=table.encode()),
-                   newc.Entry("usr/sbin/init", "link", 0o777, target="../bin/busybox")]
-        return entries + [newc.Entry(p, "file", 0o755, data=b"#!/bin/sh\n") for p in programs]
+        entries += [erofs.Entry("etc/inittab", "file", 0o644, data=table.encode()),
+                   erofs.Entry("usr/sbin/init", "link", 0o777, target="../bin/busybox")]
+        return entries + [erofs.Entry(p, "file", 0o755, data=b"#!/bin/sh\n") for p in programs]
 
     def test_the_guests_table_passes_on_an_image_with_its_programs(self):
         with open(INITTAB, encoding="utf-8") as f:
@@ -851,7 +852,7 @@ class InitCheckTest(unittest.TestCase):
 
     def test_follows_links_and_fails_on_a_file_that_is_no_program(self):
         entries = self.image("::sysinit:/usr/sbin/init\n::respawn:/etc/hostname\n")
-        entries.append(newc.Entry("etc/hostname", "file", 0o644, data=b"vtium\n"))
+        entries.append(erofs.Entry("etc/hostname", "file", 0o644, data=b"vtium\n"))
         self.assertEqual(check_image.check_init(entries, None),
                          ["/etc/inittab:2 starts /etc/hostname, which is no program in the image"])
 

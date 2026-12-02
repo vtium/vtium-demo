@@ -1,52 +1,41 @@
-// Which image the launch page boots, and the data disk that keeps the
+// Which root the launch page boots, and the data disk that keeps the
 // visitor's changes. It has no access to the page, so a test runs it under
 // Node with no browser (tests/test_page.py).
 //
-// The page boots the Debian root when the site carries one. Otherwise it
-// boots the GPU root when the site carries one and the browser can give
-// unkernel a WebGL2 context, and the CPU image otherwise. A query parameter
-// chooses: ?cpu boots the CPU image, ?gpu the GPU root even without
-// WebGL2, in which case vtium draws with its CPU path there, and ?debian
-// the Debian root.
+// The site carries two roots, each Debian 13 with vtium. The page boots the
+// GPU root, where vtium draws with its GPU path, when the browser can give
+// unkernel a WebGL2 context, and the Debian root, where vtium draws with its
+// CPU path, otherwise. A query parameter chooses: ?gpu=0 boots the Debian
+// root, and ?gpu the GPU root even without WebGL2, in which case vtium draws
+// with its CPU path there.
 
-// The image the page boots: { flavour, why }. flavour is "debian", "cpu"
-// or "gpu"; why is "asked" (a query parameter chose), "debian" (the site
-// carries the Debian root, which the page boots unless asked otherwise),
-// "no-gpu" (the site carries no GPU root), "no-webgl2" (the browser gave
-// no WebGL2 context) or "webgl2" (the browser has WebGL2, so the GPU
+// The root the page boots: { flavour, why }. flavour is "gpu" or "debian";
+// why is "asked" (?gpu chose), "webgl2" (the browser has WebGL2, so the GPU
+// root) or "no-webgl2" (the browser gave no WebGL2 context, so the Debian
 // root).
-export function chooseFlavour(site, search, webgl2) {
+export function chooseFlavour(search, webgl2) {
   const query = new URLSearchParams(search);
-  if (query.has("cpu")) return { flavour: "cpu", why: "asked" };
-  if (query.has("gpu") && site.gpu) return { flavour: "gpu", why: "asked" };
-  if (site.debian) return { flavour: "debian", why: query.has("debian") ? "asked" : "debian" };
-  if (!site.gpu) return { flavour: "cpu", why: "no-gpu" };
-  if (query.has("gpu")) return { flavour: "gpu", why: "asked" };
-  if (!webgl2) return { flavour: "cpu", why: "no-webgl2" };
-  return { flavour: "gpu", why: "webgl2" };
+  if (query.has("gpu")) return { flavour: query.get("gpu") === "0" ? "debian" : "gpu", why: "asked" };
+  return webgl2 ? { flavour: "gpu", why: "webgl2" } : { flavour: "debian", why: "no-webgl2" };
 }
 
-// What the page needs to boot a flavour of site.json: the image (the CPU
-// flavour's initramfs) or the root (the Debian or the GPU root, read by
-// range), whether the guest gets unkernel's virtio-gpu card (gpu), the
-// guest memory or null for unkernel's own choice, the bytes a first visit
-// downloads, and for a root the name of the data disk that keeps the
-// visitor's changes and what the boot read of it when measured.
+// What the page needs to boot a root of site.json, flavour "debian" or
+// "gpu": the root, read by range, whether the guest gets unkernel's
+// virtio-gpu card (gpu), the guest memory or null for unkernel's own
+// choice, the bytes a first visit downloads, the name of the data disk that
+// keeps the visitor's changes, and what the boot read of the root when
+// measured.
 export function flavourFiles(site, flavour) {
-  if (flavour === "debian" || flavour === "gpu") {
-    const root = site[flavour];
-    return {
-      image: null,
-      root: root.image.file,
-      rootBytes: root.image.bytes,
-      gpu: flavour === "gpu",
-      dataDisk: root.disk.name,
-      boot: root.boot,
-      memoryMiB: root.memoryMiB ?? null,
-      download: root.download.bytes,
-    };
-  }
-  return { image: site.image.file, root: null, gpu: false, memoryMiB: null, download: site.download.bytes };
+  const root = site[flavour];
+  return {
+    root: root.image.file,
+    rootBytes: root.image.bytes,
+    gpu: flavour === "gpu",
+    dataDisk: root.disk.name,
+    boot: root.boot,
+    memoryMiB: root.memoryMiB ?? null,
+    download: root.download.bytes,
+  };
 }
 
 // The address of a large file of the site, path, such as a root or the copy
@@ -63,7 +52,7 @@ export function largeFileUrl(site, path, page) {
 // plain HTTP to that host with the browser's fetch() from the copy, so the
 // copy's address must answer the page (it does, as the site itself).
 // ?net=0 boots with no network.
-export function aptRoutes(site, page, search, flavour = "debian") {
+export function aptRoutes(site, page, search, flavour) {
   const apt = site[flavour]?.apt;
   if (!apt || new URLSearchParams(search).get("net") === "0") return null;
   return { [apt.host]: largeFileUrl(site, apt.path, page) };
@@ -97,7 +86,7 @@ export function diskLock(name) {
 // It is optional: where the browser refuses the store, as a private window
 // may, unkernel boots without it and says why (skippedDisks).
 export function dataDiskSpec(files, held, worker) {
-  if (!files.dataDisk || !held) return null;
+  if (!held) return null;
   return {
     kind: "data",
     template: "bundled",

@@ -52,7 +52,6 @@ import demo  # noqa: E402
 import erofs  # noqa: E402
 import fetch  # noqa: E402
 import gpu  # noqa: E402
-import newc  # noqa: E402
 import root as rootfs  # noqa: E402
 
 HAVE_EROFS = shutil.which("mkfs.erofs") and shutil.which("fsck.erofs")
@@ -425,9 +424,9 @@ class SourcesTest(unittest.TestCase):
         list of rows, each (package, version, licence, source)."""
         lines = "".join(f"/{self.FILES[name]}\t{name}\t{version}\t{licence}\t{source}\n"
                         for name, version, licence, source in rows)
-        out = [newc.Entry(rootfs.STATUS, "file", 0o644, data=STATUS.encode()),
-               newc.Entry(check_image.LICENCE_LIST, "file", 0o644, data=("# a list\n" + lines).encode())]
-        return out + [newc.Entry(path, "file", 0o644, data=b"x") for path in self.FILES.values()]
+        out = [erofs.Entry(rootfs.STATUS, "file", 0o644, data=STATUS.encode()),
+               erofs.Entry(check_image.LICENCE_LIST, "file", 0o644, data=("# a list\n" + lines).encode())]
+        return out + [erofs.Entry(path, "file", 0o644, data=b"x") for path in self.FILES.values()]
 
     def good_rows(self):
         versions = {name: version for name, (version, _, _) in rootfs.read_status(STATUS).items()}
@@ -536,8 +535,11 @@ class PackTest(unittest.TestCase):
         os.makedirs(os.path.join(self.root, "root"))
         self.owners["root"] = (0o700, 0, 0)
         entries, _ = self.entries("again.erofs")
-        self.assertEqual(check_image.check_modes(entries, None, root=True), [])
-        self.assertTrue(check_image.check_modes(entries, None))
+        self.assertEqual(check_image.check_modes(entries, None), [])
+        self.owners["etc/shadow"] = (0o600, 0, 0)
+        entries, _ = self.entries("shadow.erofs")
+        self.assertEqual(check_image.check_modes(entries, None),
+                         ["/etc/shadow is ('file', 384, 0, 0), not ('file', 416, 0, 42) (kind, mode, owner, group)"])
 
     def name_the_root(self, name=rootfs.DISTRO + "\n", image="vtiumdemo-test\n"):
         for rel, text in ((rootfs.KW_DISTRO, name), (rootfs.KW_IMAGE, image)):

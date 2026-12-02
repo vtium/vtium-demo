@@ -11,12 +11,10 @@
 #   tests/check OUT VTIUM_SRC FLAVOURS DEMO_ARGS...
 #
 # OUT is the build folder, VTIUM_SRC the vtium checkout the image is built
-# from, FLAVOURS the flavours to build, such as "cpu gpu debian", and
-# DEMO_ARGS what build/demo.py image is given to name the vtium. The CPU
-# flavour's builds go in OUT/check/a and OUT/check/b, the Debian root's in
-# OUT/check/debian/a and OUT/check/debian/b, and the GPU root's in
-# OUT/check/gpu/a and OUT/check/gpu/b, each under the file names make image
-# gives them.
+# from, FLAVOURS the flavours to build, such as "debian gpu", and DEMO_ARGS
+# what build/demo.py image is given to name the vtium. Each flavour's builds
+# go in OUT/check/FLAVOUR/a and OUT/check/FLAVOUR/b, under the file name make
+# image gives its image.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=$1 src=$2 flavours=$3
@@ -24,9 +22,8 @@ shift 3
 py="python3 -E -s"
 for flavour in $flavours; do
     case $flavour in
-    cpu) dir=$out/check ;;
-    gpu | debian) dir=$out/check/$flavour ;;
-    *) echo "tests/check: no flavour $flavour; the flavours are cpu, gpu and debian" >&2; exit 1 ;;
+    debian | gpu) dir=$out/check/$flavour ;;
+    *) echo "tests/check: no flavour $flavour; the flavours are debian and gpu" >&2; exit 1 ;;
     esac
     # The image's file name, as build/flavours.py names it.
     image=$(cd "$here/../build" && $py -c 'import flavours, sys; print(flavours.named(sys.argv[1]).image)' "$flavour")

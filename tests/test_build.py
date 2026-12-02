@@ -1,11 +1,6 @@
 """make test: the builder's format and safety code, with no network and no
 vtium build.
 
-    pins       a row that takes its pin from vtium's tools/arm/pin.tsv
-               names its source at that version
-    newc       an archive written and read back holds the same entries,
-               names that are not ASCII and the owners and modes ATTRS
-               sets included
     unpack     unpack_deb refuses a package whose members would write
                outside its folder or copy a file from outside it
     classify   build/licences.tsv gives each licence text and font to its
@@ -14,12 +9,20 @@ vtium build.
                unpacked package, and a link inside a folder it copies stays
                a link
     checks     check_image.py's checks of the licence texts and of owners
-               and modes fail on an image that lacks them
+               and modes fail on a root that lacks them
     mesa       check_image.py's mesa check fails on a GPU root that lacks
                a library vtium opens, libgbm's backend, the library glvnd's
                vendor file names, or any library one of those needs, to the
-               end, and on one whose vtium.conf lights the framebuffer; the GPU flavour has no Mesa disk and no initramfs, and
-               no build or release step, page or document names them
+               end, and on one whose vtium.conf lights the framebuffer; the
+               GPU flavour has no Mesa disk and no initramfs, and no build
+               or release step, page or document names them
+    flavours   a release carries the Debian root and the GPU root, and no
+               initramfs: make check builds both by default, make
+               release-files copies each root with its licence list,
+               ci.yml's release step builds each flavour and compares it
+               with make check's, release.yml publishes exactly those files,
+               and no build or release step, page or document names the
+               Debian 12 initramfs, its pins or its builder
     tag        a clone of vtium's tag is used only at the tag's commit,
                with no change, and with a tag the pinned key signed
     commit     a clone of a vtium commit is used only at that commit, with
@@ -32,10 +35,10 @@ vtium build.
                program for another machine
 """
 
-import gzip
 import io
 import os
 import posixpath
+import re
 import shutil
 import struct
 import subprocess
@@ -54,89 +57,14 @@ import demo  # noqa: E402
 import fetch  # noqa: E402
 import flavours  # noqa: E402
 import gpu  # noqa: E402
-import newc  # noqa: E402
+import erofs  # noqa: E402
+import pages  # noqa: E402
 
 
 def quiet(fn, *args, **kwargs):
     """Calls fn with its messages on stderr dropped."""
     with redirect_stderr(io.StringIO()):
         return fn(*args, **kwargs)
-
-
-class PinsTest(unittest.TestCase):
-    def test_a_vtium_row_names_its_source_at_its_version(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ours, theirs = os.path.join(tmp, "pins.tsv"), os.path.join(tmp, "pin.tsv")
-            with open(ours, "w") as f:
-                f.write("archive\thttps://deb.example/debian\n"
-                        "snapshot\thttps://snapshot.example/archive/debian/20261020T000000Z\n"
-                        "vtium\tlibc6\t-\t-\t-\tLGPL-2.1-or-later\thttps://snapshot.example/package/glibc/\n"
-                        "vtium\tlibfoo1\t-\t-\t-\tMIT\thttps://snapshot.example/package/foo\n")
-            with open(theirs, "w") as f:
-                f.write("deb\tarm64\tlibc6\t2.36-9+deb12u14\t" + "a" * 64
-                        + "\tpool/main/g/glibc/libc6_2.36-9+deb12u14_arm64.deb\n"
-                        "deb\tamd64\tlibfoo1\t9\t" + "c" * 64 + "\tpool/main/f/foo/libfoo1_9_amd64.deb\n"
-                        "deb\tarm64\tlibfoo1\t1:2.0-3+b2\t" + "b" * 64
-                        + "\tpool/main/f/foo/libfoo1_2.0-3+b2_arm64.deb\n")
-            pins = fetch.read_pins(ours, theirs)
-        self.assertEqual(pins["libc6"].source, "https://snapshot.example/package/glibc/2.36-9+deb12u14/")
-        self.assertEqual(pins["libc6"].url,
-                         "https://deb.example/debian/pool/main/g/glibc/libc6_2.36-9+deb12u14_arm64.deb")
-        # A binary-only rebuild, +b2, has its source at the version without it.
-        self.assertEqual(pins["libfoo1"].version, "1:2.0-3+b2")
-        self.assertEqual(pins["libfoo1"].source, "https://snapshot.example/package/foo/1:2.0-3/")
-
-
-class NewcTest(unittest.TestCase):
-    def test_round_trip(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = os.path.join(tmp, "root")
-            for folder in ("etc", "home/demo", "usr/share/vtium-demo/ünïcödé"):
-                os.makedirs(os.path.join(root, folder))
-            files = {
-                "etc/shadow": b"root:!:1::::::\n",
-                "usr/share/vtium-demo/ünïcödé/日本語.txt": "テキスト\n".encode(),
-                "usr/share/vtium-demo/plain": b"x" * 5,
-            }
-            for rel, data in files.items():
-                with open(os.path.join(root, rel), "wb") as f:
-                    f.write(data)
-            run = os.path.join(root, "usr/share/vtium-demo/run")
-            with open(run, "wb") as f:
-                f.write(b"#!/bin/sh\n")
-            os.chmod(run, 0o700)
-            os.symlink("ünïcödé/日本語.txt", os.path.join(root, "usr/share/vtium-demo/リンク"))
-            attrs = {"etc/shadow": (0o600, 0, 0), "home/demo": (0o755, 1000, 1000)}
-
-            entries = newc.from_tree(root, attrs)
-            entries.append(newc.Entry("dev", "dir", 0o755))
-            entries.append(newc.Entry("dev/console", "char", 0o600, rdev=(5, 1)))
-            out = io.BytesIO()
-            size = newc.write(entries, out, 1700000000)
-            data = out.getvalue()
-
-        self.assertEqual(size, len(data))
-        self.assertEqual(len(data) % 4, 0)
-        got = {e.path: e for e in newc.read(data)}
-        self.assertEqual(sorted(got), sorted(e.path for e in entries))
-        for rel, content in files.items():
-            self.assertEqual(got[rel].data, content, rel)
-        self.assertEqual((got["etc/shadow"].mode, got["etc/shadow"].uid), (0o600, 0))
-        demo_home = got["home/demo"]
-        self.assertEqual((demo_home.kind, demo_home.mode, demo_home.uid, demo_home.gid),
-                         ("dir", 0o755, 1000, 1000))
-        self.assertEqual(got["usr/share/vtium-demo/run"].mode, 0o755)
-        self.assertEqual(got["usr/share/vtium-demo/plain"].mode, 0o644)
-        link = got["usr/share/vtium-demo/リンク"]
-        self.assertEqual((link.kind, link.target), ("link", "ünïcödé/日本語.txt"))
-        console = got["dev/console"]
-        self.assertEqual((console.kind, console.mode, console.rdev), ("char", 0o600, (5, 1)))
-
-    def test_namesize_counts_bytes(self):
-        out = io.BytesIO()
-        newc.write([newc.Entry("é", "file", 0o644, data=b"")], out, 0)
-        namesize = int(out.getvalue()[6 + 8 * 11:6 + 8 * 12], 16)
-        self.assertEqual(namesize, len("é".encode()) + 1)
 
 
 def ar_member(name, body):
@@ -165,23 +93,6 @@ def make_deb(path, members):
     with open(path, "wb") as f:
         f.write(b"!<arch>\n" + ar_member("debian-binary", b"2.0\n")
                 + ar_member("data.tar", buf.getvalue()))
-
-
-class PackTest(unittest.TestCase):
-    def test_the_archive_sets_its_root_to_0755(self):
-        # Without an entry for ".", the kernel leaves / at 1777, and vtium
-        # refuses the image's fonts and batch file.
-        with tempfile.TemporaryDirectory() as tmp:
-            root = os.path.join(tmp, "root")
-            os.makedirs(os.path.join(root, "etc"))
-            os.makedirs(os.path.join(root, "dev"))
-            image = os.path.join(tmp, "image.cpio.gz")
-            demo.pack(root, image, 0)
-            with gzip.open(image) as f:
-                entries = newc.read(f.read())
-        self.assertEqual(entries[0].path, ".")
-        self.assertEqual((entries[0].kind, entries[0].mode, entries[0].uid, entries[0].gid),
-                         ("dir", 0o755, 0, 0))
 
 
 class UnpackTest(unittest.TestCase):
@@ -360,16 +271,16 @@ class StageTest(unittest.TestCase):
 
 
 def good_image():
-    """The entries of a small image that passes the texts and modes
+    """The entries of a small root that passes the texts and modes
     checks."""
-    E = newc.Entry
+    E = erofs.Entry
     copyright_text = (b"See /usr/share/common-licenses/GPL-2 and /usr/share/common-licenses/GPL.\n")
     return [
         E(".", "dir", 0o755),
-        E("dev", "dir", 0o755), E("dev/console", "char", 0o600, rdev=(5, 1)),
-        E("etc", "dir", 0o755), E("etc/shadow", "file", 0o600, data=b""),
+        E("etc", "dir", 0o755), E("etc/shadow", "file", 0o640, 0, 42, data=b""),
         E("home", "dir", 0o755), E("home/demo", "dir", 0o755, 1000, 1000),
         E("root", "dir", 0o700), E("tmp", "dir", 0o1777),
+        E("var/tmp", "dir", 0o1777), E("run/lock", "dir", 0o1777),
         E("usr/bin/busybox", "file", 0o755, data=b""),
         E("usr/share/common-licenses/GPL", "link", 0o777, target="GPL-3"),
         E("usr/share/common-licenses/GPL-2", "file", 0o644, data=b"GPL 2"),
@@ -411,15 +322,14 @@ class CheckImageTest(unittest.TestCase):
             entries = self.changed("usr/bin/busybox", mode=mode)
             self.assertEqual(len(self.failures(check_image.check_modes, entries)), 1, oct(mode))
 
-    def test_modes_fails_on_a_sticky_folder_other_than_tmp(self):
+    def test_modes_fails_on_a_sticky_folder_other_than_the_temporary_ones(self):
         entries = self.changed("root", mode=0o1700)
         self.assertTrue(self.failures(check_image.check_modes, entries))
 
     def test_modes_fails_on_each_changed_owner_or_mode(self):
         for path, fields in [
-            (".", {"mode": 0o1777}), ("etc/shadow", {"mode": 0o644}), ("root", {"mode": 0o755}),
-            ("home/demo", {"uid": 0}), ("tmp", {"mode": 0o755}),
-            ("dev/console", {"mode": 0o666}), ("dev/console", {"rdev": (4, 1)}),
+            (".", {"mode": 0o1777}), ("etc/shadow", {"mode": 0o644}), ("etc/shadow", {"gid": 0}),
+            ("root", {"mode": 0o755}), ("home/demo", {"uid": 0}), ("tmp", {"mode": 0o755}),
         ]:
             entries = self.changed(path, **fields)
             self.assertTrue(self.failures(check_image.check_modes, entries), (path, fields))
@@ -478,11 +388,11 @@ class MesaTest(unittest.TestCase):
         folders = {posixpath.dirname(p) for p in own} | {"usr/lib", "usr/share/glvnd"}
         while any(posixpath.dirname(f) and posixpath.dirname(f) not in folders for f in folders):
             folders |= {posixpath.dirname(f) for f in folders if posixpath.dirname(f)}
-        entries = [newc.Entry(f, "dir", 0o755) for f in sorted(folders)]
-        entries += [newc.Entry("lib", "link", 0o777, target="usr/lib")]
-        entries += [newc.Entry(f"{lib}/libEGL.so.1", "link", 0o777, target="libEGL.so.1.1.0"),
-                    newc.Entry(f"{lib}/libgbm.so.1", "link", 0o777, target="libgbm.so.1.0.0")]
-        entries += [newc.Entry(path, "file", 0o644, data=data) for path, data in own.items()]
+        entries = [erofs.Entry(f, "dir", 0o755) for f in sorted(folders)]
+        entries += [erofs.Entry("lib", "link", 0o777, target="usr/lib")]
+        entries += [erofs.Entry(f"{lib}/libEGL.so.1", "link", 0o777, target="libEGL.so.1.1.0"),
+                    erofs.Entry(f"{lib}/libgbm.so.1", "link", 0o777, target="libgbm.so.1.0.0")]
+        entries += [erofs.Entry(path, "file", 0o644, data=data) for path, data in own.items()]
         return [e for e in entries if e.path not in drop]
 
     def failures(self, entries):
@@ -534,8 +444,26 @@ class MesaTest(unittest.TestCase):
         self.assertIn("sources", check_image.default_checks(flavours.GPU))
         self.assertNotIn("mesa", check_image.default_checks(flavours.DEBIAN))
         self.assertIn("sources", check_image.default_checks(flavours.DEBIAN))
-        cpu = check_image.default_checks(flavours.CPU)
-        self.assertFalse({"mesa", "distro", "apt", "sources", "reviewfonts"} & set(cpu), cpu)
+        for flavour in flavours.FLAVOURS.values():
+            self.assertTrue({"distro", "apt", "sources", "reviewfonts"} <= set(check_image.default_checks(flavour)))
+
+
+REPO = os.path.join(HERE, "..")
+
+
+def repo_files():
+    """The text of each build and release step, page and document: path ->
+    text."""
+    names = ["Makefile", "README.md", "tests/check"]
+    for folder, suffixes in (("build", (".py", ".tsv", "resolve")), ("page", (".js", ".html")),
+                             (".github/workflows", (".yml",))):
+        names += [f"{folder}/{n}" for n in sorted(os.listdir(os.path.join(REPO, folder)))
+                  if n.endswith(suffixes)]
+    out = {}
+    for n in names:
+        with open(os.path.join(REPO, n), encoding="utf-8") as f:
+            out[n] = f.read()
+    return out
 
 
 class NoMesaDiskTest(unittest.TestCase):
@@ -547,24 +475,97 @@ class NoMesaDiskTest(unittest.TestCase):
     GONE = ("vtium-demo-gpu-mesa", "gpu-aarch64.cpio", "Mesa disk", "Mesa's disk", "MESA_MOUNT",
             "/dev/wda", "gpu-init", "mesa.erofs")
 
-    def files(self):
-        repo = os.path.join(HERE, "..")
-        names = ["Makefile", "README.md", "tests/check"]
-        for folder, suffixes in (("build", (".py", ".tsv", "resolve")), ("page", (".js", ".html")),
-                                 (".github/workflows", (".yml",))):
-            names += [f"{folder}/{n}" for n in sorted(os.listdir(os.path.join(repo, folder)))
-                      if n.endswith(suffixes)]
-        return {n: open(os.path.join(repo, n), encoding="utf-8").read() for n in names}
-
     def test_no_build_or_release_step_names_the_mesa_disk(self):
-        found = [(name, word) for name, text in self.files().items() for word in self.GONE if word in text]
+        found = [(name, word) for name, text in repo_files().items() for word in self.GONE if word in text]
         self.assertEqual(found, [])
 
     def test_the_gpu_flavour_is_a_root_with_mesa(self):
-        self.assertTrue(flavours.GPU.root and flavours.GPU.mesa)
+        self.assertTrue(flavours.GPU.mesa)
         self.assertTrue(flavours.GPU.image.endswith(".erofs"))
         self.assertFalse(flavours.DEBIAN.mesa)
         self.assertFalse(hasattr(flavours.GPU, "disk"))
+
+
+class ReleaseFlavoursTest(unittest.TestCase):
+    """A release carries the Debian root and the GPU root, each with its
+    licence list, and no initramfs (vtium's ADR-1511 D7)."""
+
+    # What the Debian 12 initramfs, its pins and its builder were called,
+    # and the query parameter that booted it: patterns.
+    GONE = (r"vtium-demo-aarch64\.cpio", r"\bcpio\b", r"\bnewc\b", r"suite\tbookworm", r"Debian 12",
+            r"\+deb12u", r"FLAVOUR=cpu", r"flavours\.CPU", r"\?cpu\b(?!s)", r"\bstage_debs\b", r"\bDEB_FILES\b",
+            r"\bpack\(root, image")
+
+    def test_the_flavours_are_the_two_roots(self):
+        self.assertEqual(set(flavours.FLAVOURS), {"debian", "gpu"})
+        self.assertEqual({f.image for f in flavours.FLAVOURS.values()},
+                         {pages.DEBIAN_ROOT, pages.GPU_ROOT})
+        self.assertTrue(all(f.image.endswith(".erofs") for f in flavours.FLAVOURS.values()))
+
+    def test_no_build_or_release_step_names_the_cpu_initramfs(self):
+        found = [(name, word) for name, text in repo_files().items() for word in self.GONE
+                 if re.search(word, text)]
+        self.assertEqual(found, [])
+
+    def test_make_check_builds_both_by_default(self):
+        with open(os.path.join(REPO, "Makefile"), encoding="utf-8") as f:
+            text = f.read()
+        [line] = [line for line in text.splitlines() if line.startswith("FLAVOURS ?=")]
+        self.assertEqual(sorted(line.split("=", 1)[1].split()), sorted(flavours.FLAVOURS))
+        [line] = [line for line in text.splitlines() if line.startswith("FLAVOUR ?=")]
+        self.assertEqual(line.split("=", 1)[1].strip(), flavours.DEBIAN.name)
+
+    def test_release_files_writes_each_root_with_its_licence_list_and_nothing_else(self):
+        with tempfile.TemporaryDirectory() as out:
+            for f in flavours.FLAVOURS.values():
+                with open(os.path.join(out, f.image), "wb") as w:
+                    w.write(f"the {f.name} root".encode())
+                lists = os.path.join(out, f.work, "root/usr/share/vtium-demo")
+                os.makedirs(lists)
+                with open(os.path.join(lists, "licences.tsv"), "w") as w:
+                    w.write(f"# the {f.name} root's list\n")
+            # What an earlier build of the initramfs left in OUT.
+            with open(os.path.join(out, "vtium-demo-aarch64.cpio.gz"), "wb") as w:
+                w.write(b"old")
+            os.makedirs(os.path.join(out, "work/root/usr/share/vtium-demo"))
+            with open(os.path.join(out, "work/root/usr/share/vtium-demo/licences.tsv"), "w") as w:
+                w.write("# old\n")
+            subprocess.run(["make", "--no-print-directory", "-s", "-C", REPO, "release-files", f"OUT={out}"],
+                           check=True, capture_output=True)
+            release = os.path.join(out, "release")
+            self.assertEqual(sorted(os.listdir(release)), sorted(pages.RELEASE_FILES + (pages.SUMS,)))
+            got = pages.read_image(release)
+            self.assertEqual(got[pages.GPU_LICENCES], b"# the gpu root's list\n")
+            self.assertEqual(got[pages.DEBIAN_ROOT], b"the debian root")
+
+    def run_block(self, workflow, step):
+        """The run block of the step named step in .github/workflows/workflow,
+        with its indentation removed."""
+        with open(os.path.join(REPO, ".github/workflows", workflow), encoding="utf-8") as f:
+            text = f.read()
+        found = re.search(rf"- name: {re.escape(step)}\n(?:\s+(?!- )\S.*\n)*?\s+run: \|\n((?:\s{{10}}.*\n|\n)+)",
+                          text)
+        self.assertIsNotNone(found, f"{workflow} has no step {step}")
+        return "\n".join(line.strip() for line in found.group(1).splitlines())
+
+    def test_ci_builds_and_compares_each_flavour_a_release_carries(self):
+        run = self.run_block("ci.yml", "make image")
+        built = re.findall(r'^make image TAG="\$VTIUM_TAG" COMMIT="\$VTIUM_COMMIT" FLAVOUR=(\S+)$', run, re.M)
+        self.assertEqual(sorted(built), sorted(flavours.FLAVOURS))
+        compared = re.findall(r'^cmp "\$OUT/(\S+)" "\$OUT/check/(\S+)/a/(\S+)"$', run, re.M)
+        self.assertEqual(sorted(compared), sorted((f.image, f.name, f.image) for f in flavours.FLAVOURS.values()))
+        # make check puts each flavour's first build where the step looks.
+        with open(os.path.join(REPO, "tests/check"), encoding="utf-8") as f:
+            self.assertIn("debian | gpu) dir=$out/check/$flavour ;;", f.read())
+        self.assertIn("\nmake release-files\n", run)
+
+    def test_release_yml_publishes_exactly_the_release_files(self):
+        run = self.run_block("release.yml", "Publish the release")
+        create = run[run.index("gh release create"):].replace("\\\n", " ")
+        files = create.split("\n")[0].split()[-len(pages.RELEASE_FILES) - 1:]
+        self.assertEqual(sorted(files), sorted(pages.RELEASE_FILES + (pages.SUMS,)))
+        for name in pages.RELEASE_FILES:
+            self.assertIn(f"- \\`{name}\\`", run)
 
 
 class TagTest(unittest.TestCase):
@@ -793,7 +794,7 @@ class TreeTest(unittest.TestCase):
         with open(os.path.join(self.src, "Makefile"), "w") as f:
             f.write(text)
 
-    def build(self, makefile, flavour=None):
+    def build(self, makefile, flavour=flavours.DEBIAN):
         """Runs build_tree on a checkout with makefile for flavour, and gives
         the commands it ran, each as (argv, env), and the tree it checked."""
         self.makefile(makefile)
@@ -835,15 +836,14 @@ class TreeTest(unittest.TestCase):
         self.assertFalse([k for k in env if "AARCH64" in k.upper() and k not in os.environ], env)
         # vtium's Makefile fetches the sysroot itself.
         self.assertEqual(self.fetches(calls), [])
-        for want in (f"FEATURES={flavours.CPU.features}", f"FRITS={demo.FRITS}",
+        for want in (f"FEATURES={flavours.DEBIAN.features}", f"FRITS={demo.FRITS}",
                      f"FRIT_LAYERS={demo.FRIT_LAYERS}", f"DESTDIR={self.tree}"):
             self.assertIn(want, args)
 
-    def test_the_cpu_path_flavours_build_scroll_pan_and_the_gpu_flavour_does_not(self):
+    def test_the_cpu_path_flavour_builds_scroll_pan_and_the_gpu_flavour_does_not(self):
         # The maintainer chose scroll-pan for the demo's CPU path on
         # 2026-12-01. The GPU root keeps the GPU image's features.
-        want = {"cpu": "images bidi filters scroll-pan", "debian": "images bidi filters scroll-pan",
-                "gpu": "images bidi filters gpu"}
+        want = {"debian": "images bidi filters scroll-pan", "gpu": "images bidi filters gpu"}
         for name, features in want.items():
             args, _ = self.install_tree(self.build(FROM_ALPHA14, flavours.named(name)))
             self.assertIn(f"FEATURES={features}", args, name)
@@ -865,7 +865,7 @@ class TreeTest(unittest.TestCase):
         self.assertIn(f"CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER={wrap}/x86_64-unknown-linux-gnu-cc", args)
         self.assertIn(f"PKG_CONFIG_x86_64_unknown_linux_gnu={wrap}/x86_64-unknown-linux-gnu-pkg-config", args)
         self.assertIn("PKG_CONFIG_SYSROOT_DIR_x86_64_unknown_linux_gnu=/sysroots/amd64", args)
-        for want in (f"FEATURES={flavours.CPU.features}", f"FRITS={demo.FRITS}",
+        for want in (f"FEATURES={flavours.DEBIAN.features}", f"FRITS={demo.FRITS}",
                      f"FRIT_LAYERS={demo.FRIT_LAYERS}", f"DESTDIR={self.tree}"):
             self.assertIn(want, args)
         # The aarch64 sysroot is fetched before make install-tree runs.

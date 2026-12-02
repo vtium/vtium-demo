@@ -17,8 +17,7 @@ ADR-1511 D7), with no network and no vtium build.
                the mapped font sets and the batch list, and sends SIGHUP to
                the vtium init started; it refuses every other request, and
                after a failed download it writes nothing
-    init       busybox init's table starts the service, and the builder
-               leaves that line out of the initramfs images
+    init       busybox init's table starts the service
     welcome    the welcome names the download and its size where apt is,
                until the fonts are installed
     setuid     no file in guest/ is setuid or setgid, the service among them
@@ -48,7 +47,7 @@ import check_image  # noqa: E402
 import demo  # noqa: E402
 import test_guest  # noqa: E402
 import mirror  # noqa: E402
-import newc  # noqa: E402
+import erofs  # noqa: E402
 
 LIB = os.path.join(GUEST, "usr/lib/vtium-demo/review-fonts.sh")
 LIST = os.path.join(GUEST, "usr/share/vtium-demo/review-fonts.tsv")
@@ -510,19 +509,6 @@ class InitTest(unittest.TestCase):
         self.assertIn(f"::respawn:{demo.REVIEW_SERVICE}", lines)
         self.assertTrue(os.access(SERVICE, os.X_OK))
 
-    def test_the_initramfs_images_start_no_service(self):
-        table = demo.without_review_service(read(INITTAB).encode()).decode()
-        self.assertNotIn(f":{demo.REVIEW_SERVICE}", table)
-        self.assertEqual([line for line in read(INITTAB).splitlines() if demo.REVIEW_SERVICE not in line
-                          or line.startswith("#")], table.splitlines())
-
-    def test_the_initramfs_flavours_stage_the_table_without_it(self):
-        tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, tmp)
-        stage = demo.Stage(os.path.join(tmp, "root"))
-        demo.stage_guest(stage, edits={demo.INITTAB: demo.without_review_service})
-        self.assertNotIn(f":{demo.REVIEW_SERVICE}", read(stage.path(demo.INITTAB)))
-
 
 class WelcomeTest(unittest.TestCase):
     LINE = "vtium-review offers its fonts: 81 MB from this site, kept in this browser."
@@ -585,8 +571,8 @@ def root_image(**change):
     files.update({k.replace("__", "/"): v for k, v in change.items()})
     dirs = sorted({os.path.dirname(path)[:i] for path in files for i, c in enumerate(os.path.dirname(path) + "/")
                    if c == "/"} - {""})
-    return [newc.Entry(d, "dir", 0o755) for d in dirs] + \
-        [newc.Entry(path, "file", 0o755 if path == demo.REVIEW_SERVICE.lstrip("/") else 0o644,
+    return [erofs.Entry(d, "dir", 0o755) for d in dirs] + \
+        [erofs.Entry(path, "file", 0o755 if path == demo.REVIEW_SERVICE.lstrip("/") else 0o644,
                     data=text.encode()) for path, text in files.items() if text is not None]
 
 

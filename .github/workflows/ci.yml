@@ -100,8 +100,8 @@ jobs:
       # readelf) and tic for vtium's make install-tree for aarch64, which
       # links through vtium's tools/arm wrappers against the arm64 sysroot
       # (vtium's tools/arm/README.md lists them); gpg for the tag's
-      # signature; erofs-utils for the GPU root, an EROFS disk. Python 3 and
-      # git come with the runner.
+      # signature; erofs-utils for the roots, each an EROFS disk. Python 3
+      # and git come with the runner.
       - name: Install the tools
         run: |
           sudo apt-get update
@@ -288,19 +288,20 @@ jobs:
       - name: make check
         run: make check TAG="$VTIUM_TAG" COMMIT="$VTIUM_COMMIT"
 
-      # For release.yml, make image builds the images it publishes: the CPU
-      # image, and the GPU root, Debian 13 with Mesa. The step fails unless
-      # each file is the same bytes as the one make check built and checked,
-      # so what is published is exactly what passed. make release-files puts
-      # each image's licence list beside it, as the image holds it, and
+      # For release.yml, make image builds the images it publishes: the
+      # Debian root, Debian 13 with a vtium that draws with its CPU path,
+      # and the GPU root, Debian 13 with Mesa. The step fails unless each
+      # file is the same bytes as the one make check built and checked, so
+      # what is published is exactly what passed. make release-files puts
+      # each root's licence list beside it, as the root holds it, and
       # SHA256SUMS names every file. The artifact is named for the tag or
       # the commit.
       - name: make image
         if: env.RELEASE == 'true'
         run: |
-          make image TAG="$VTIUM_TAG" COMMIT="$VTIUM_COMMIT" FLAVOUR=cpu
+          make image TAG="$VTIUM_TAG" COMMIT="$VTIUM_COMMIT" FLAVOUR=debian
           make image TAG="$VTIUM_TAG" COMMIT="$VTIUM_COMMIT" FLAVOUR=gpu
-          cmp "$OUT/vtium-demo-aarch64.cpio.gz" "$OUT/check/a/vtium-demo-aarch64.cpio.gz"
+          cmp "$OUT/vtium-demo-debian-aarch64.erofs" "$OUT/check/debian/a/vtium-demo-debian-aarch64.erofs"
           cmp "$OUT/vtium-demo-gpu-aarch64.erofs" "$OUT/check/gpu/a/vtium-demo-gpu-aarch64.erofs"
           make release-files
           cp -R "$OUT/release" "$RUNNER_TEMP/release"

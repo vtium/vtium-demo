@@ -3,13 +3,11 @@
 
     check_image.py --vtium-src DIR [--vtium-bin DIR] [--flavour NAME] IMAGE [CHECK...]
 
-IMAGE is an initramfs, a gzip compressed cpio archive, or the root of the
-Debian or the GPU flavour, an EROFS disk whose name ends in .erofs. The
+IMAGE is the root of the Debian or the GPU flavour, an EROFS disk. The
 root's owners, modes and folders come from erofs.py, and its files from
 fsck.erofs, from erofs-utils, which checks that each decompresses as it
 extracts them. --flavour names IMAGE's flavour (build/flavours.py), which
-chooses the checks: by default debian for a root and cpu for an
-initramfs.
+chooses the checks: debian by default.
 
 The checks, all of them unless CHECK names some:
     licences  every file and link in the image has one row in its licence
@@ -21,11 +19,10 @@ The checks, all of them unless CHECK names some:
               AArch64, as readelf -h reads its header
     texts     every /usr/share/common-licenses path a package's copyright
               file names is a licence text in the image
-    modes     no entry is setuid or setgid, only /tmp is sticky, and
-              /etc/shadow, /root, /home/demo and /dev/console keep their
-              owners and modes; in the Debian root, /var/tmp and /run/lock
-              are sticky too, /etc/shadow is Debian's, readable by the
-              group shadow, and the root has no /dev/console
+    modes     no entry is setuid or setgid, only /tmp, /var/tmp and
+              /run/lock are sticky, and /, /root, /home/demo and /tmp keep
+              their owners and modes, and /etc/shadow is Debian's, readable
+              by the group shadow
     review    the image's VT review files are vtium's tools/vt files that
               build/demo.py's REVIEW_FILES names, byte for byte, and no others
     lang      for each locale mode script in the image, the image's start
@@ -43,17 +40,17 @@ The checks, all of them unless CHECK names some:
               and subordinate ids for the user in /etc/subuid and /etc/subgid
     init      each program busybox init's table, /etc/inittab, starts is a
               program in the image
-    distro    a Debian root only: its label is kwroot, /sbin/init leads to
+    distro    its label is kwroot, /sbin/init leads to
               a program, it holds nothing under /usr/lib/kw, where
               unkernel's base puts its own layer, and /usr/lib/kw-distro and
               /usr/lib/kw-image name it for the base, which keeps the
               visitor's changes only for a root with a name
-    apt       a Debian root only: apt's lists for the site's copy of
+    apt       apt's lists for the site's copy of
               Debian are there, InRelease and the unpacked arm64 and all
               indexes, each index with the SHA-256 and size InRelease gives
               it, and the root's apt sources name only that copy's suite
               and component at deb.debian.org (build/mirror.py)
-    sources   a Debian root only: each package of dpkg's status file has
+    sources   each package of dpkg's status file has
               rows in the licence list, and each of them names the
               package's version in the status file and its source package
               at that source's exact version on snapshot.debian.org, as
@@ -70,7 +67,7 @@ The checks, all of them unless CHECK names some:
               (build/gpu.py), so vtium's GPU path loads whole; and its
               vtium.conf turns the framebuffer off
     reviewfonts
-              a Debian root only: the review's font list names the
+              the review's font list names the
               packages of the site's copy of Debian, and the download and
               installed sizes the root's apt lists give them; each font
               file the review's font sets name is a file in the root, which
@@ -84,7 +81,6 @@ check fails.
 
 import argparse
 import functools
-import gzip
 import json
 import os
 import posixpath
@@ -100,7 +96,6 @@ import erofs  # noqa: E402
 import flavours  # noqa: E402
 import gpu  # noqa: E402
 import mirror  # noqa: E402
-import newc  # noqa: E402
 import pages  # noqa: E402
 import root as rootfs  # noqa: E402
 
@@ -215,43 +210,35 @@ def check_texts(entries, _src):
     return failures
 
 
-# The entries whose owner and mode the builder sets: path -> (kind, mode,
-# uid, gid), and for a device its major and minor.
+# The entries whose owner and mode the root must have: path -> (kind, mode,
+# uid, gid).
 EXPECTED = {
-    # The archive's own root: without it the kernel leaves / at 1777, and
-    # vtium refuses every font and batch file under a folder others can change.
+    # The root's own folder: at 1777, vtium would refuse every font and
+    # batch file under a folder others can change.
     ".": ("dir", 0o755, 0, 0),
-    "etc/shadow": ("file", 0o600, 0, 0),
+    # Debian's, readable by the group shadow.
+    "etc/shadow": ("file", 0o640, 0, 42),
     "root": ("dir", 0o700, 0, 0),
     "home/demo": ("dir", 0o755, 1000, 1000),
     "tmp": ("dir", 0o1777, 0, 0),
-    "dev/console": ("char", 0o600, 0, 0),
 }
-CONSOLE = (5, 1)
-# The same for the Debian root, whose /etc/shadow is Debian's, and the
-# folders that may be sticky.
-EXPECTED_ROOT = dict(EXPECTED, **{"etc/shadow": ("file", 0o640, 0, 42)})
-del EXPECTED_ROOT["dev/console"]
-STICKY = {"tmp"}
-STICKY_ROOT = {"tmp", "var/tmp", "run/lock"}
+# The folders that may be sticky.
+STICKY = {"tmp", "var/tmp", "run/lock"}
 
 
-def check_modes(entries, _src, root=False):
+def check_modes(entries, _src):
     by_path = {e.path: e for e in entries}
     failures = []
     for e in entries:
         if e.mode & 0o6000:
             failures.append(f"/{e.path} is setuid or setgid, mode {e.mode:04o}")
-        if e.mode & 0o1000 and e.path not in (STICKY_ROOT if root else STICKY):
+        if e.mode & 0o1000 and e.path not in STICKY:
             failures.append(f"/{e.path} is sticky, mode {e.mode:04o}")
-    for path, want in (EXPECTED_ROOT if root else EXPECTED).items():
+    for path, want in EXPECTED.items():
         e = by_path.get(path)
         got = (e.kind, e.mode, e.uid, e.gid) if e else None
         if got != want:
             failures.append(f"/{path} is {got}, not {want} (kind, mode, owner, group)")
-    console = by_path.get("dev/console")
-    if console and console.rdev != CONSOLE:
-        failures.append(f"/dev/console is the device {console.rdev}, not {CONSOLE}")
     return failures
 
 
@@ -359,7 +346,7 @@ def check_welcome(entries, _src):
 def unpack(entries, root):
     """Writes the image's folders, files and links under root. A device is
     left out, since only root may make one."""
-    for e in sorted(entries, key=lambda e: newc.sort_key(e.path)):
+    for e in sorted(entries, key=lambda e: e.path.split("/")):
         path = os.path.join(root, e.path)
         if e.kind == "dir":
             os.makedirs(path, exist_ok=True)
@@ -714,8 +701,8 @@ def check_mesa(entries, _src):
 
 
 def root_entries(image):
-    """The entries of the Debian root at image, an EROFS disk, as newc
-    entries with their data, and the disk's label."""
+    """The entries of the root at image, an EROFS disk, with their data, and
+    the disk's label."""
     disk = erofs.read(image)
     tree = disk.entries()
     with tempfile.TemporaryDirectory() as tmp:
@@ -723,18 +710,15 @@ def root_entries(image):
         run = subprocess.run(["fsck.erofs", f"--extract={out}", image], capture_output=True, text=True)
         if run.returncode != 0:
             sys.exit(f"check_image.py: fsck.erofs exits {run.returncode} on {image}: {run.stderr.strip()}")
-        entries = []
         for e in tree:
-            data = b""
             if e.kind == "file":
                 with open(os.path.join(out, e.path), "rb") as f:
-                    data = f.read()
-            entries.append(newc.Entry(e.path, e.kind, e.mode, e.uid, e.gid, data=data, target=e.target))
+                    e.data = f.read()
         for dirpath, dirnames, _ in os.walk(tmp):
             for d in dirnames:
                 if not os.path.islink(os.path.join(dirpath, d)):
                     os.chmod(os.path.join(dirpath, d), 0o755)
-    return entries, disk.label
+    return tree, disk.label
 
 
 CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_machine,
@@ -742,41 +726,29 @@ CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_m
           "welcome": check_welcome, "config": check_config, "init": check_init,
           "distro": check_distro, "apt": check_apt, "sources": check_sources,
           "mesa": check_mesa, "reviewfonts": check_reviewfonts}
-# The checks of a Debian root alone, and the one of the GPU root alone.
-ROOT_CHECKS = ("distro", "apt", "sources", "reviewfonts")
+# The check of the GPU root alone.
 GPU_CHECKS = ("mesa",)
 
 
 def default_checks(flavour):
     """The checks make check runs on an image of flavour, a Flavour."""
-    skip = (() if flavour.root else ROOT_CHECKS) + (() if flavour.mesa else GPU_CHECKS)
-    return [c for c in CHECKS if c not in skip]
+    return [c for c in CHECKS if flavour.mesa or c not in GPU_CHECKS]
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--vtium-src", required=True)
     parser.add_argument("--vtium-bin")
-    parser.add_argument("--flavour", choices=sorted(flavours.FLAVOURS))
+    parser.add_argument("--flavour", default=flavours.DEBIAN.name, choices=sorted(flavours.FLAVOURS))
     parser.add_argument("image")
     parser.add_argument("checks", nargs="*")
     args = parser.parse_args()
     for name in args.checks:
         if name not in CHECKS:
             parser.error(f"no check {name}; the checks are {', '.join(CHECKS)}")
-    root = args.image.endswith(".erofs")
-    flavour = flavours.named(args.flavour or ("debian" if root else "cpu"))
-    if flavour.root != root:
-        parser.error(f"the {flavour.name} flavour's image is {'an EROFS root' if flavour.root else 'an initramfs'}, "
-                     f"and {args.image} is not")
-    label = None
-    if root:
-        entries, label = root_entries(args.image)
-    else:
-        with gzip.open(args.image) as f:
-            entries = newc.read(f.read())
+    flavour = flavours.named(args.flavour)
+    entries, label = root_entries(args.image)
     checks = dict(CHECKS, config=functools.partial(check_config, vtium_bin=args.vtium_bin),
-                  modes=functools.partial(check_modes, root=root),
                   distro=functools.partial(check_distro, label=label))
     failed = False
     for name in args.checks or default_checks(flavour):

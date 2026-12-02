@@ -1,23 +1,15 @@
-# The inputs the builder adds to vtium's install tree, each pinned by the
-# SHA-256 of its download. build/fetch.py downloads each input into a folder
-# of its own and refuses one whose SHA-256 differs from its row.
+# The inputs the builder adds to the roots beside Debian's packages, each
+# pinned by the SHA-256 of its download: the Noto fonts of the locale mode
+# scripts, and the review's fonts that no Debian package holds. build/fetch.py
+# downloads each input into a folder of its own and refuses one whose SHA-256
+# differs from its row. The roots' Debian packages are pinned in
+# build/root.tsv.
 #
-# The settings rows name the Debian archive the deb rows come from:
-# `archive` is Debian's main archive, which a CDN serves, and `snapshot` a
-# dated copy of it that never changes. A deb is fetched from the main
-# archive while it still serves the pinned version, and from the snapshot
-# after. build/resolve reads the deb rows again from the snapshot's index,
-# which it verifies against `key`, the Debian archive key that signs the
-# suite's InRelease. vtium's tools/arm/pin.tsv names the same archive,
-# snapshot and key. `vtium-key` is the fingerprint of the OpenPGP key that
-# signs vtium's release tags, which a build from a tag, TAG=, checks.
+# `vtium-key` is the fingerprint of the OpenPGP key that signs vtium's
+# release tags, which a build from a tag, TAG=, checks.
 #
 # The input rows have seven columns:
-#   kind     deb: a Debian package for arm64 or all architectures;
-#            vtium: a Debian package that vtium's tools/arm/pin.tsv pins
-#            for arm64, the version, URL and SHA-256 taken from there, and
-#            the version added to the source column;
-#            file: a file fetched as it is, a release archive or a font.
+#   kind     file: a file fetched as it is, a release archive or a font
 #   name     the input's name, which the licence list names too
 #   version  the version the row pins
 #   url      where the file is fetched from
@@ -25,23 +17,7 @@
 #   licence  the licence of what the image takes from the input, as an
 #            SPDX expression
 #   source   where the input's source is, at that version
-archive	https://deb.debian.org/debian
-snapshot	https://snapshot.debian.org/archive/debian/20261020T000000Z
-suite	bookworm
-key	04B54C3CDCA79751B16BC6B5225629DF75B188BD
 vtium-key	33F9B54FD2A4B6A4110749B3BA464FC9847A832A
-deb	busybox-static	1:1.35.0-4+deb12u1+b1	https://deb.debian.org/debian/pool/main/b/busybox/busybox-static_1.35.0-4+deb12u1+b1_arm64.deb	732c9135564fc71337e0e05fb4da4d11e6c28c1834bce3e405e575afef2a52f5	GPL-2.0-only	https://snapshot.debian.org/package/busybox/1:1.35.0-4+deb12u1/
-deb	bash	5.2.15-2+b13	https://deb.debian.org/debian/pool/main/b/bash/bash_5.2.15-2+b13_arm64.deb	fdb470b5ec1773b90014138bfc1deda4505c1c23e7f5731e8b527c636ac03385	GPL-3.0-or-later	https://snapshot.debian.org/package/bash/5.2.15-2/
-deb	xkb-data	2.35.1-1	https://deb.debian.org/debian/pool/main/x/xkeyboard-config/xkb-data_2.35.1-1_all.deb	28a79c61b785f403da93af58c39aed13c022032935e3e54362c6707169cfe982	MIT AND HPND	https://snapshot.debian.org/package/xkeyboard-config/2.35.1-1/
-deb	locales-all	2.36-9+deb12u14	https://deb.debian.org/debian/pool/main/g/glibc/locales-all_2.36-9+deb12u14_arm64.deb	da3c995c891ac5cceb84049774ddfb6041c25b82effd23e772a48f9d9b381c53	LGPL-2.1-or-later	https://snapshot.debian.org/package/glibc/2.36-9+deb12u14/
-deb	libc-bin	2.36-9+deb12u14	https://deb.debian.org/debian/pool/main/g/glibc/libc-bin_2.36-9+deb12u14_arm64.deb	65166ea54c05213c4f48d889138179f1b7345edd05031a9af276aa5fb4a45c05	LGPL-2.1-or-later	https://snapshot.debian.org/package/glibc/2.36-9+deb12u14/
-deb	base-files	12.4+deb12u15	https://deb.debian.org/debian/pool/main/b/base-files/base-files_12.4+deb12u15_arm64.deb	b1272fbdc197f7d5bd22c05b741a03840f8bec66ca68c8d797f567ff2c99d42d	GPL-2.0-or-later	https://snapshot.debian.org/package/base-files/12.4+deb12u15/
-vtium	libc6	-	-	-	LGPL-2.1-or-later	https://snapshot.debian.org/package/glibc/
-vtium	libgcc-s1	-	-	-	GPL-3.0-or-later WITH GCC-exception-3.1	https://snapshot.debian.org/package/gcc-12/
-vtium	gcc-12-base	-	-	-	GPL-3.0-or-later WITH GCC-exception-3.1	https://snapshot.debian.org/package/gcc-12/
-vtium	libudev1	-	-	-	LGPL-2.1-or-later	https://snapshot.debian.org/package/systemd/
-vtium	libxkbcommon0	-	-	-	MIT	https://snapshot.debian.org/package/libxkbcommon/
-vtium	libtinfo6	-	-	-	X11-distribute-modifications-variant	https://snapshot.debian.org/package/ncurses/
 file	noto-sans-mono	2.014	https://github.com/notofonts/latin-greek-cyrillic/releases/download/NotoSansMono-v2.014/NotoSansMono-v2.014.zip	090cf6c5e03f337a755630ca888b1fef463e64ae7b33ee134e9309c05f978732	OFL-1.1	https://github.com/notofonts/latin-greek-cyrillic/releases/tag/NotoSansMono-v2.014
 file	noto-sans-arabic	2.013	https://github.com/notofonts/arabic/releases/download/NotoSansArabic-v2.013/NotoSansArabic-v2.013.zip	1301aceaea84c501cf2e6dcfb3182e2328c8eae5725817fcb239672bda7154f1	OFL-1.1	https://github.com/notofonts/arabic/releases/tag/NotoSansArabic-v2.013
 file	noto-sans-hebrew	3.001	https://github.com/notofonts/hebrew/releases/download/NotoSansHebrew-v3.001/NotoSansHebrew-v3.001.zip	df0a71814b4e63644cf40fcc4529111b61266b7a2dafbe95068b29a7520cc3cb	OFL-1.1	https://github.com/notofonts/hebrew/releases/tag/NotoSansHebrew-v3.001

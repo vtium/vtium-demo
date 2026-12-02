@@ -14,13 +14,13 @@ OUT ?= $(if $(wildcard $(BUILD_VOLUME)/.),$(BUILD_VOLUME)/vtium/vtium-demo,$(CUR
 VTIUM ?=
 TAG ?=
 COMMIT ?=
-# The image make image builds: cpu, the initramfs image that draws with
-# vtium's CPU path, debian, Debian 13's root with vtium on an EROFS disk
-# labelled kwroot, or gpu, the same root with trixie's Mesa and a vtium that
-# draws with its GPU path (build/flavours.py, build/root.py). make check
-# builds and checks each of FLAVOURS.
-FLAVOUR ?= cpu
-FLAVOURS ?= cpu gpu
+# The image make image builds: debian, Debian 13's root with a vtium that
+# draws with its CPU path, on an EROFS disk labelled kwroot, or gpu, the same
+# root with trixie's Mesa and a vtium that draws with its GPU path
+# (build/flavours.py, build/root.py). make check builds and checks each of
+# FLAVOURS, by default the two a release carries.
+FLAVOUR ?= debian
+FLAVOURS ?= debian gpu
 PY := python3 -E -s
 
 ifneq ($(TAG),)
@@ -45,22 +45,21 @@ endef
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-13s %s\n", $$1, $$2}'
 
-image: ## Build OUT/vtium-demo-aarch64.cpio.gz from VTIUM=DIR, TAG=TAG or COMMIT=SHA, with FLAVOUR=debian the Debian root OUT/vtium-demo-debian-aarch64.erofs, or with FLAVOUR=gpu the GPU root OUT/vtium-demo-gpu-aarch64.erofs (both need mkfs.erofs)
+image: ## Build the Debian root OUT/vtium-demo-debian-aarch64.erofs from VTIUM=DIR, TAG=TAG or COMMIT=SHA, or with FLAVOUR=gpu the GPU root OUT/vtium-demo-gpu-aarch64.erofs (both need mkfs.erofs)
 	$(need-source)
 	$(PY) build/demo.py image $(SOURCE) --out $(OUT) --flavour $(FLAVOUR)
 
 test: ## Test the builder's format and safety code, with no network and no vtium build
 	$(PY) -m unittest discover -s tests -p 'test_*.py'
 
-check: ## Build each image of FLAVOURS (cpu gpu, or add debian) twice from VTIUM=DIR, TAG=TAG or COMMIT=SHA, check that both builds are the same bytes, and check each image's licence list and texts, locale mode scripts, binaries, owners and modes
+check: ## Build each image of FLAVOURS (debian gpu) twice from VTIUM=DIR, TAG=TAG or COMMIT=SHA, check that both builds are the same bytes, and check each image's licence list and texts, locale mode scripts, binaries, owners and modes
 	$(need-source)
 	tests/check $(OUT) $(VTIUM_SRC) '$(FLAVOURS)' $(SOURCE)
 
 # The launch page's site. IMAGE is a folder that holds the files of a
-# vtium-demo release: the CPU image and licences.tsv, the GPU root and
-# licences-gpu.tsv, and the Debian root and licences-debian.tsv when the
-# release has them, and SHA256SUMS. SITE is the
-# folder the site is written to, which actions/upload-pages-artifact uploads.
+# vtium-demo release: the Debian root and licences-debian.tsv, the GPU root
+# and licences-gpu.tsv, and SHA256SUMS. SITE is the folder the site is
+# written to, which actions/upload-pages-artifact uploads.
 # VTIUM_TAG names the vtium the images were built from, which the page
 # shows: a release tag, or a commit's git describe, such as
 # v0.1.0-alpha.13-322-g9318fef4b.
@@ -75,18 +74,15 @@ LARGE_FILES ?= ./
 PORT ?= 8000
 
 .PHONY: release-files site serve
-release-files: ## Write OUT/release from OUT's last make image of each flavour: the CPU image and licences.tsv, the GPU root and licences-gpu.tsv, and the Debian root and licences-debian.tsv when OUT holds them, and SHA256SUMS, as a release carries them
+release-files: ## Write OUT/release from OUT's last make image of each flavour: the Debian root and licences-debian.tsv, the GPU root and licences-gpu.tsv, and SHA256SUMS, as a release carries them
 	rm -rf $(OUT)/release && mkdir -p $(OUT)/release
-	cp $(OUT)/vtium-demo-aarch64.cpio.gz $(OUT)/work/root/usr/share/vtium-demo/licences.tsv $(OUT)/release/
-	if [ -f $(OUT)/vtium-demo-gpu-aarch64.erofs ]; then \
-		cp $(OUT)/vtium-demo-gpu-aarch64.erofs $(OUT)/release/ && \
-		cp $(OUT)/work-gpu/root/usr/share/vtium-demo/licences.tsv $(OUT)/release/licences-gpu.tsv; fi
-	if [ -f $(OUT)/vtium-demo-debian-aarch64.erofs ]; then \
-		cp $(OUT)/vtium-demo-debian-aarch64.erofs $(OUT)/release/ && \
-		cp $(OUT)/work-debian/root/usr/share/vtium-demo/licences.tsv $(OUT)/release/licences-debian.tsv; fi
+	cp $(OUT)/vtium-demo-debian-aarch64.erofs $(OUT)/release/
+	cp $(OUT)/work-debian/root/usr/share/vtium-demo/licences.tsv $(OUT)/release/licences-debian.tsv
+	cp $(OUT)/vtium-demo-gpu-aarch64.erofs $(OUT)/release/
+	cp $(OUT)/work-gpu/root/usr/share/vtium-demo/licences.tsv $(OUT)/release/licences-gpu.tsv
 	cd $(OUT)/release && sha256sum * > SHA256SUMS
 
-site: ## Assemble the launch page's site in SITE from page/, the pinned unkernel files and the release files in IMAGE, with the site's copy of Debian when IMAGE holds the Debian or the GPU root, and the large files' address LARGE_FILES
+site: ## Assemble the launch page's site in SITE from page/, the pinned unkernel files, the release files in IMAGE and the site's copy of Debian, with the large files' address LARGE_FILES
 	$(PY) build/pages.py --image $(IMAGE) --site $(SITE) --out $(OUT) --tag '$(VTIUM_TAG)' --large-files '$(LARGE_FILES)'
 
 serve: ## Serve SITE at http://localhost:PORT/ (8000), answering Range requests as GitHub Pages does, with the COOP and COEP headers that make the page cross-origin isolated

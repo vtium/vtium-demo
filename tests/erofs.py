@@ -1,7 +1,7 @@
 """A reader of an EROFS image's tree: each entry's path, kind, mode, owner and
 link target, read from the image's inodes and folders, and the volume label.
 
-check_image.py reads the Debian root with it, because fsck.erofs extracts
+check_image.py reads each root with it, because fsck.erofs extracts
 files as the user who runs it and so cannot show their owners. The file
 data comes from fsck.erofs --extract, which also checks that every file
 decompresses; this reader leaves compressed data alone.
@@ -24,11 +24,12 @@ DIRENT = 12
 
 class Entry:
     """One entry of the tree: kind is 'dir', 'file', 'link', 'char' or
-    'other', and a link has its target."""
+    'other', and a link has its target. check_image.py adds a file's bytes
+    as data, and the tests make the entries of a small image with it."""
 
-    def __init__(self, path, kind, mode, uid, gid, target=""):
+    def __init__(self, path, kind, mode, uid=0, gid=0, target="", data=b""):
         self.path, self.kind, self.mode = path, kind, mode
-        self.uid, self.gid, self.target = uid, gid, target
+        self.uid, self.gid, self.target, self.data = uid, gid, target, data
 
 
 class FormatError(Exception):

@@ -42,8 +42,11 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(REPO, "build"))
+sys.path.insert(0, HERE)
 import boing  # noqa: E402
 import demo  # noqa: E402
+import root as rootfs  # noqa: E402
+import test_root  # noqa: E402
 
 TOOLCHAIN = '[toolchain]\nchannel = "1.99.1"\nprofile = "minimal"\n'
 
@@ -210,15 +213,20 @@ class BuildTest(Fixture):
 class DemoTest(Fixture):
     def test_stage_root_builds_the_program_in_its_inputs_folder(self):
         calls = []
-        with mock.patch.object(demo, "stage_tree"), mock.patch.object(demo, "stage_debs"), \
+        stage = mock.Mock(root="/work/root")
+        root_pins = {rootfs.TARBALL: "tarball", **{name: name for name in rootfs.PACKAGES}}
+        with mock.patch.object(demo.fetch, "fetch"), mock.patch.object(rootfs, "unpack_tarball"), \
+                mock.patch.object(rootfs, "install_package"), mock.patch.object(demo, "stage_tree"), \
+                mock.patch.object(rootfs, "stage_locales"), mock.patch.object(demo.reviewfonts, "stage"), \
                 mock.patch.object(demo, "stage_fonts"), mock.patch.object(demo, "stage_from_vtium_source"), \
-                mock.patch.object(demo.frames, "stage_video"), mock.patch.object(demo, "stage_guest"), \
+                mock.patch.object(demo.frames, "stage_video"), \
+                mock.patch.object(rootfs, "stage_guest", return_value={}), \
                 mock.patch.object(boing, "stage", lambda *a: calls.append(a)):
-            demo.stage_root("STAGE", self.src, "TREE", {}, "/work/inputs", "/out/downloads",
-                            [("usr/lib/vtium-demo/boing", "vtium-demo-boing")])
+            demo.stage_root(stage, self.src, "TREE", {}, root_pins, "/work/inputs", "/out/downloads",
+                            [("usr/lib/vtium-demo/boing", "vtium-demo-boing")], {})
         self.assertEqual(len(calls), 1)
-        stage, src, build_dir, classify = calls[0]
-        self.assertEqual((stage, src, build_dir), ("STAGE", self.src, "/work/inputs/vtium-demo-boing"))
+        staged, src, build_dir, classify = calls[0]
+        self.assertEqual((staged, src, build_dir), (stage, self.src, "/work/inputs/vtium-demo-boing"))
         self.assertEqual(classify("usr/lib/vtium-demo/boing"), "vtium-demo-boing")
 
     def test_a_build_error_stops_the_image(self):
@@ -272,21 +280,6 @@ class WrapperTest(unittest.TestCase):
                          ["--fill", "0.5", "--fps", "30", "--fill", "0.9", "--bell", "two words", ""])
 
 
-class GuestStage:
-    def __init__(self):
-        self.files = {}
-        self.tmp = tempfile.mkdtemp()
-
-    def file(self, src, rel, component, follow=True):
-        self.files[rel] = component
-
-    def link(self, rel, target, component):
-        pass
-
-    def path(self, rel):
-        return os.path.join(self.tmp, rel)
-
-
 class LicencesTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -307,11 +300,12 @@ class LicencesTest(unittest.TestCase):
         self.assertIn((boing.INSTALL, "vtium-demo-boing"), self.rules)
 
     def test_the_guest_stages_the_wrapper_as_vtium_demo(self):
-        stage = GuestStage()
-        self.addCleanup(shutil.rmtree, stage.tmp)
-        demo.stage_guest(stage)
-        self.assertEqual(stage.files.get("usr/bin/vtium-demo-boing"), "vtium-demo")
-        self.assertNotIn(boing.INSTALL, stage.files)
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        stage = demo.Stage(test_root.debian_root(tmp))
+        rootfs.stage_guest(stage, os.path.join(REPO, "guest"))
+        self.assertEqual(stage.component.get("usr/bin/vtium-demo-boing"), "vtium-demo")
+        self.assertNotIn(boing.INSTALL, stage.component)
 
     def test_vtium_programs_stay_vtium(self):
         self.assertEqual(self.classify("usr/bin/vtium"), "vtium")
