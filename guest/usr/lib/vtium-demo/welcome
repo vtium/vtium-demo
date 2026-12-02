@@ -9,7 +9,11 @@
 # PICTURE is a PNG file (default /usr/share/vtium-demo/pictures/
 # whole-earth.png), THINGS is the text of the commands to try (default
 # /usr/share/vtium-demo/things-to-try), and ROOT is the folder that holds the
-# system's /sys and /dev (default /); the tests name their own.
+# system's /sys, /dev, /usr and /etc (default /); the tests name their own.
+#
+# Where the system has apt and the list of the review's fonts, as the Debian
+# root does, a line names the download vtium-review offers and its size,
+# until the font service has installed the fonts (vtium's ADR-1511 D7).
 #
 # The picture goes to vtium in the kitty graphics protocol, as vtium-gallery
 # sends one: the PNG file as it is, in base64 chunks of 4096 bytes, with the
@@ -148,6 +152,16 @@ feature 'font sets and looks' 'vtium-config'
 printf '  • %s\n' $'24-bit \e[38;2;255;120;90mc\e[38;2;255;190;70mo\e[38;2;200;220;80ml\e[38;2;90;200;160mo\e[38;2;90;170;255mr\e[0m, emoji 🌍, \e[1mbold\e[0m, \e[3mitalic\e[0m, \e[4munderlined\e[0m, \e[4:3;58;2;255;90;90mcurly\e[0m and \e[5mblinking\e[0m text'
 printf '%s\n' "This demo is a small Linux system in your browser$cpu."
 [ -n "$screen" ] && printf '%s\n' "$screen."
+# The download of the review's fonts: the list's size row, in megabytes of
+# 1,000,000 bytes.
+fonts_list=$root/usr/share/vtium-demo/review-fonts.tsv
+if [ -x "$root/usr/bin/apt-get" ] && [ -r "$fonts_list" ] &&
+	[ ! -e "$root/etc/vtium/batch.d/vtium-review.conf" ]; then
+	while IFS=$'\t' read -r kind bytes _; do
+		[ "$kind" = size ] && [[ $bytes =~ ^[0-9]+$ ]] &&
+			printf '%s\n' "vtium-review offers its fonts: $(((bytes + 500000) / 1000000)) MB from this site, kept in this browser."
+	done <"$fonts_list"
+fi
 printf '\n'
 
 # The commands to try.

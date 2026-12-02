@@ -17,6 +17,5 @@
       layout follows your browser's language.
   vtium-review
       Starts the review vtium's maintainer runs before each release: answer
-      each page with y if it looks right or n if not, and q stops.
-      vtium-review guides lists the step-by-step checks that run here.
+      y or n on each page; q stops. vtium-review guides lists guided checks.
   vtium-demo-help      Shows this screen again.

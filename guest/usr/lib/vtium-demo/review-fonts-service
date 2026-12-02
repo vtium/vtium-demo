@@ -1,0 +1,141 @@
+#!/bin/bash
+# The demo's font service: a root service that installs the fonts vtium's
+# review needs, when the demo user asks, and does nothing else (vtium's
+# ADR-1511 D7). busybox init starts it from /etc/inittab and starts it
+# again if it exits. The demo user has no root and no sudo, and the image
+# has no setuid file, so this service is the one way the user's request
+# reaches root, and it grants one action.
+#
+#   review-fonts-service [ROOT [GROUP]]
+#
+# It makes the FIFO /run/vtium-demo/review-fonts, which root owns and only
+# the group GROUP (demo) may write besides, and reads requests from it one
+# line at a time. It takes exactly one request:
+#
+#   install TAG     TAG is 1 to 32 letters and digits, which the answer
+#                   repeats so that the one who asked finds its own answer
+#
+# For it, the service
+#   1. runs apt-get install for the packages that
+#      /usr/share/vtium-demo/review-fonts.tsv names, from the site's copy of
+#      Debian that the root's apt sources name;
+#   2. writes a copy of each of the review's font sets, from
+#      /usr/share/vtium-demo/review/sections/frits, into /etc/vtium/fonts,
+#      with the font paths the list maps given their Debian paths
+#      (review-fonts.sh), so that vtium finds the sets by name;
+#   3. lists the installed font files in /etc/vtium/batch.d/vtium-review.conf,
+#      which makes them active for vtium;
+#   4. sends SIGHUP to vtium's root process, the vtium that init started, so
+#      that vtium reads its batch again and draws the new fonts now.
+#
+# Any other line, or a longer one, is refused, and nothing runs. Each
+# request's progress and result go to /run/vtium-demo/review-fonts.status,
+# which anyone may read: its first line is "request TAG" or "refused: WHY",
+# then apt-get's output and the service's notes, and the last line of a
+# request is "ok" or "failed: WHY".
+#
+# ROOT, by default the root itself, stands in for / in every path, and
+# GROUP for demo; the tests name their own, with an apt-get of their own in
+# ROOT/usr/bin and a vtium of their own in ROOT/proc.
+set -u
+umask 022
+
+root=${1:-}
+group=${2:-demo}
+run=$root/run/vtium-demo
+fifo=$run/review-fonts
+status=$run/review-fonts.status
+list=$root/usr/share/vtium-demo/review-fonts.tsv
+frits=$root/usr/share/vtium-demo/review/sections/frits
+fonts=$root/etc/vtium/fonts
+batch=$root/etc/vtium/batch.d/vtium-review.conf
+apt=$root/usr/bin/apt-get
+
+# shellcheck source=guest/usr/lib/vtium-demo/review-fonts.sh
+. "$root/usr/lib/vtium-demo/review-fonts.sh" || exit 1
+review_fonts_read "$list" || exit 1
+
+mkdir -p "$run" && chmod 0755 "$run" || exit 1
+# The service's own errors, apart from the answers.
+exec >>"$run/review-fonts.log" 2>&1
+
+# A status file of its own for each answer, so that a reader never sees
+# half of the last one.
+answer() {
+	printf '%s\n' "$1" >"$status.new" && chmod 0644 "$status.new" && mv -f "$status.new" "$status"
+}
+
+note() {
+	printf '%s\n' "$1" >>"$status"
+}
+
+# The process init started as /usr/bin/vtium: its name is vtium and its
+# parent is init. Under the privilege split, vtium's drawing process is
+# that process's child and ignores SIGHUP.
+reload_vtium() {
+	local d stat found=
+	for d in "$root"/proc/[0-9]*; do
+		read -r stat <"$d/stat" 2>/dev/null || continue
+		[[ $stat =~ ^([0-9]+)\ \((.*)\)\ [A-Za-z]\ ([0-9]+)\  ]] || continue
+		[ "${BASH_REMATCH[2]}" = vtium ] && [ "${BASH_REMATCH[3]}" = 1 ] || continue
+		kill -HUP "${BASH_REMATCH[1]}" && found=1
+	done
+	if [ -n "$found" ]; then
+		note "vtium reads its fonts again."
+	else
+		note "vtium is not running; it reads the fonts when it starts."
+	fi
+}
+
+install_fonts() {
+	local f name status_code why path
+	answer "request $1"
+	note "Installing ${#review_packages[@]} packages: ${review_packages[*]}"
+	DEBIAN_FRONTEND=noninteractive "$apt" install -y -q --no-install-recommends \
+		-o Dpkg::Use-Pty=0 "${review_packages[@]}" </dev/null >>"$status" 2>&1
+	status_code=$?
+	if [ "$status_code" -ne 0 ]; then
+		why=$(grep '^E: ' "$status" | tail -n 1)
+		note "failed: ${why:-apt-get stopped with status $status_code}"
+		return
+	fi
+	mkdir -p "$fonts" "${batch%/*}"
+	for f in "$frits"/*.vtfrit; do
+		[ -f "$f" ] || continue
+		name=${f##*/}
+		if ! { review_map_frit "$f" "$fonts/.$name.new" "$root" &&
+			chmod 0644 "$fonts/.$name.new" && mv -f "$fonts/.$name.new" "$fonts/$name"; }; then
+			note "failed: cannot write the font set $fonts/$name"
+			return
+		fi
+	done
+	note "The review's font sets are in /etc/vtium/fonts."
+	if ! {
+		printf '# The fonts of vtium'\''s review that the demo'\''s font service installed\n'
+		printf '# from Debian'\''s packages, which this list makes active for vtium.\n'
+		for path in $(printf '%s\n' "${review_map[@]}" | sort -u); do
+			[ ! -f "$root$path" ] || printf '%s\n' "$path"
+		done
+	} >"$batch.new" || ! chmod 0644 "$batch.new" || ! mv -f "$batch.new" "$batch"; then
+		note "failed: cannot write $batch"
+		return
+	fi
+	note "The fonts are active for vtium."
+	reload_vtium
+	note ok
+}
+
+rm -f "$fifo"
+mkfifo -m 0600 "$fifo" && chgrp "$group" "$fifo" && chmod 0620 "$fifo" || exit 1
+# Open for reading and writing, so that the open never waits for a writer
+# and the service never sees the end of the file.
+exec 3<>"$fifo"
+while :; do
+	line=
+	IFS= read -r -n 80 -u 3 line || continue
+	if [[ $line =~ ^install\ ([0-9A-Za-z]{1,32})$ ]]; then
+		install_fonts "${BASH_REMATCH[1]}"
+	else
+		answer "refused: the font service takes only the line install TAG, and installs only the review's fonts"
+	fi
+done

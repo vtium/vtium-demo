@@ -98,3 +98,12 @@ file	noto-sans-sinhala	3.000	https://github.com/notofonts/sinhala/releases/downl
 file	noto-sans-cjk-jp	2.004	https://github.com/notofonts/noto-cjk/releases/download/Sans2.004/06_NotoSansCJKjp.zip	bf5b26feb83ee02533d4eb4a127bd90ed9d42bdd7ca7cb6e4030b2f21ef55cc5	OFL-1.1	https://github.com/notofonts/noto-cjk/releases/tag/Sans2.004
 file	noto-color-emoji	2.051	https://raw.githubusercontent.com/googlefonts/noto-emoji/v2.051/fonts/NotoColorEmoji.ttf	72a635cb3d2f3524c51620cdde406b217204e8a6a06c6a096ff8ed4b5fd6e27b	OFL-1.1	https://github.com/googlefonts/noto-emoji/releases/tag/v2.051
 file	noto-color-emoji-licence	2.051	https://raw.githubusercontent.com/googlefonts/noto-emoji/v2.051/fonts/LICENSE	6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2	OFL-1.1	https://github.com/googlefonts/noto-emoji/tree/v2.051/fonts
+# The fonts vtium's review needs that no Debian package holds, which the
+# Debian root carries (build/reviewfonts.py): Terminus's source release, from
+# which the builder builds the console fonts ter-v12n, ter-v16n and ter-v32n,
+# and the Monoid archive of a Nerd Fonts release, which holds Monoid Nerd
+# Font Mono. Monoid's own glyphs are MIT or OFL-1.1, and the icons Nerd
+# Fonts adds keep the licences of the icon sets they come from, which the
+# archive's README.md lists.
+file	terminus-font-psf	4.49.1	https://downloads.sourceforge.net/project/terminus-font/terminus-font-4.49/terminus-font-4.49.1.tar.gz	d961c1b781627bf417f9b340693d64fc219e0113ad3a3af1a3424c7aa373ef79	OFL-1.1	https://downloads.sourceforge.net/project/terminus-font/terminus-font-4.49/terminus-font-4.49.1.tar.gz
+file	monoid-nerd-font	3.5.1	https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/Monoid.tar.xz	235d997cb92171296eab51871824a9c0d1a673a01f89a88312e1c0540ae3030d	(MIT OR OFL-1.1) AND MIT AND OFL-1.1 AND CC-BY-4.0 AND Apache-2.0 AND Unlicense	https://github.com/ryanoasis/nerd-fonts/releases/tag/v3.5.1

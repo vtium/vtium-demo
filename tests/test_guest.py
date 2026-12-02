@@ -691,6 +691,12 @@ class ReviewTest(unittest.TestCase):
             self.write(f"fonts/{name}.vtfrit", f"name={name}\nsource=font:X\n")
         self.write("fonts/console/terminus.vtfrit", "name=terminus\n")
         self.write("vtium.conf", "version = 1\n")
+        # The root vtium-review finds the review's font list in, with no
+        # apt, as in the initramfs images.
+        self.root = os.path.join(self.tmp, "root")
+        for rel in ("usr/lib/vtium-demo/review-fonts.sh", "usr/share/vtium-demo/review-fonts.tsv"):
+            os.makedirs(os.path.dirname(os.path.join(self.root, rel)), exist_ok=True)
+            shutil.copy(os.path.join(GUEST, rel), os.path.join(self.root, rel))
 
     def tearDown(self):
         shutil.rmtree(self.tmp)
@@ -701,7 +707,8 @@ class ReviewTest(unittest.TestCase):
 
     def run_review(self, *args):
         env = dict(os.environ, VTIUM_REVIEW_DIR=self.review, VTIUM_REVIEW_FONTS=self.fonts,
-                   VTIUM_REVIEW_CONF=os.path.join(self.tmp, "vtium.conf"), HOME=self.tmp)
+                   VTIUM_REVIEW_CONF=os.path.join(self.tmp, "vtium.conf"), HOME=self.tmp,
+                   VTIUM_REVIEW_ROOT=self.root)
         env.pop("XDG_RUNTIME_DIR", None)
         return subprocess.run(["bash", REVIEW, *args], env=env, capture_output=True, text=True)
 
@@ -826,8 +833,10 @@ class StartTest(unittest.TestCase):
 class InitCheckTest(unittest.TestCase):
     """check_image.py's init check reads busybox init's table in an image."""
 
-    def image(self, table, programs=("usr/bin/busybox", "usr/bin/vtium", "etc/init.d/rcS", "etc/init.d/rcK")):
-        entries = [newc.Entry(d, "dir", 0o755) for d in ("etc", "etc/init.d", "usr", "usr/bin", "usr/sbin")]
+    def image(self, table, programs=("usr/bin/busybox", "usr/bin/vtium", "etc/init.d/rcS", "etc/init.d/rcK",
+                                     "usr/lib/vtium-demo/review-fonts-service")):
+        entries = [newc.Entry(d, "dir", 0o755) for d in ("etc", "etc/init.d", "usr", "usr/bin", "usr/sbin",
+                                                          "usr/lib", "usr/lib/vtium-demo")]
         entries += [newc.Entry("etc/inittab", "file", 0o644, data=table.encode()),
                    newc.Entry("usr/sbin/init", "link", 0o777, target="../bin/busybox")]
         return entries + [newc.Entry(p, "file", 0o755, data=b"#!/bin/sh\n") for p in programs]
