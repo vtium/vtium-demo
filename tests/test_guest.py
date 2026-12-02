@@ -684,7 +684,9 @@ class HelpTest(unittest.TestCase):
             f.write(self.text.replace("/" + check_image.WELCOME, fake))
 
     def run_help(self, *args):
-        shell = ["busybox", "sh"] if shutil.which("busybox") else ["sh"]
+        # The host's busybox by its full path, not a stub of the same name.
+        busybox = shutil.which("busybox")
+        shell = [busybox, "sh"] if busybox else ["sh"]
         done = subprocess.run(shell + [self.help, *args], capture_output=True, text=True, check=True)
         self.assertEqual(done.stderr, "")
         return done.stdout.splitlines()
@@ -887,7 +889,9 @@ class StartTest(unittest.TestCase):
         os.chmod(path, 0o755)
 
     def run_rcs(self):
-        shell = ["busybox", "sh"] if shutil.which("busybox") else ["sh"]
+        # The host's busybox by its full path, not a stub of the same name.
+        busybox = shutil.which("busybox")
+        shell = [busybox, "sh"] if busybox else ["sh"]
         env = {"PATH": self.bin + os.pathsep + "/usr/bin:/bin"}
         done = subprocess.run(shell + [RCS, self.root], env=env, capture_output=True, text=True)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
