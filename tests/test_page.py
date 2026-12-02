@@ -1,5 +1,5 @@
-"""make test: the launch page's choices, page/choose.js, run under Node with
-no browser.
+"""make test: the launch page's choices, page/choose.js, and its mouse,
+page/pointer.js, run under Node with no browser.
 
     flavour    the page boots the GPU root where the browser gives a
                WebGL2 context, and the Debian root, the CPU choice,
@@ -32,9 +32,21 @@ no browser.
                fetch routes with no backend on the page's thread, holds the
                lock before it boots, and syncs the guest's disks when the
                page is hidden; the GPU root gets unkernel's GL renderer and
-               virtio-gpu card and no disk of Mesa's
+               virtio-gpu card and no disk of Mesa's, and forwards the
+               mouse on the canvas with the SDK's button codes
+    pointer    the mouse on the canvas reaches the guest's tablet: its
+               position as a fraction of the canvas, the left, middle and
+               right buttons, a second button pressed during a drag, the
+               release of each held button when the pointer is cancelled or
+               the canvas loses focus, and the wheel in whole clicks, a
+               notch a click, with a touchpad's small turns added up; while
+               the guest has the tablet open, the canvas keeps the wheel,
+               the context menu and a press from the browser, except the
+               wheel with Ctrl, and while it is closed, the browser keeps
+               them
 
-Node runs choose.js as a module; a machine without Node skips these tests.
+Node runs choose.js and pointer.js as modules; a machine without Node skips
+these tests.
 """
 
 import html.parser
@@ -48,6 +60,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAGE = os.path.join(HERE, "..", "page")
 CHOOSE = os.path.join(PAGE, "choose.js")
+POINTER = os.path.join(PAGE, "pointer.js")
 NODE = shutil.which("node")
 
 SITE = {
@@ -204,6 +217,132 @@ class NetTest(unittest.TestCase):
         self.assertEqual(got, "SyntaxError")
 
 
+# The canvas that pointer.js gets in PointerTest: 512x456 CSS pixels at
+# (10, 20) on the page, the 1024x912 display at half size.
+CANVAS = {"left": 10, "top": 20, "width": 512, "height": 456}
+# The pinned SDK's domButtonToLinux (unkernel 0.3.0-261130-3ef745b): the
+# left, middle and right buttons as BTN_LEFT, BTN_MIDDLE and BTN_RIGHT.
+BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 272, 273, 274
+
+
+def pointer(events, tablet_open=True):
+    """Runs pointer.js's forwardPointer on a canvas of CANVAS with an evdev
+    that records each call, fires events at the canvas, each [type,
+    fields], and gives what the evdev was called with, each [name, args...],
+    and, for each event, whether the page took it from the browser
+    (preventDefault)."""
+    script = f"""
+const p = await import({json.dumps('file://' + os.path.abspath(POINTER))});
+const calls = [];
+const rect = {json.dumps(CANVAS)};
+const canvas = new EventTarget();
+canvas.getBoundingClientRect = () => rect;
+canvas.setPointerCapture = (id) => calls.push(["capture", id]);
+const evdev = {{
+  tabletOpen: {json.dumps(tablet_open)},
+  moveTo: (x, y) => calls.push(["moveTo", x, y]),
+  tabletButton: (code, down) => calls.push(["tabletButton", code, down]),
+  tabletWheel: (clicks) => calls.push(["tabletWheel", clicks]),
+}};
+const toLinux = (b) => (b === 0 ? {BTN_LEFT} : b === 1 ? {BTN_MIDDLE} : b === 2 ? {BTN_RIGHT} : undefined);
+p.forwardPointer(canvas, () => evdev, toLinux);
+const taken = [];
+for (const [type, fields] of {json.dumps(events)}) {{
+  const e = new Event(type, {{ cancelable: true }});
+  Object.assign(e, {{ pointerId: 1, clientX: 0, clientY: 0, button: -1, buttons: 0, ctrlKey: false,
+                      deltaMode: 0, deltaY: 0 }}, fields);
+  canvas.dispatchEvent(e);
+  taken.push(e.defaultPrevented);
+}}
+process.stdout.write(JSON.stringify({{ calls, taken }}));
+"""
+    done = subprocess.run([NODE, "--input-type=module", "-e", script], capture_output=True, text=True, check=True)
+    out = json.loads(done.stdout)
+    return out["calls"], out["taken"]
+
+
+def at(x, y):
+    """A pointer event's position on the page for (x, y) as fractions of
+    the canvas."""
+    return {"clientX": CANVAS["left"] + x * CANVAS["width"], "clientY": CANVAS["top"] + y * CANVAS["height"]}
+
+
+def press(button, buttons, x=0.5, y=0.5, kind="pointerdown"):
+    return [kind, dict(at(x, y), button=button, buttons=buttons)]
+
+
+def buttons_of(calls):
+    return [c[1:] for c in calls if c[0] == "tabletButton"]
+
+
+def wheel_of(calls):
+    return [c[1] for c in calls if c[0] == "tabletWheel"]
+
+
+@unittest.skipUnless(NODE, "the page's tests need Node")
+class PointerTest(unittest.TestCase):
+    def test_a_move_lands_on_the_canvas_as_a_fraction(self):
+        calls, _ = pointer([["pointermove", at(0.5, 0.25)], ["pointermove", at(0, 1)]])
+        self.assertEqual(calls, [["moveTo", 0.5, 0.25], ["moveTo", 0, 1]])
+
+    def test_the_left_button_goes_down_and_up_where_the_pointer_is(self):
+        calls, _ = pointer([press(0, 1, 0.25, 0.75), press(0, 0, 0.75, 0.25, "pointerup")])
+        self.assertEqual(calls, [["moveTo", 0.25, 0.75], ["capture", 1], ["tabletButton", BTN_LEFT, True],
+                                 ["moveTo", 0.75, 0.25], ["tabletButton", BTN_LEFT, False]])
+
+    def test_the_middle_and_right_buttons(self):
+        calls, _ = pointer([press(1, 4), press(1, 0, kind="pointerup"), press(2, 2), press(2, 0, kind="pointerup")])
+        self.assertEqual(buttons_of(calls), [[BTN_MIDDLE, True], [BTN_MIDDLE, False],
+                                             [BTN_RIGHT, True], [BTN_RIGHT, False]])
+
+    def test_a_second_button_during_a_drag(self):
+        # The browser sends the right button's press and release during a
+        # drag with the left as pointermoves that name the button.
+        calls, _ = pointer([press(0, 1), ["pointermove", dict(at(0.6, 0.5), buttons=1)],
+                            press(2, 3, kind="pointermove"), press(2, 1, kind="pointermove"),
+                            press(0, 0, kind="pointerup")])
+        self.assertEqual(buttons_of(calls), [[BTN_LEFT, True], [BTN_RIGHT, True], [BTN_RIGHT, False],
+                                             [BTN_LEFT, False]])
+
+    def test_a_button_held_outside_the_canvas_is_no_press(self):
+        calls, _ = pointer([["pointermove", dict(at(0.5, 0.5), buttons=1)], press(4, 16)])
+        self.assertEqual(buttons_of(calls), [])
+
+    def test_a_cancelled_pointer_or_a_lost_focus_releases_the_held_buttons(self):
+        for end in ("pointercancel", "lostpointercapture", "blur"):
+            calls, _ = pointer([press(0, 1), press(2, 3, kind="pointermove"), [end, {}], press(0, 0, kind="pointerup")])
+            self.assertEqual(sorted(buttons_of(calls)[2:]), [[BTN_LEFT, False], [BTN_RIGHT, False]], end)
+            self.assertEqual(len(buttons_of(calls)), 4, end)
+
+    def test_the_wheel_a_click_a_notch(self):
+        # Up, then down, in Chrome's pixels and in Firefox's lines.
+        calls, taken = pointer([["wheel", {"deltaY": -100}], ["wheel", {"deltaY": 100}],
+                                ["wheel", {"deltaMode": 1, "deltaY": -3}], ["wheel", {"deltaMode": 1, "deltaY": 6}]])
+        self.assertEqual(wheel_of(calls), [1, -1, 1, -2])
+        self.assertEqual(taken, [True] * 4)
+
+    def test_a_touchpads_small_turns_add_up(self):
+        calls, _ = pointer([["wheel", {"deltaY": 30}]] * 4 + [["wheel", {"deltaY": -40}], ["wheel", {"deltaY": -60}]])
+        # 120 pixels down make one click; turning back starts afresh, and
+        # 100 pixels up make one.
+        self.assertEqual(wheel_of(calls), [-1, 1])
+
+    def test_the_wheel_moves_the_pointer_first(self):
+        calls, _ = pointer([["wheel", dict(at(0.25, 0.5), deltaY=-100)]])
+        self.assertEqual(calls, [["moveTo", 0.25, 0.5], ["tabletWheel", 1]])
+
+    def test_while_the_tablet_is_open_the_canvas_keeps_the_mouse_from_the_browser(self):
+        _, taken = pointer([["wheel", {"deltaY": 100}], ["contextmenu", {"button": 2}], ["mousedown", {"button": 0}],
+                            ["mousedown", {"button": 1}], ["wheel", {"deltaY": 100, "ctrlKey": True}]])
+        self.assertEqual(taken, [True, True, True, True, False])
+
+    def test_while_the_tablet_is_closed_the_browser_keeps_the_mouse(self):
+        calls, taken = pointer([["wheel", {"deltaY": 100}], ["contextmenu", {"button": 2}],
+                                ["mousedown", {"button": 0}]], tablet_open=False)
+        self.assertEqual(taken, [False, False, False])
+        self.assertEqual(wheel_of(calls), [])
+
+
 class Element:
     def __init__(self, tag, attrs, parent):
         self.tag = tag
@@ -357,6 +496,12 @@ class PageTest(unittest.TestCase):
     def test_the_guest_syncs_when_the_page_is_hidden(self):
         self.assertIn('document.visibilityState === "hidden") sync()', self.page)
         self.assertIn('window.addEventListener("pagehide", sync)', self.page)
+
+    def test_the_page_forwards_the_mouse_with_the_sdks_button_codes(self):
+        self.assertIn('import { forwardPointer } from "./pointer.js";', self.page)
+        self.assertIn("forwardPointer(canvas, () => vm.evdev, sdk.domButtonToLinux);", self.page)
+        # A click on the canvas still gives it the keyboard.
+        self.assertIn('canvas.addEventListener("pointerdown", () => canvas.focus());', self.page)
 
     def test_the_page_has_the_line_that_says_where_the_changes_go(self):
         with open(os.path.join(PAGE, "index.html"), encoding="utf-8") as f:
