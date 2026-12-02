@@ -6,6 +6,14 @@ page/pointer.js, run under Node with no browser.
                otherwise; ?gpu=0 boots the Debian root and ?gpu the GPU
                root whatever the browser gives; the CPU choice boots the
                Debian root with the routes to the copy of Debian
+    cpus       the page boots 4 CPUs in a worker on every device, with
+               fewer only where the device has fewer threads, and one where
+               the page is not cross-origin isolated, the site has no SMP
+               kernel, the SDK names a blocker or the device has a single
+               thread; ?cpus=N and ?worker=0 still choose; the info panel
+               says how many CPUs the demo has, and when it has fewer than
+               the page asks for, why, also after a fallback and after the
+               boot
     files      a root's files name the root, its data disk and what the
                boot reads, and no initramfs; the GPU root's ask for
                unkernel's virtio-gpu card and its guest memory
@@ -124,6 +132,95 @@ class FlavourTest(unittest.TestCase):
                                    "disk": "vtium-demo-0123456789abcdef",
                                    "routes": {"deb.debian.org": "https://vtium.github.io/vtium-demo/apt"}},
                              (search, webgl2))
+
+
+# A device the page can boot several CPUs on: 8 threads, cross-origin
+# isolated, with the SMP kernel.
+DEVICE = {"threads": 8, "isolated": True, "smpBlocker": None, "smpKernel": True}
+
+
+@unittest.skipUnless(NODE, "the page's tests need Node")
+class CpusTest(unittest.TestCase):
+    def plan(self, search="", **env):
+        return choose(f"c.chooseCpus({json.dumps({**DEVICE, **env})}, {json.dumps(search)})")
+
+    def said(self, search="", running=None, fell_back=None, **env):
+        """What the info panel says of the CPUs, before the boot or, with
+        running, after it, and after a fallback when fell_back is a
+        failure."""
+        plan = f"c.chooseCpus({json.dumps({**DEVICE, **env})}, {json.dumps(search)})"
+        if fell_back:
+            plan = f"c.fallBack({plan}, {json.dumps(fell_back)})"
+        return " ".join(choose(f"c.cpuSentences({plan}, {json.dumps(running)})"))
+
+    def test_four_cpus_in_a_worker_by_default(self):
+        plan = self.plan()
+        self.assertEqual((plan["cpus"], plan["asked"], plan["worker"], plan["smpWhy"]), (4, 4, True, None))
+        self.assertEqual(self.said(), "The demo boots on 4 CPUs. The kernel runs in a Web Worker.")
+
+    def test_four_cpus_on_every_device_with_the_threads(self):
+        # Firefox and phones too: the page reads no browser or device kind,
+        # and a device with 4 threads boots on all 4.
+        for threads in (4, 6, 32):
+            self.assertEqual(self.plan(threads=threads, mobile=True, firefox=True)["cpus"], 4, threads)
+
+    def test_the_devices_threads_cap_the_count_and_the_panel_says_so(self):
+        for threads in (2, 3):
+            plan = self.plan(threads=threads)
+            self.assertEqual((plan["cpus"], plan["worker"]), (threads, True))
+            self.assertEqual(self.said(threads=threads),
+                             f"The demo boots on {threads} CPUs, not 4, because this device reports {threads} "
+                             "CPU threads. The kernel runs in a Web Worker.")
+        self.assertEqual(self.said(threads=1), "The demo boots on one CPU, not 4, because this device reports a "
+                         "single CPU thread. The kernel runs in a Web Worker.")
+
+    def test_a_page_that_is_not_isolated_boots_one_cpu_and_says_why(self):
+        plan = self.plan(isolated=False, smpBlocker="shared memory needs a cross-origin isolated page")
+        self.assertEqual((plan["cpus"], plan["worker"]), (1, False))
+        self.assertEqual(self.said(isolated=False, smpBlocker="shared memory needs a cross-origin isolated page"),
+                         "The demo boots on one CPU, not 4, because this page is not cross-origin isolated, which "
+                         "several CPUs need. The kernel runs on the page's own thread.")
+
+    def test_a_site_with_no_smp_kernel_boots_one_cpu_and_says_why(self):
+        self.assertEqual(self.plan(smpKernel=False)["cpus"], 1)
+        self.assertEqual(self.said(smpKernel=False), "The demo boots on one CPU, not 4, because this site carries "
+                         "no kernel for several CPUs. The kernel runs in a Web Worker.")
+
+    def test_the_sdks_blocker_gives_one_cpu(self):
+        plan = self.plan(smpBlocker="this engine has no Atomics.waitAsync")
+        self.assertEqual((plan["cpus"], plan["smpWhy"]), (1, "this engine has no Atomics.waitAsync"))
+
+    def test_the_address_asks_for_a_count(self):
+        self.assertEqual(self.plan("?cpus=2")["cpus"], 2)
+        self.assertEqual(self.said("?cpus=2"), "The demo boots on 2 CPUs. The kernel runs in a Web Worker.")
+        self.assertEqual(self.plan("?cpus=8", threads=32)["cpus"], 8)
+        self.assertEqual(self.said("?cpus=8", threads=6), "The demo boots on 6 CPUs, not 8, because this device "
+                         "reports 6 CPU threads. The kernel runs in a Web Worker.")
+        plan = self.plan("?cpus=1")
+        self.assertEqual((plan["cpus"], plan["worker"], plan["smpWhy"]), (1, True, None))
+        # Several CPUs take the worker even where ?worker=0 asks for the
+        # page's thread.
+        self.assertEqual((lambda p: (p["cpus"], p["worker"]))(self.plan("?worker=0&cpus=4")), (4, True))
+
+    def test_the_pages_thread_on_one_cpu_for_worker_0(self):
+        plan = self.plan("?worker=0")
+        self.assertEqual((plan["cpus"], plan["worker"], plan["smpWhy"], plan["suggested"]), (1, False, None, 4))
+        self.assertEqual(self.said("?worker=0"), "The demo boots on one CPU. The kernel runs on the page's own thread.")
+
+    def test_after_the_boot_the_panel_says_what_the_kernel_got(self):
+        self.assertEqual(self.said(running={"cpus": 4, "transport": "shared"}), "The demo runs on 4 CPUs. The kernel "
+                         "runs in a Web Worker, with input and frames through shared memory.")
+        self.assertEqual(self.said(running={"cpus": 2, "transport": "shared"}), "The demo runs on 2 CPUs, not 4, "
+                         "because the other CPUs' threads did not start. The kernel runs in a Web Worker, with input "
+                         "and frames through shared memory.")
+
+    def test_a_fallback_says_why(self):
+        self.assertEqual(self.said(fell_back={"why": "the SMP kernel did not load", "workerStart": False}),
+                         "The demo boots on one CPU, not 4, because its first try failed: the SMP kernel did not "
+                         "load. The kernel runs in a Web Worker.")
+        self.assertEqual(self.said("?cpus=1", fell_back={"why": "no worker", "workerStart": True}),
+                         "The demo boots on one CPU. The kernel runs on the page's own thread, because its first "
+                         "try in a Web Worker failed: no worker.")
 
 
 @unittest.skipUnless(NODE, "the page's tests need Node")
@@ -502,6 +599,13 @@ class PageTest(unittest.TestCase):
         self.assertIn("forwardPointer(canvas, () => vm.evdev, sdk.domButtonToLinux);", self.page)
         # A click on the canvas still gives it the keyboard.
         self.assertIn('canvas.addEventListener("pointerdown", () => canvas.focus());', self.page)
+
+    def test_the_info_panel_says_what_choose_js_says_of_the_cpus(self):
+        self.assertIn('p.replaceChildren(cpuSentences(plan, running).join(" "), " ");', self.page)
+        # The page tells chooseCpus() the device's threads, and not the
+        # browser or the kind of device.
+        env = re.search(r"chooseCpus\(\{(.*?)\}, location\.search\)", self.page, re.S).group(1)
+        self.assertEqual(re.findall(r"^\s*(\w+):", env, re.M), ["threads", "isolated", "smpBlocker", "smpKernel"])
 
     def test_the_page_has_the_line_that_says_where_the_changes_go(self):
         with open(os.path.join(PAGE, "index.html"), encoding="utf-8") as f:
