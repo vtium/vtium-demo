@@ -79,8 +79,10 @@ path	usr/share/vtium/pointers.svg	vtium
 # root installs it: the rows of trixie's Mesa and the packages Mesa depends
 # on (build/root.py's MESA) serve the GPU and VM roots alone, and those of
 # libdrm-intel1 and libpciaccess0, which Mesa needs on amd64 alone
-# (MESA_MORE), the VM root alone. libpciaccess0's copyright file is free
-# text, read by hand, and its packaging's bare GPL is GPL-1.0-or-later.
+# (MESA_MORE), and those of sudo and libapparmor1, which sudo needs (VM),
+# the VM root alone. libpciaccess0's copyright file is free text, read by
+# hand, and its packaging's bare GPL is GPL-1.0-or-later. sudo's names two
+# files' licences only as other, which becomes LicenseRef-other.
 #   package  name  licence
 #
 # A root row gives a file of the root that no package's list names to a
@@ -110,6 +112,7 @@ package	gzip	GPL-3.0-or-later AND GFDL-1.3-no-invariants-or-later AND LicenseRef
 package	hostname	GPL-2.0-only
 package	init-system-helpers	BSD-3-Clause AND GPL-2.0-or-later
 package	libacl1	GPL-2.0-or-later AND LGPL-2.0-or-later
+package	libapparmor1	GPL-2.0-or-later AND (BSD-3-Clause OR GPL-2.0-or-later) AND LGPL-2.1-or-later AND GPL-2.0-only AND BSD-3-Clause
 package	libapt-pkg7.0	GPL-2.0-or-later AND curl AND BSD-3-Clause AND MIT AND GPL-2.0-only
 package	libattr1	GPL-2.0-or-later AND LGPL-2.0-or-later
 package	libaudit-common	GPL-2.0-only AND LGPL-2.1-only
@@ -199,6 +202,7 @@ package	passwd	BSD-3-Clause AND GPL-1.0-only AND GPL-2.0-or-later
 package	perl-base	(GPL-1.0-or-later OR Artistic-1.0-Perl) AND MIT AND LicenseRef-REGCOMP AND GPL-3.0-or-later WITH Bison-exception-2.2 AND LicenseRef-Unicode AND bzip2-1.0.6 AND Zlib AND Artistic-1.0-Perl AND (GPL-2.0-or-later OR Artistic-1.0-Perl) AND (MIT OR GPL-1.0-or-later OR Artistic-1.0-Perl) AND FSFAP AND LicenseRef-BSD-3-clause-with-weird-numbering AND CC0-1.0 AND (Artistic-1.0-Perl OR GPL-1.0-or-later) AND LicenseRef-TEXT-TABS AND LicenseRef-BSD-4-clause-POWERDOG AND LicenseRef-BSD-3-clause-GENERIC AND BSD-3-Clause AND LicenseRef-public-domain AND LicenseRef-DONT-CHANGE-THE-GPL AND (GPL-1.0-or-later OR Artistic-1.0-Perl OR LicenseRef-Artistic-dist) AND LicenseRef-Artistic-dist AND (Artistic-1.0-Perl OR GPL-1.0-or-later OR LicenseRef-Artistic-dist) AND LGPL-2.1-only AND GPL-1.0-or-later AND GPL-2.0-or-later AND Artistic-2.0
 package	sed	GPL-3.0-or-later AND X11 AND GFDL-1.3-no-invariants-or-later AND ISC AND BSD-4-Clause-UC AND BSL-1.0 AND LicenseRef-pcre
 package	sqv	LGPL-2.0-or-later
+package	sudo	ISC AND BSD-2-Clause AND BSD-3-Clause AND Zlib AND LicenseRef-other AND LicenseRef-public-domain AND GPL-2.0-or-later
 package	sysvinit-utils	GPL-2.0-or-later AND LGPL-2.1-or-later AND GPL-3.0-only AND GPL-2.0-only
 package	tar	GPL-3.0-or-later AND GPL-3.0-or-later WITH Bison-exception-2.2 AND LGPL-2.1-or-later AND LGPL-3.0-or-later AND GPL-2.0-or-later
 package	tzdata	LicenseRef-public-domain

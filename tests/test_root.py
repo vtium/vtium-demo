@@ -8,11 +8,15 @@ no vtium build.
                its control files and its stanza in the status file, in the
                order of the package names, with the triggers it activates
                left pending for the package that waits on them; a package
-               with a maintainer script stops the build
+               with a maintainer script stops the build, unless the builder
+               has read its scripts (CONFIGURED), as sudo's: then its scripts
+               stay in dpkg's info folder, runnable, the builder gives the
+               modes they set, and sudo alone keeps its setuid bit
     guest      the demo's users and groups join Debian's account files,
                Debian's lines stay, and a guest file that would replace
                another Debian file stops the build; the GPU root's copy of
-               vtium.conf turns the framebuffer off
+               vtium.conf turns the framebuffer off; the VM's sudo rule is
+               root's at mode 0440
     licences   every file and link of the root has a licence row: from the
                package whose dpkg list names it, or from a root row; a file
                with neither stops the build, and so does a Debian package
@@ -38,7 +42,8 @@ no vtium build.
                place of the arm64 rows, keeps the rows of Architecture: all
                packages and drops other arm64 packages; the repository pins
                every package of it for amd64, with a licence row each, Mesa
-               with Intel's libdrm and libpciaccess on amd64 alone; its
+               with Intel's libdrm and libpciaccess on amd64 alone, and
+               sudo with libapparmor1 for the VM's root alone; its
                guest-vm/ files take the place of guest/'s or join them; its
                tar archive is the same bytes from the same tree whatever
                its times, and check_image.py reads back the owners, modes
@@ -61,6 +66,7 @@ import check_image  # noqa: E402
 import demo  # noqa: E402
 import erofs  # noqa: E402
 import fetch  # noqa: E402
+import flavours  # noqa: E402
 import gpu  # noqa: E402
 import root as rootfs  # noqa: E402
 
@@ -248,6 +254,45 @@ class InstallTest(unittest.TestCase):
         with self.assertRaises(rootfs.RootError):
             self.install(extra={"postinst": b"#!/bin/sh\n"})
 
+    def sudo(self, postinst=True, files=None):
+        """Installs a package named sudo with a postinst, /etc/sudoers at
+        mode 0644, as Debian's has it, and two setuid programs, sudo and
+        another."""
+        control = {"control": b"Package: sudo\nVersion: 1.9\nArchitecture: amd64\nDescription: sudo\n"}
+        if postinst:
+            control["postinst"] = b"#!/bin/sh\nchmod 440 /etc/sudoers\n"
+        make_deb(self.deb, control, files or [
+            (".", "dir", None, 0o755, 0, 0),
+            ("./etc", "dir", None, 0o755, 0, 0),
+            ("./etc/sudoers", "file", b"root ALL=(ALL:ALL) ALL\n", 0o644, 0, 0),
+            ("./usr", "dir", None, 0o755, 0, 0),
+            ("./usr/bin", "dir", None, 0o755, 0, 0),
+            ("./usr/bin/sudo", "file", b"sudo", 0o4755, 0, 0),
+            ("./usr/bin/other", "file", b"other", 0o4755, 0, 0),
+        ])
+        owners = {}
+        rootfs.install_package(self.root, owners, "sudo", self.deb)
+        return owners
+
+    def test_a_package_whose_scripts_the_builder_read_keeps_them(self):
+        owners = self.sudo()
+        script = os.path.join(self.root, rootfs.INFO, "sudo.postinst")
+        self.assertEqual(read(self.root, script), "#!/bin/sh\nchmod 440 /etc/sudoers\n")
+        # dpkg runs it when the visitor removes or upgrades the package.
+        self.assertEqual(os.stat(script).st_mode & 0o777, 0o755)
+        self.assertEqual(os.stat(os.path.join(self.root, rootfs.INFO, "sudo.list")).st_mode & 0o777, 0o644)
+        # The builder sets the mode its postinst sets.
+        self.assertEqual(owners["etc/sudoers"], (0o440, 0, 0))
+
+    def test_sudo_alone_keeps_its_setuid_bit(self):
+        owners = self.sudo()
+        self.assertEqual(owners["usr/bin/sudo"], (0o4755, 0, 0))
+        self.assertEqual(owners["usr/bin/other"], (0o755, 0, 0))
+
+    def test_a_read_package_without_the_file_its_scripts_set_stops(self):
+        with self.assertRaisesRegex(rootfs.RootError, "sudo has no /etc/sudoers"):
+            self.sudo(files=[(".", "dir", None, 0o755, 0, 0)])
+
     def test_stops_on_another_package(self):
         with self.assertRaises(rootfs.RootError):
             self.install(control=self.CONTROL.replace(b"libxkbcommon0", b"libother"))
@@ -337,6 +382,17 @@ class GuestTest(unittest.TestCase):
         self.assertEqual(self.stage.component["usr/lib/vtium-demo/dhcp"], "vtium-demo")
         # The guest's own files still merge as before.
         self.assertEqual(read(self.root, "etc/profile"), "the demo's\n")
+
+    def test_the_vms_sudo_rule_is_roots_at_0440(self):
+        overlay = os.path.join(self.tmp, "guest-vm")
+        os.makedirs(os.path.join(overlay, "etc/sudoers.d"))
+        with open(os.path.join(overlay, "etc/sudoers.d/demo"), "w", encoding="utf-8") as f:
+            f.write("demo ALL=(ALL:ALL) NOPASSWD: ALL\n")
+        extra = rootfs.stage_guest(self.stage, self.guest, overlay=overlay)
+        self.assertEqual(extra["etc/sudoers.d/demo"], (0o440, 0, 0))
+        self.assertEqual(self.stage.component["etc/sudoers.d/demo"], "vtium-demo")
+        self.assertNotIn("etc/sudoers.d/demo", rootfs.stage_guest(demo.Stage(debian_root(
+            tempfile.mkdtemp(dir=self.tmp))), self.guest))
 
     def test_the_browsers_roots_take_guests_files_alone(self):
         with open(os.path.join(self.guest, "etc/inittab"), "w", encoding="utf-8") as f:
@@ -703,7 +759,16 @@ class PinsForTest(unittest.TestCase):
         self.assertEqual(rootfs.mesa("arm64"), rootfs.MESA)
         self.assertEqual(set(rootfs.mesa("amd64")) - set(rootfs.MESA), {"libdrm-intel1", "libpciaccess0"})
         self.assertEqual(set(rootfs.all_packages()),
-                         set(rootfs.PACKAGES) | set(rootfs.MESA) | {"libdrm-intel1", "libpciaccess0"})
+                         set(rootfs.PACKAGES) | set(rootfs.MESA) | {"libdrm-intel1", "libpciaccess0"}
+                         | {"sudo", "libapparmor1"})
+
+    def test_the_vm_root_alone_installs_sudo(self):
+        self.assertEqual(set(rootfs.VM_PACKAGES), {"sudo", "libapparmor1"})
+        self.assertTrue(set(rootfs.VM_PACKAGES) <= set(demo.root_packages(flavours.VM)))
+        for flavour in (flavours.DEBIAN, flavours.GPU):
+            self.assertFalse(set(rootfs.VM_PACKAGES) & set(demo.root_packages(flavour)), flavour.name)
+        # The browser's roots have no row of sudo's to take.
+        self.assertFalse(set(rootfs.VM_PACKAGES) & set(rootfs.pins_for(rootfs.read_pins(), "arm64")))
 
     def test_the_repository_pins_the_vm_root_for_amd64(self):
         pins = rootfs.pins_for(rootfs.read_pins(), "amd64")
@@ -712,15 +777,16 @@ class PinsForTest(unittest.TestCase):
         self.assertTrue(pins[rootfs.TARBALL].url.endswith("/trixie/slim/oci/blobs/rootfs.tar.gz"))
         self.assertNotEqual(pins[rootfs.TARBALL].sha256, arm64[rootfs.TARBALL].sha256)
         self.assertEqual(pins[rootfs.TARBALL].version, arm64[rootfs.TARBALL].version)
-        for name in (rootfs.LOCALES,) + rootfs.PACKAGES + rootfs.mesa("amd64"):
+        for name in (rootfs.LOCALES,) + rootfs.PACKAGES + rootfs.mesa("amd64") + rootfs.VM_PACKAGES:
             self.assertIn(name, pins, name)
             self.assertEqual(pins[name].kind, "deb", name)
             self.assertRegex(pins[name].url, rf"/{re.escape(name)}_[^/]+_(amd64|all)\.deb$", name)
             # The same version as the arm64 root's, from the same snapshot.
             if name in arm64:
                 self.assertEqual(pins[name].version, arm64[name].version, name)
-        # Each package of Mesa's has its licence row, which its pin repeats.
-        for name in rootfs.mesa("amd64"):
+        # Each package of Mesa's and sudo's has its licence row, which its
+        # pin repeats.
+        for name in rootfs.mesa("amd64") + rootfs.VM_PACKAGES:
             self.assertEqual(pins[name].licence, packages.get(name), name)
 
 

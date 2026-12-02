@@ -21,7 +21,8 @@ The checks, all of them unless CHECK names some:
               readelf -h reads its header
     texts     every /usr/share/common-licenses path a package's copyright
               file names is a licence text in the image
-    modes     no entry is setuid or setgid, only /tmp, /var/tmp and
+    modes     no entry is setuid or setgid, but in the VM flavour's root
+              /usr/bin/sudo, root's at mode 4755; only /tmp, /var/tmp and
               /run/lock are sticky, and /, /root, /home/demo and /tmp keep
               their owners and modes, and /etc/shadow is Debian's, readable
               by the group shadow
@@ -53,13 +54,22 @@ The checks, all of them unless CHECK names some:
               /usr/lib/kw-image name it for the base, which keeps the
               visitor's changes only for a root with a name; it does not
               hold /usr/share/vtium-demo/virtual-machine, so its welcome and
-              vtium-review describe the browser
+              vtium-review describe the browser, and it holds neither
+              /usr/bin/sudo nor the VM's rule /etc/sudoers.d/demo, so the
+              demo user never becomes root in the browser
     vm        the VM flavour's root alone: /sbin/init leads to a program,
               it holds nothing of unkernel's base, no layer and no name, and
               busybox init's table starts vtium on tty1 and on tty2, each
               again whenever it exits, the start script's DHCP script
               is a program, and it holds /usr/share/vtium-demo/virtual-machine,
               so its welcome and vtium-review describe the virtual machine
+    sudo      the VM flavour's root alone: /usr/bin/sudo is root's program,
+              setuid at mode 4755, and /etc/sudoers.d/demo is root's, at mode
+              0440, and gives the demo user every command with no password
+              (decision 231); and the root's own visudo -c, run as root of a
+              user namespace in a copy of the root, passes /etc/sudoers and
+              the files it includes, their owners and modes too. It needs
+              unshare and a machine of the root's, x86-64
     apt       apt's lists for the site's copy of
               Debian are there, InRelease and the unpacked arm64 and all
               indexes, each index with the SHA-256 and size InRelease gives
@@ -142,6 +152,13 @@ WELCOME_LINK = "home/demo/welcome"
 # and vtium-review tell it from the browser's roots.
 VIRTUAL_MACHINE = "usr/share/vtium-demo/virtual-machine"
 REVIEW_PROGRAM = "usr/bin/vtium-review"
+# sudo, which only the virtual machine's root has, the VM's rule that gives
+# the demo user root with no password, and the root's own visudo, which
+# the sudo check runs. The rule is a line of sudoers(5)'s grammar.
+SUDO = "usr/bin/sudo"
+SUDO_RULE = "etc/sudoers.d/demo"
+VISUDO = "usr/sbin/visudo"
+DEMO_RULE = re.compile(r"^demo\s+ALL\s*=\s*\(ALL(?::ALL)?\)\s*NOPASSWD:\s*ALL\s*$", re.M)
 
 
 def check_licences(entries, _src):
@@ -263,11 +280,14 @@ EXPECTED = {
 STICKY = {"tmp", "var/tmp", "run/lock"}
 
 
-def check_modes(entries, _src):
+def check_modes(entries, _src, setuid=()):
+    """The modes check; setuid names the programs that may be setuid, as
+    root's at mode 4755: sudo in the VM flavour's root."""
     by_path = {e.path: e for e in entries}
     failures = []
     for e in entries:
-        if e.mode & 0o6000:
+        if e.mode & 0o6000 and not (e.path in setuid and e.kind == "file" and e.mode == 0o4755
+                                    and (e.uid, e.gid) == (0, 0)):
             failures.append(f"/{e.path} is setuid or setgid, mode {e.mode:04o}")
         if e.mode & 0o1000 and e.path not in STICKY:
             failures.append(f"/{e.path} is sticky, mode {e.mode:04o}")
@@ -413,6 +433,17 @@ def unpack(entries, root):
             os.chmod(os.path.join(root, e.path), e.mode)
 
 
+def give_back(tmp):
+    """Makes every folder under tmp its owner's to change again, so that the
+    copy of a root can be removed: the folders the image keeps from others,
+    such as /root, are its owner's alone."""
+    for dirpath, dirnames, _ in os.walk(tmp):
+        for d in dirnames:
+            full = os.path.join(dirpath, d)
+            if not os.path.islink(full):
+                os.chmod(full, 0o755)
+
+
 def check_config(entries, _src, vtium_bin=None, own=False):
     """vtium check-config on the image's vtium.conf in a copy of its root:
     with vtium and its font helper from vtium_bin, built for this machine,
@@ -434,13 +465,7 @@ def check_config(entries, _src, vtium_bin=None, own=False):
             [os.path.join(HERE, "inroot"), root, vtium, helper,
              "check-config", "--no-devices", "/" + VTIUM_CONF],
             capture_output=True, text=True)
-        # The folders the image keeps from others, such as /root, are its
-        # owner's alone; give them back so the folder can be removed.
-        for dirpath, dirnames, _ in os.walk(tmp):
-            for d in dirnames:
-                full = os.path.join(dirpath, d)
-                if not os.path.islink(full):
-                    os.chmod(full, 0o755)
+        give_back(tmp)
     if run.returncode != 0:
         return [f"vtium check-config exits {run.returncode} on /{VTIUM_CONF}:"] + \
             [line for line in (run.stdout + run.stderr).splitlines() if line]
@@ -521,6 +546,8 @@ def check_distro(entries, _src, label=None):
     if VIRTUAL_MACHINE in by_path:
         failures.append(f"/{VIRTUAL_MACHINE} is the virtual machine's, so the welcome and vtium-review "
                         "would describe the virtual machine in the browser")
+    failures += [f"/{path} is the virtual machine's, and the browser's root gives the demo user no root"
+                 for path in (SUDO, SUDO_RULE) if path in by_path]
     return failures
 
 
@@ -564,6 +591,47 @@ def check_vm(entries, _src):
     if marker is None or marker.kind != "file":
         failures.append(f"the root has no /{VIRTUAL_MACHINE}, so the welcome and vtium-review "
                         "would describe the browser")
+    return failures
+
+
+def check_sudo(entries, _src, visudo=True):
+    """The VM flavour's root gives the demo user root through sudo, with no
+    password (decision 231): sudo is root's setuid program, the rule in
+    /etc/sudoers.d/demo is root's at mode 0440 and gives demo every command
+    with no password, and, where visudo is true, the root's own visudo -c
+    passes the root's sudoers files, their owners and modes. visudo runs as
+    root of a user namespace, chrooted in a copy of the root, so the copy's
+    files, which are this user's, are root's there."""
+    by_path = {e.path: e for e in entries}
+    failures = []
+    sudo = by_path.get(SUDO)
+    if sudo is None or sudo.kind != "file" or sudo.mode != 0o4755 or (sudo.uid, sudo.gid) != (0, 0):
+        got = f"mode {sudo.mode:04o}, owner {sudo.uid}:{sudo.gid}" if sudo else "missing"
+        failures.append(f"/{SUDO} is not root's setuid program at mode 4755 ({got})")
+    rule = by_path.get(SUDO_RULE)
+    if rule is None or rule.kind != "file":
+        failures.append(f"the root has no /{SUDO_RULE}, the rule that gives the demo user root")
+        return failures
+    if rule.mode != 0o440 or (rule.uid, rule.gid) != (0, 0):
+        failures.append(f"/{SUDO_RULE} is mode {rule.mode:04o}, owner {rule.uid}:{rule.gid}, "
+                        "not root's at 0440, so sudo ignores it")
+    if not DEMO_RULE.search(rule.data.decode("utf-8", "replace")):
+        failures.append(f"/{SUDO_RULE} has no line that gives demo every command with no password: "
+                        "demo ALL=(ALL:ALL) NOPASSWD: ALL")
+    if not visudo:
+        return failures
+    if HOST != flavours.AMD64.triple:
+        return failures + [f"this check runs the root's own /{VISUDO}, which needs an x86-64 machine"]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = os.path.join(tmp, "root")
+        os.makedirs(root)
+        unpack(entries, root)
+        run = subprocess.run(["unshare", "--map-root-user", "chroot", root, "/" + VISUDO, "-c"],
+                             capture_output=True, text=True)
+        give_back(tmp)
+    if run.returncode != 0:
+        failures += [f"visudo -c exits {run.returncode}:"] + \
+            [line for line in (run.stdout + run.stderr).splitlines() if line]
     return failures
 
 
@@ -898,14 +966,15 @@ def root_entries(image):
 CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_machine,
           "texts": check_texts, "modes": check_modes, "review": check_review, "lang": check_lang,
           "welcome": check_welcome, "config": check_config, "init": check_init,
-          "distro": check_distro, "vm": check_vm, "apt": check_apt, "sources": check_sources,
+          "distro": check_distro, "vm": check_vm, "sudo": check_sudo, "apt": check_apt,
+          "sources": check_sources,
           "mesa": check_mesa, "reviewfonts": check_reviewfonts,
           "reviewconf": check_reviewconf}
 # The check of the roots with Mesa alone, of the browser's roots alone, and
 # of the VM's root alone.
 GPU_CHECKS = ("mesa",)
 BROWSER_CHECKS = ("distro",)
-VM_CHECKS = ("vm",)
+VM_CHECKS = ("vm", "sudo")
 
 
 def default_checks(flavour):
@@ -920,6 +989,7 @@ def flavour_checks(flavour, vtium_bin=None, label=None):
     apt = vm_apt() if flavour.vm else mirror.COPY
     return dict(CHECKS,
                 machine=functools.partial(check_machine, arch=flavour.arch),
+                modes=functools.partial(check_modes, setuid=(SUDO,) if flavour.vm else ()),
                 config=functools.partial(check_config, vtium_bin=vtium_bin, own=flavour.arch.triple == HOST),
                 distro=functools.partial(check_distro, label=label),
                 apt=functools.partial(check_apt, apt=apt),

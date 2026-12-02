@@ -4,7 +4,8 @@ demo's own files, packed as an EROFS file system labelled kwroot. The GPU
 flavour's root is built the same way, with its own vtium and with trixie's
 Mesa (MESA, gpu.py). The VM flavour's root is the GPU flavour's for amd64,
 from the rows of root.tsv for amd64 (pins_for), written as a tar archive
-(pack_tar), with no name for unkernel's base (build/flavours.py).
+(pack_tar), with no name for unkernel's base (build/flavours.py), and with
+sudo, which gives the demo user root (VM_PACKAGES).
 
 unkernel's base initramfs mounts a disk labelled kwroot read-only as the
 lower layer of its overlay root and runs the disk's /sbin/init. unkernel's
@@ -16,17 +17,20 @@ demo.py builds the root in these steps, with the functions below:
 
 1. unpack_tarball unpacks the pinned trixie-slim tarball (root.tsv) with
    Python's tar reader and keeps each entry's owner and mode for the
-   packer. The setuid and setgid bits are dropped, because the demo runs
-   no program that raises its privileges, and check_image.py refuses them.
+   packer. The setuid and setgid bits are dropped, because the browser's
+   roots run no program that raises its privileges, and check_image.py
+   refuses them. The one bit kept is sudo's, in the VM's root (SETUID).
 2. install_package unpacks each package of PACKAGES whole, and in the GPU
-   flavour's root each of MESA too, and records it in dpkg's database the
-   way dpkg records a package it installs, so dpkg and apt know it: its
-   files in info/NAME.list, its control files beside it, and its stanza in
-   the status file. A package that ships a maintainer
-   script stops the build, because no script of the root's can run on this
-   machine. A trigger that a package activates is left pending for the
-   package that waits on it, so the guest's next dpkg run handles it:
-   libxkbcommon0 leaves ldconfig pending for libc-bin.
+   flavour's root each of MESA too, and in the VM's each of VM_PACKAGES,
+   and records it in dpkg's database the way dpkg records a package it
+   installs, so dpkg and apt know it: its files in info/NAME.list, its
+   control files beside it, and its stanza in the status file. A package
+   that ships a maintainer script stops the build, because no script of
+   the root's can run on this machine, unless CONFIGURED gives what its
+   scripts do on a first install, which the builder does in their place.
+   A trigger that a package activates is left pending for the package that
+   waits on it, so the guest's next dpkg run handles it: libxkbcommon0
+   leaves ldconfig pending for libc-bin.
 3. demo.py stages vtium's install tree, the fonts, the pictures, the
    review's files, the video and the Boing Ball into the root.
 4. stage_locales takes the folders of the locale mode scripts' locales
@@ -34,7 +38,8 @@ demo.py builds the root in these steps, with the functions below:
 5. stage_guest stages the demo's guest/ files. Two of them replace
    Debian's: /etc/profile and /etc/hostname. The account files merge: the
    demo's users and groups join Debian's, and Debian's lines stay as they
-   are. /usr/sbin/init leads to busybox. stage_distro names the root for
+   are. /usr/sbin/init leads to busybox. A guest file of GUEST_MODES
+   takes the mode given there, such as the VM's sudoers rule's 0440. stage_distro names the root for
    unkernel's base in /usr/lib/kw-distro and /usr/lib/kw-image, so that the
    base keeps the visitor's changes on the data disk. mirror.py's
    stage_lists puts apt's lists of the site's copy of Debian in
@@ -93,6 +98,27 @@ MESA = (
 # The packages Mesa needs on a machine beyond those of MESA: on amd64,
 # mesa-libgallium also depends on Intel's libdrm, which needs libpciaccess.
 MESA_MORE = {"amd64": ("libdrm-intel1", "libpciaccess0")}
+# The packages the VM flavour's root installs on top of those: sudo, by
+# which the demo user installs other programs with apt (the maintainer's
+# decision 231 of 2026-12-02), and the AppArmor library it needs, which
+# trixie-slim lacks. The browser's roots have no sudo.
+VM_PACKAGES = ("libapparmor1", "sudo")
+# The packages whose maintainer scripts the builder has read, with what
+# those scripts do on a first install, which the builder does in their
+# place: the modes they set, path -> mode. sudo's postinst makes
+# /etc/sudoers root's and mode 0440; the rest of its scripts act only on an
+# upgrade, a removal or a purge, or through programs the root lacks
+# (systemd-tmpfiles, and update-rc.d and invoke-rc.d for its init script,
+# which busybox init does not run). The scripts stay in dpkg's info folder,
+# so that dpkg runs them when the visitor removes or upgrades the package.
+CONFIGURED = {"sudo": {"etc/sudoers": 0o440}}
+# The one file whose setuid bit the builder keeps: sudo's, which raises the
+# demo user's privileges, as the VM's /etc/sudoers.d/demo allows.
+SETUID = {"usr/bin/sudo"}
+# The guest's files that take a mode of their own, which git cannot keep:
+# sudo reads a rule in /etc/sudoers.d only when it is root's and no other
+# user may write it, and visudo asks for mode 0440.
+GUEST_MODES = {"etc/sudoers.d/demo": (0o440, 0, 0)}
 LABEL = "kwroot"
 UUID = "00000000-0000-0000-0000-000000000000"
 
@@ -142,7 +168,7 @@ def mesa(arch):
 def all_packages():
     """Every package that some flavour's root installs on top of
     trixie-slim, for any machine."""
-    return PACKAGES + MESA + tuple(p for more in MESA_MORE.values() for p in more)
+    return PACKAGES + MESA + tuple(p for more in MESA_MORE.values() for p in more) + VM_PACKAGES
 
 
 # The machine of the browser's roots, whose rows of root.tsv carry no
@@ -242,7 +268,7 @@ def install_package(root, owners, name, deb):
     if field(control, "Package") != name:
         raise RootError(f"{deb} holds the package {field(control, 'Package')}, not {name}")
     scripts = sorted(set(control_files) & set(SCRIPTS))
-    if scripts:
+    if scripts and name not in CONFIGURED:
         raise RootError(f"{name} has the maintainer scripts {', '.join(scripts)}, "
                         "which cannot run on this machine")
     kind, body = fetch._deb_member(deb, "data.tar")
@@ -253,14 +279,19 @@ def install_package(root, owners, name, deb):
         fetch.unpack_members(tar, root, deb, added, strict=True)
     added.pop(".", None)
     for rel, (mode, uid, gid) in added.items():
-        owners[rel] = (mode & ~SPECIAL, uid, gid)
+        owners[rel] = (mode if rel in SETUID else mode & ~SPECIAL, uid, gid)
+    for rel, mode in CONFIGURED.get(name, {}).items():
+        if rel not in added:
+            raise RootError(f"{name} has no /{rel}, whose mode its scripts set")
+        owners[rel] = (mode, 0, 0)
 
     base = os.path.join(root, INFO, info_name(control))
     files = dict(control_files, list=("\n".join(listed) + "\n").encode())
     for ext, data in sorted(files.items()):
         with open(f"{base}.{ext}", "xb") as f:
             f.write(data)
-        os.chmod(f"{base}.{ext}", 0o644)
+        # dpkg runs a maintainer script from here, so it keeps its x bits.
+        os.chmod(f"{base}.{ext}", 0o755 if ext in SCRIPTS else 0o644)
 
     stanza = control.strip("\n")
     lines = stanza.split("\n")
@@ -522,7 +553,8 @@ def stage_guest(stage, guest, edits=None, overlay=None):
     replace_data(stage, GSHADOW, gshadow.encode())
     stage.link(*INIT, "vtium-demo")
     os.makedirs(stage.path(HOME[0]), exist_ok=True)
-    return {HOME[0]: HOME[1]}
+    owners = {rel: attrs for rel, attrs in GUEST_MODES.items() if os.path.lexists(stage.path(rel))}
+    return dict(owners, **{HOME[0]: HOME[1]})
 
 
 def stage_distro(stage, vtium_rev, demo_rev):

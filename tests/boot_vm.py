@@ -15,13 +15,20 @@ QEMU's machine protocol (QMP) and its screen dumps:
    differ in no more than the blinking cursor.
 2. The keys d, e, m, o and Enter log in as demo, and the screen settles on
    a picture that differs from the login prompt and holds the welcome's
-   picture: thousands of colors, where text holds a few dozen.
-3. Ctrl+Alt+F2 shows tty2, where the second vtium draws its login prompt:
+   picture: thousands of colors, where text holds a few dozen. The
+   welcome fits the screen: its last BLANK pixel lines are all one color,
+   so the welcome and the prompt below it end above them and nothing
+   scrolled off the top.
+3. The demo user types SUDO, which runs sudo -n true and, when it exits 0,
+   writes SUDO_OK to the serial console as root, through sudo again: sudo
+   gives demo root with no password (decision 231). The serial console logs
+   the line, and the screen settles.
+4. Ctrl+Alt+F2 shows tty2, where the second vtium draws its login prompt:
    the screen settles on the same picture as tty1's prompt, and the serial
    console logs a second "Display" line.
 
 OUT receives the serial console's log and a PNG of each screen, login.png,
-welcome.png and tty2.png. The check prints each step and exits 1 at the
+welcome.png, sudo.png and tty2.png. The check prints each step and exits 1 at the
 first that fails.
 """
 
@@ -46,6 +53,19 @@ PICTURE_COLORS = 2000
 CURSOR = (32, 64)
 # The line vtium logs once it has set up a display.
 DISPLAY_LINE = re.compile(rb"^Display \S+ with backend ", re.M)
+# The pixel lines at the bottom of the screen that the welcome and the
+# prompt leave blank: at least two rows of the default look's 20-pixel
+# cells.
+BLANK = 40
+# What the demo user types to check sudo, and the line it writes to the
+# serial console when sudo -n true exits 0.
+SUDO_OK = "sudo -n true exits 0"
+SUDO = f"sudo -n true && echo {SUDO_OK} | sudo -n tee /dev/ttyS0"
+# QEMU's key codes for the characters SUDO and the login use: a letter or
+# digit is its own code, and these others are a key with or without Shift
+# on a US keyboard, as the virtual machine's layout is.
+KEYS = {" ": ("spc",), "-": ("minus",), "/": ("slash",), ".": ("dot",), "&": ("shift", "7"),
+        "|": ("shift", "backslash"), "\n": ("ret",)}
 
 
 class BootError(Exception):
@@ -115,6 +135,28 @@ class Qmp:
         return int(fields[1]), data[-int(fields[1]) * int(fields[2]) * 3:]
 
 
+def keys_for(text):
+    """The QEMU key codes to press, one tuple at a time, that type text."""
+    out = []
+    for c in text:
+        if c in KEYS:
+            out.append(KEYS[c])
+        elif c.isascii() and (c.islower() or c.isdigit()):
+            out.append((c,))
+        elif c.isascii() and c.isupper():
+            out.append(("shift", c.lower()))
+        else:
+            raise BootError(f"the check types no {c!r}")
+    return out
+
+
+def blank_bottom(screen, lines=BLANK):
+    """Whether the last lines pixel lines of screen are all one color."""
+    width, pixels = screen
+    bottom = pixels[-lines * width * 3:]
+    return len(bottom) == lines * width * 3 and bottom == bottom[:3] * (lines * width)
+
+
 def colors(screen):
     _, pixels = screen
     return len({pixels[i:i + 3] for i in range(0, len(pixels), 3)})
@@ -159,9 +201,13 @@ def settled(qmp, out, name, timeout, unlike=()):
     raise BootError(f"the screen did not settle on a new picture for {name} in {timeout} s")
 
 
-def displays(out):
+def serial(out):
     with open(os.path.join(out, "serial.log"), "rb") as f:
-        return len(DISPLAY_LINE.findall(f.read()))
+        return f.read()
+
+
+def displays(out):
+    return len(DISPLAY_LINE.findall(serial(out)))
 
 
 def wait_for(what, test, timeout):
@@ -192,16 +238,27 @@ def check(disk, out):
                             f"holds more than {PROMPT_COLORS} and at most {TEXT_COLORS}")
         print(f"ok: tty1 shows vtium's login prompt ({colors(login)} colors)")
 
-        for key in ("d", "e", "m", "o", "ret"):
-            qmp.keys(key)
+        for keys in keys_for("demo\n"):
+            qmp.keys(*keys)
         welcome = settled(qmp, out, "welcome", 60 * slow, unlike=(login,))
         if colors(welcome) < PICTURE_COLORS:
             raise BootError(f"the screen after the login holds {colors(welcome)} colors, "
                             f"fewer than the welcome's picture's {PICTURE_COLORS}")
         print(f"ok: the login as demo shows the welcome ({colors(welcome)} colors)")
+        if not blank_bottom(welcome):
+            raise BootError(f"the welcome reaches into the screen's last {BLANK} pixel lines, "
+                            "so its top may have scrolled off the screen")
+        print(f"ok: the welcome and the prompt fit the screen, above its last {BLANK} pixel lines")
+
+        for keys in keys_for(SUDO + "\n"):
+            qmp.keys(*keys)
+        wait_for(f"the serial console logged no {SUDO_OK!r} after {SUDO!r}",
+                 lambda: SUDO_OK.encode() in serial(out), 15 * slow)
+        typed = settled(qmp, out, "sudo", 30 * slow, unlike=(welcome,))
+        print(f"ok: sudo gives demo root with no password: {SUDO_OK}")
 
         qmp.keys("ctrl", "alt", "f2")
-        tty2 = settled(qmp, out, "tty2", 30 * slow, unlike=(welcome,))
+        tty2 = settled(qmp, out, "tty2", 30 * slow, unlike=(typed,))
         if not same(tty2, login) or colors(tty2) <= PROMPT_COLORS:
             raise BootError("tty2's screen is not the login prompt that tty1 showed")
         wait_for("the serial console logged no second Display line, for tty2's vtium",

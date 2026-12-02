@@ -18,11 +18,22 @@
 # The lines on the system, its keyboard and the download describe the
 # browser's roots, or the downloadable virtual machine where ROOT holds
 # /usr/share/vtium-demo/virtual-machine, which only the VM's root has.
+# There a line also says that sudo apt install installs other programs,
+# where the root has sudo.
+#
+# The virtual machine's screen is wider and shorter than the browser's: at
+# 1280x800 pixels, in the default look's cells of 9x20, it has 142 columns
+# and 40 rows, where the browser's has 128 columns and 48 rows. So in the
+# virtual machine the picture takes six rows, half the browser's, with the
+# greetings in two columns of six beside it, and on a screen of at least 120
+# columns each command to try stands beside its description. The welcome
+# then takes 36 rows with the prompt, and fits 40.
 #
 # The picture goes to vtium in the kitty graphics protocol, as vtium-gallery
 # sends one: the PNG file as it is, in base64 chunks of 4096 bytes, with the
 # box of cells vtium fits it in. The welcome fits a console of 80 columns and
-# 48 rows, and leaves the terminal as it found it: every SGR
+# 48 rows, the virtual machine's of 120 columns and 40 rows too, and leaves
+# the terminal as it found it: every SGR
 # attribute is reset at the end, and the title's line sizes stay with its two
 # lines.
 
@@ -85,7 +96,7 @@ send() {
 # line. vtium answers at once; the wait of a second is for a terminal that
 # never does, and the welcome asks only when its input and output are both
 # that terminal.
-pixels='' grid='' cell='' cpu=', where vtium draws on the CPU'
+pixels='' grid='' cell='' columns=0 cpu=', where vtium draws on the CPU'
 if read -r size 2>/dev/null <"$root/sys/class/graphics/fb0/virtual_size" &&
 	[[ $size =~ ^([0-9]+),([0-9]+)$ ]]; then
 	pixels="${BASH_REMATCH[1]}×${BASH_REMATCH[2]}"
@@ -100,7 +111,7 @@ if [ -t 0 ] && [ -t 1 ]; then
 		[[ $a =~ ^[0-9]+$ && $b =~ ^[0-9]+$ ]] || continue
 		case $kind in
 		$'\e[6') cell="$b×$a" ;;
-		$'\e[8') grid="$b columns and $a rows" ;;
+		$'\e[8') grid="$b columns and $a rows" columns=$b ;;
 		esac
 	done
 fi
@@ -119,7 +130,16 @@ elif [ -n "$cell" ]; then
 fi
 
 title='Welcome to vtium'
-rows=${#greetings[@]}
+vm=''
+[ -e "$root/usr/share/vtium-demo/virtual-machine" ] && vm=1
+# The picture's box, its rows and columns, and the column of each column of
+# greetings and of their languages' names: the browser's, or the virtual
+# machine's, half as tall, with the greetings in two columns.
+if [ -n "$vm" ]; then
+	rows=$(((${#greetings[@]} + 1) / 2)) wide=13 at=(18 48) names=(35 65)
+else
+	rows=${#greetings[@]} wide=26 at=(32) names=(52)
+fi
 
 # The title, as the top and bottom halves of a double-height line, on a
 # clear screen.
@@ -133,15 +153,20 @@ printf '\e#3 \e[1m%s\e[0m\n\e#4 \e[1m%s\e[0m\n\n' "$line" "$line"
 
 # Room for the picture first, so that the screen scrolls before the picture
 # is placed rather than after. The picture is the Earth cut from its black
-# frame, fitted in 26 columns by 12 rows at column 3, and the cursor stays
-# where it was (C=1).
+# frame, fitted in its box at column 3, and the cursor stays where it was
+# (C=1). The greetings run down each column in turn.
 for ((i = 0; i < rows; i++)); do printf '\n'; done
 printf '\e[%dA\e[3G' "$rows"
-send "a=T,f=100,t=d,q=2,C=1,x=54,y=6,w=147,h=147,c=26,r=$rows" "$picture"
+send "a=T,f=100,t=d,q=2,C=1,x=54,y=6,w=147,h=147,c=$wide,r=$rows" "$picture"
 for ((i = 0; i < rows; i++)); do
-	colour "$i" "$rows"
-	printf '\e[32G%s\e[1m%s\e[0m\e[52G\e[2;3m%s\e[0m\n' "$sgr" \
-		"${greetings[i]%|*}" "${greetings[i]#*|}"
+	for ((j = 0; j < ${#at[@]}; j++)); do
+		g=$((j * rows + i))
+		((g < ${#greetings[@]})) || continue
+		colour "$g" "${#greetings[@]}"
+		printf '\e[%dG%s\e[1m%s\e[0m\e[%dG\e[2;3m%s\e[0m' "${at[j]}" "$sgr" \
+			"${greetings[g]%|*}" "${names[j]}" "${greetings[g]#*|}"
+	done
+	printf '\n'
 done
 
 # What vtium is, and what it draws, each line with the command below that
@@ -156,7 +181,7 @@ feature 'font sets and looks' 'vtium-config'
 printf '  • %s\n' $'24-bit \e[38;2;255;120;90mc\e[38;2;255;190;70mo\e[38;2;200;220;80ml\e[38;2;90;200;160mo\e[38;2;90;170;255mr\e[0m, emoji 🌍, \e[1mbold\e[0m, \e[3mitalic\e[0m, \e[4munderlined\e[0m, \e[4:3;58;2;255;90;90mcurly\e[0m and \e[5mblinking\e[0m text'
 # The system, its keyboard layout, and where the review's fonts come from:
 # the virtual machine's, whose root alone holds that file, or the browser's.
-if [ -e "$root/usr/share/vtium-demo/virtual-machine" ]; then
+if [ -n "$vm" ]; then
 	system="This demo runs Debian 13 in a virtual machine$cpu."
 	keyboard='The keyboard layout is English (US).'
 	source="Debian's archive"
@@ -178,12 +203,49 @@ if [ -x "$root/usr/bin/apt-get" ] && [ -r "$fonts_list" ] &&
 			printf '%s\n' "vtium-review offers its fonts: $(((bytes + 500000) / 1000000)) MB from $source."
 	done <"$fonts_list"
 fi
+# In the virtual machine the demo user may run any command as root through
+# sudo, with no password (/etc/sudoers.d/demo).
+if [ -n "$vm" ] && [ -x "$root/usr/bin/sudo" ]; then
+	printf '%s\n' 'sudo apt install NAME installs other programs from Debian.'
+fi
 printf '\n'
 
-# The commands to try.
+# The commands to try, each a line of two spaces and the command, then its
+# description in lines of six spaces, or on the command's own line after
+# two spaces or more. In the virtual machine, where the screen has the
+# columns, they form a table: each command on the left, and its
+# description's lines on the right, from three columns past the widest
+# command. The text is ASCII, so its bytes count its columns.
 if [ -r "$things" ]; then
-	while IFS= read -r line || [ -n "$line" ]; do
-		printf '%s\n' "$line"
-	done <"$things"
+	mapfile -t lines <"$things"
+	left=() right=() widest=0 longest=0
+	for line in "${lines[@]}"; do
+		if [[ $line == '      '* ]]; then
+			if ((${#left[@]})) && [ -n "${left[-1]}" ] && [ -z "${right[-1]}" ]; then
+				right[-1]=${line#      }
+			else
+				left+=('') right+=("${line#      }")
+			fi
+		elif [[ $line =~ ^(  [^ ].*[^ ])\ \ +([^ ].*)$ ]]; then
+			left+=("${BASH_REMATCH[1]}") right+=("${BASH_REMATCH[2]}")
+		else
+			left+=("$line") right+=('')
+		fi
+	done
+	for ((i = 0; i < ${#left[@]}; i++)); do
+		((${#left[i]} > widest)) && widest=${#left[i]}
+		((${#right[i]} > longest)) && longest=${#right[i]}
+	done
+	if [ -n "$vm" ] && ((columns >= widest + 2 + longest)); then
+		for ((i = 0; i < ${#left[@]}; i++)); do
+			if [ -n "${right[i]}" ]; then
+				printf '%s\e[%dG%s\n' "${left[i]}" $((widest + 3)) "${right[i]}"
+			else
+				printf '%s\n' "${left[i]}"
+			fi
+		done
+	else
+		printf '%s\n' "${lines[@]}"
+	fi
 fi
 printf '\e[0m'
