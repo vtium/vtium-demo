@@ -5,16 +5,20 @@
 The site holds the page from page/, the files of the pinned unkernel
 release that build/unkernel.tsv names, and the built images with their
 licence lists. DIR of --image holds the files of a vtium-demo release:
-the CPU image vtium-demo-aarch64.cpio.gz, licences.tsv and SHA256SUMS, and
+the CPU image vtium-demo-aarch64.cpio.gz, licences.tsv and SHA256SUMS,
 with the GPU flavour also its image vtium-demo-gpu-aarch64.cpio.gz, its
-disk vtium-demo-gpu-mesa.erofs and its licence list licences-gpu.tsv.
+disk vtium-demo-gpu-mesa.erofs and its licence list licences-gpu.tsv, and
+with the Debian flavour also its root vtium-demo-debian-aarch64.erofs and
+its licence list licences-debian.tsv. The page boots the Debian root when
+the site carries it.
 --tag names the vtium the images were built from, which the page shows: a
 release tag, or a commit's git describe, such as
 v0.1.0-alpha.13-322-g9318fef4b.
 
 Every file is checked before it is used. The images, the disk and the
 licence lists must match SHA256SUMS, which must name the CPU flavour's two
-files, or those and the GPU flavour's three, and nothing else. unkernel's
+files, those of the GPU flavour's three or the Debian flavour's two that the
+release carries, and nothing else. unkernel's
 files come through build/fetch.py, which refuses one whose SHA-256 differs
 from its pin, and the release's page.json must name the pinned tag, abi and
 kernel. Any missing or mismatched file stops the assembly, and the site is
@@ -33,8 +37,16 @@ The site's layout:
     unkernel/                       unkernel's kernels, for one CPU and for
                                     several, page code, GL renderer and
                                     licence texts
-    image/                          the images, the disk, the licence
-                                    lists and SHA256SUMS
+    image/                          the images, the disk, the Debian
+                                    root, the licence lists and SHA256SUMS
+
+The Debian root is read by range as the guest reads it, so a first visit
+downloads the kernel, the page code and the parts of the root the boot
+reads. build/boot.tsv records how much that was when it was last measured,
+and site.json carries the figure, so that the page can say it before the
+boot. The page keeps the visitor's changes on a data disk in the browser's
+own storage, named for the root's SHA-256, so each root starts with a fresh
+one.
 """
 
 import argparse
@@ -58,6 +70,14 @@ LICENCES = "licences.tsv"
 GPU_IMAGE = flavours.GPU.image
 GPU_DISK = flavours.GPU.disk
 GPU_LICENCES = "licences-gpu.tsv"
+DEBIAN_ROOT = flavours.DEBIAN.image
+DEBIAN_LICENCES = "licences-debian.tsv"
+# What a first visit's boot reads of the Debian root, as last measured.
+BOOT_READS = os.path.join(HERE, "boot.tsv")
+# The data disk that keeps the visitor's changes to the Debian root is named
+# for the root: this, then the first DISK_HASH hex digits of its SHA-256.
+DISK_PREFIX = "vtium-demo-"
+DISK_HASH = 16
 SUMS = "SHA256SUMS"
 # The guest memory the GPU image boots with, in MiB: the measured need with
 # room to spare (README.md, The launch page).
@@ -92,6 +112,9 @@ FIRST_VISIT_GZIP = ("unkernel/" + KERNEL, "image/" + IMAGE)
 # the guest reads come on top, read as it needs them.
 GPU_FIRST_VISIT_TEXT = FIRST_VISIT_TEXT + ("unkernel/virgl.mjs",)
 GPU_FIRST_VISIT_RAW = ("unkernel/" + KERNEL, "unkernel/virgl.wasm", "image/" + GPU_IMAGE)
+# The Debian root's first visit adds the parts of the root the boot reads,
+# which build/boot.tsv gives.
+DEBIAN_FIRST_VISIT_RAW = ("unkernel/" + KERNEL,)
 # A file of the site that marks a folder as one this script wrote, so that
 # --site never replaces a folder of something else.
 MARKER = "site.json"
@@ -174,8 +197,9 @@ def read_package(path, release):
 
 def read_image(folder):
     """The release's files, checked against SHA256SUMS: name -> bytes.
-    SHA256SUMS must name the CPU flavour's image and licence list, or those
-    and the GPU flavour's image, disk and licence list, and nothing else."""
+    SHA256SUMS must name the CPU flavour's image and licence list, with
+    or without the GPU flavour's image, disk and licence list and the
+    Debian flavour's root and licence list, and nothing else."""
     sums_path = os.path.join(folder, SUMS)
     if not os.path.isfile(sums_path):
         raise SiteError(f"{folder} has no {SUMS}")
@@ -193,11 +217,11 @@ def read_image(folder):
             if name in sums:
                 raise SiteError(f"{sums_path} names {name} twice")
             sums[name] = digest.lower()
-    cpu, gpu = {IMAGE, LICENCES}, {GPU_IMAGE, GPU_DISK, GPU_LICENCES}
-    if set(sums) not in (cpu, cpu | gpu):
+    cpu, gpu, debian = {IMAGE, LICENCES}, {GPU_IMAGE, GPU_DISK, GPU_LICENCES}, {DEBIAN_ROOT, DEBIAN_LICENCES}
+    if set(sums) not in (cpu, cpu | gpu, cpu | debian, cpu | gpu | debian):
         raise SiteError(f"{sums_path} names {', '.join(sorted(sums)) or 'nothing'}, "
-                        f"and must name {' and '.join(sorted(cpu))}, or those and "
-                        f"{', '.join(sorted(gpu))}")
+                        f"and must name {' and '.join(sorted(cpu))}, with or without "
+                        f"{', '.join(sorted(gpu))} and with or without {' and '.join(sorted(debian))}")
     out = {}
     for name, digest in sums.items():
         path = os.path.join(folder, name)
@@ -209,6 +233,34 @@ def read_image(folder):
             raise SiteError(f"{path} has the SHA-256 {sha256_bytes(data)}, and {SUMS} names {digest}")
         out[name] = data
     return out
+
+
+def read_boot_reads(path):
+    """What build/boot.tsv says a first visit's boot reads of the Debian
+    root: the bytes fetched by vtium's login prompt and by the welcome after
+    the login, the date of the measurement and the vtium it measured."""
+    if not os.path.isfile(path):
+        raise SiteError(f"{path} is missing, and it gives what a first visit's boot reads of the Debian root")
+    settings = fetch.read_settings(path)
+    out = {}
+    for key in ("login", "welcome"):
+        value = settings.get(key, "")
+        if not value.isdigit() or int(value) == 0:
+            raise SiteError(f"{path} gives no {key} in bytes, and it needs a measured figure")
+        out[key] = int(value)
+    if out["welcome"] < out["login"]:
+        raise SiteError(f"{path} gives fewer bytes by the welcome than by the login prompt")
+    for key in ("measured", "vtium"):
+        if not settings.get(key):
+            raise SiteError(f"{path} names no {key}")
+        out[key] = settings[key]
+    return out
+
+
+def disk_name(root):
+    """The name of the data disk that keeps the visitor's changes to the
+    Debian root root: one name for each root."""
+    return DISK_PREFIX + sha256_bytes(root)[:DISK_HASH]
 
 
 def read_licences(data):
@@ -248,10 +300,11 @@ def component(rows, name):
     raise SiteError(f"{LICENCES} names no file of {name}")
 
 
-def sources_page(rows, settings, pins, tag, gpu=False):
+def sources_page(rows, settings, pins, tag, gpu=False, debian=False):
     """sources.html: where the licences are, and the source of each GPL
     program the site serves. rows are the rows of every licence list the
-    site serves, and gpu says whether it serves the GPU flavour."""
+    site serves, and gpu and debian say whether it serves the GPU flavour
+    and the Debian root."""
     e = html.escape
     gpl = sorted({(comp, version, licence, source)
                   for _, comp, version, licence, source in rows if "GPL" in licence})
@@ -266,6 +319,8 @@ def sources_page(rows, settings, pins, tag, gpu=False):
     vtium_name = f"vtium {tag}" if tag else "vtium"
     gpu_text = (f"""
 <p>The GPU image, which draws with vtium's GPU path, lists its files in <a href="image/{GPU_LICENCES}">{GPU_LICENCES}</a>, which it carries as <code>/usr/share/vtium-demo/{LICENCES}</code>. That list also names the files of its disk, <code>{GPU_DISK}</code>, which holds Mesa and the libraries Mesa loads, under the paths they have once the image mounts the disk.</p>""" if gpu else "")
+    debian_text = (f"""
+<p>The Debian root, <code>{DEBIAN_ROOT}</code>, which the page boots, lists its files in <a href="image/{DEBIAN_LICENCES}">{DEBIAN_LICENCES}</a>, which it carries as <code>/usr/share/vtium-demo/{LICENCES}</code>. Each Debian package's licence is the one its copyright file in <code>/usr/share/doc</code> states.</p>""" if debian else "")
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -280,7 +335,7 @@ def sources_page(rows, settings, pins, tag, gpu=False):
 <p><a href="./">Back to the demo</a></p>
 
 <h2>The image</h2>
-<p>The demo image lists the licence of every file it holds, and where the source of that file is, in <a href="image/{LICENCES}">{LICENCES}</a>. The image carries the same list as <code>/usr/share/vtium-demo/{LICENCES}</code>, and the licence texts in <code>/usr/share/licenses</code>, <code>/usr/share/doc</code> and <code>/usr/share/common-licenses</code>. <a href="image/{SUMS}">{SUMS}</a> gives the SHA-256 of each file the site serves from a release.</p>{gpu_text}
+<p>The demo image lists the licence of every file it holds, and where the source of that file is, in <a href="image/{LICENCES}">{LICENCES}</a>. The image carries the same list as <code>/usr/share/vtium-demo/{LICENCES}</code>, and the licence texts in <code>/usr/share/licenses</code>, <code>/usr/share/doc</code> and <code>/usr/share/common-licenses</code>. <a href="image/{SUMS}">{SUMS}</a> gives the SHA-256 of each file the site serves from a release.</p>{gpu_text}{debian_text}
 <p>The image holds {e(vtium_name)}, built from <a href="{e(vtium_source)}">vtium's source at {e(vtium_version[:12])}</a>, by <a href="{e(demo_source)}">vtium-demo at {e(demo_version[:12])}</a>.</p>
 
 <h2>The programs under the GPL and the LGPL</h2>
@@ -309,7 +364,7 @@ def first_visit(files, text, raw):
             + sum(len(files[n]) for n in raw))
 
 
-def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None):
+def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None, boot_path=None):
     """Writes the site into the folder site, replacing a site this script
     wrote before. Every input is checked first; on any error the folder is
     left as it was."""
@@ -331,16 +386,20 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None):
     files.update(package)
     image = read_image(image_dir)
     has_gpu = GPU_IMAGE in image
+    has_debian = DEBIAN_ROOT in image
+    boot = read_boot_reads(boot_path or BOOT_READS) if has_debian else None
     rows = read_licences(image[LICENCES])
     if has_gpu:
         rows += read_licences(image[GPU_LICENCES])
+    if has_debian:
+        rows += read_licences(image[DEBIAN_LICENCES])
     for name, data in image.items():
         files["image/" + name] = data
     with open(os.path.join(image_dir, SUMS), "rb") as f:
         files["image/" + SUMS] = f.read()
     page = read_page(page_dir)
     files.update(page)
-    files["sources.html"] = sources_page(rows, settings, pins, tag, has_gpu).encode("utf-8")
+    files["sources.html"] = sources_page(rows, settings, pins, tag, has_gpu, has_debian).encode("utf-8")
 
     vtium_version, _ = component(rows, "vtium")
     manifest = {
@@ -379,6 +438,23 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None):
             "memoryMiB": GPU_MEMORY_MIB,
             "download": {"bytes": 0},
         }
+    if has_debian:
+        root = image[DEBIAN_ROOT]
+        manifest["debian"] = {
+            "image": {
+                "file": "image/" + DEBIAN_ROOT,
+                "bytes": len(root),
+                "sha256": sha256_bytes(root),
+            },
+            # The data disk in the browser's storage that keeps the
+            # visitor's changes to this root.
+            "disk": {"name": disk_name(root)},
+            # What the boot read of the root, as build/boot.tsv gives it.
+            "boot": boot,
+            # The kernel and the page code, and the parts of the root the
+            # boot reads up to the welcome.
+            "download": {"bytes": 0},
+        }
     manifest["download"] = {"bytes": 0}
     for _ in range(2):
         files["site.json"] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
@@ -386,6 +462,9 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None):
         if has_gpu:
             manifest["gpu"]["download"]["bytes"] = first_visit(files, GPU_FIRST_VISIT_TEXT,
                                                                GPU_FIRST_VISIT_RAW)
+        if has_debian:
+            manifest["debian"]["download"]["bytes"] = (first_visit(files, FIRST_VISIT_TEXT, DEBIAN_FIRST_VISIT_RAW)
+                                                       + boot["welcome"])
     files["site.json"] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
 
     new = site.rstrip("/") + ".new"
@@ -419,6 +498,11 @@ def main():
         g = m["gpu"]
         print(f"site: the GPU image {g['image']['bytes']} bytes and its disk {g['disk']['bytes']} bytes, "
               f"a first visit downloads {g['download']['bytes']} bytes and the parts of the disk the guest reads")
+    if "debian" in m:
+        d = m["debian"]
+        print(f"site: the Debian root {d['image']['bytes']} bytes, data disk {d['disk']['name']}, "
+              f"a first visit downloads about {d['download']['bytes']} bytes, "
+              f"{d['boot']['welcome']} of them the root's, as measured on {d['boot']['measured']}")
 
 
 if __name__ == "__main__":

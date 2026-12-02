@@ -3,6 +3,16 @@
 // visit downloads, and on a click boots the image on unkernel and draws
 // vtium's screen on the canvas.
 //
+// The Debian root, which the page boots by default, is no initramfs:
+// unkernel's base initramfs, which the kernel carries, mounts it read-only
+// as the lower layer of an overlay root, and unkernel reads it over HTTP
+// Range requests as the guest reads it. The overlay's upper layer lives on
+// a data disk in the browser's own storage, named for the root, so the
+// visitor's changes stay across visits and each new root starts afresh.
+// One tab holds the disk at a time, by a Web Lock; a second tab boots
+// without it and says so. The page asks the guest to write its changes out
+// when the page is hidden.
+//
 // The CPU image draws with vtium's CPU path on unkernel's framebuffer. The
 // GPU image draws with vtium's GPU path: unkernel gives the guest a
 // virtio-gpu card whose 3D commands its GL renderer runs on a WebGL2
@@ -19,7 +29,7 @@
 // when it first takes control. window.vtiumDemo holds the page's state,
 // for whoever checks that the page boots.
 
-import { chooseCpus, chooseFlavour, fallBack, flavourFiles } from "./choose.js";
+import { chooseCpus, chooseFlavour, dataDiskSpec, diskLock, fallBack, flavourFiles } from "./choose.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -61,8 +71,19 @@ const state = {
   // Why the page fell back from its first plan, or null.
   fellBack: null,
   memoryMiB: null,
+  // The Debian root's data disk: { name, held (this tab has its lock),
+  // backend, skipped (why unkernel booted without it, or null) }, or null.
+  disk: null,
+  // What the Debian root's boot has read: { root, block }. root is the
+  // bytes unkernel fetched of the root, which it counts where the kernel
+  // runs on the page's thread (null in a worker); block is the bytes the
+  // guest read from its disks.
+  read: null,
 };
 window.vtiumDemo = state;
+// The Debian root as the page opened it on its own thread, whose counters
+// say what unkernel fetched of it, or null.
+let rootDisk = null;
 
 const megabytes = (bytes) => `${Math.round(bytes / 1e6)} MB`;
 
@@ -249,7 +270,11 @@ function describe(site, choice, files) {
     return a;
   };
   const p = $("flavour");
-  if (choice.flavour === "gpu") {
+  if (choice.flavour === "debian") {
+    p.append("This page boots Debian 13 with vtium as its console: vtium draws with its CPU path. ",
+      other("Boot the earlier image instead.", "?cpu"));
+    if (site.gpu) p.append(" ", other("Boot the GPU image.", "?gpu"));
+  } else if (choice.flavour === "gpu") {
     p.append("This page boots the GPU image: vtium draws with its GPU path, through Mesa's virgl driver on your browser's WebGL2. ",
       other("Boot the CPU image instead.", "?cpu"));
   } else if (choice.why === "no-webgl2") {
@@ -265,6 +290,13 @@ function describe(site, choice, files) {
 
 // Says how much a first visit downloads.
 function describeSize(files) {
+  if (files.root) {
+    $("size").textContent = `A first visit downloads about ${megabytes(files.download)}: the kernel, `
+      + `the page code and the parts of the ${megabytes(files.rootBytes)} Debian root that the boot `
+      + `reads, ${megabytes(files.boot.welcome)} of it by the welcome when measured on `
+      + `${files.boot.measured}. A later visit takes the kernel and the page code from the browser's cache.`;
+    return;
+  }
   $("size").textContent = files.disk
     ? `A first visit downloads about ${megabytes(files.download)}, and then the parts of Mesa's `
       + `${megabytes(files.diskBytes)} disk that the guest reads, as it reads them. `
@@ -283,6 +315,13 @@ async function boot(site, sdk, files, plan) {
   // The SDK's memory for this device (2048 MiB on desktops, 512 on
   // phones), and at least what the GPU image needs.
   state.memoryMiB = Math.max(sdk.autoMemoryMiB({ mobile: sdk.isMobile() }).mib, files.memoryMiB ?? 0);
+  if (files.dataDisk) {
+    state.disk = { name: files.dataDisk, held: await claimDisk(diskLock(files.dataDisk)), backend: null, skipped: null };
+    if (!state.disk.held) {
+      describeDisk("Another tab has this demo open, so this tab boots without its disk: "
+        + "your changes here last until you close the tab.");
+    }
+  }
 
   let vm;
   for (;;) {
@@ -304,6 +343,7 @@ async function boot(site, sdk, files, plan) {
   }
   state.phase = "running";
   window.vtiumDemoKernel = vm;
+  if (state.disk?.held) keepDisk(vm);
   state.cpus = vm.stats().cpus;
   state.transport = plan.worker ? vm.transport : null;
   describeCpus(plan, { cpus: state.cpus, transport: state.transport });
@@ -313,6 +353,48 @@ async function boot(site, sdk, files, plan) {
     setStatus(`The demo stopped (${exit.kind ?? "exit"} ${exit.code}). Reload the page to start it again.`);
   });
   show(vm, sdk);
+}
+
+// Takes the Web Lock name for as long as the page lives, and says whether
+// it got it. A browser without Web Locks gets no disk, since the page
+// cannot tell whether another tab has it.
+function claimDisk(name) {
+  if (!navigator.locks) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    navigator.locks.request(name, { ifAvailable: true }, (lock) => {
+      resolve(Boolean(lock));
+      // Held until the page goes.
+      return lock ? new Promise(() => {}) : undefined;
+    }).catch(() => resolve(false));
+  });
+}
+
+// Says in one line what happens to the visitor's changes.
+function describeDisk(text) {
+  const p = $("disk");
+  p.textContent = text;
+  p.hidden = false;
+}
+
+// After the boot with the data disk: says whether unkernel kept it, and asks
+// the guest to write its changes out whenever the page is hidden or goes,
+// as unkernel's own page does.
+function keepDisk(vm) {
+  const skipped = (vm.skippedDisks ?? [])[0];
+  if (skipped) {
+    state.disk.skipped = skipped.reason;
+    describeDisk(`This browser did not give the demo its disk (${state.disk.skipped}), `
+      + "so your changes last until you close the tab.");
+    return;
+  }
+  state.disk.backend = vm.disks?.[0]?.backend ?? null;
+  describeDisk("Your changes, such as the files in your home folder, stay in this browser "
+    + "for this version of the demo. A new version starts afresh.");
+  const sync = () => { vm.sync({ timeout: 5000 }).catch(() => {}); };
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") sync();
+  });
+  window.addEventListener("pagehide", sync);
 }
 
 // One try at booting the image on plan. A failure carries .failure, which
@@ -337,11 +419,21 @@ async function start(site, sdk, files, plan) {
     gpu: true,
     disks: [{ kind: "http", url: url(files.disk), readOnly: true }],
   } : {};
+  // The Debian root: no initramfs of the page's own, so the kernel boots
+  // its base, which mounts the root. On the page's thread the page opens
+  // the root itself, so that it can read what unkernel fetched of it.
+  let boot = { initrd: url(files.image) };
+  rootDisk = null;
+  if (files.root) {
+    const data = dataDiskSpec(files, state.disk?.held, plan.worker);
+    if (!plan.worker) rootDisk = await sdk.openDistroDisk(url(files.root));
+    boot = { distro: rootDisk ?? url(files.root), ...(data ? { disks: [data] } : {}) };
+  }
   try {
     return await sdk.createKernel({
       // Absolute, because a worker has no base of its own.
       kernel: url(smp ? site.unkernel.kernelSmp : site.unkernel.kernel),
-      initrd: url(files.image),
+      ...boot,
       cmdline: "console=hvc0 rdinit=/init",
       display: DISPLAY,
       memoryMiB: state.memoryMiB,
@@ -399,8 +491,14 @@ function show(vm, sdk) {
     canvas.focus();
   };
 
-  const draw = () => {
+  let counted = 0;
+  const draw = (now) => {
     if (state.phase !== "running") return;
+    // What the Debian root's boot has read, once a second.
+    if (state.disk && now - counted > 1000) {
+      counted = now;
+      state.read = { root: rootDisk?.stats?.bytes ?? null, block: vm.stats().block?.bytesRead ?? null };
+    }
     // The GPU image: the virtio-gpu card's scanout, while a 3D resource is
     // on it; null means none is, and the framebuffer shows instead.
     const scanout = vm.gl?.gpu?.scanout;

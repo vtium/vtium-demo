@@ -20,6 +20,12 @@ same check as a download.
                 files each stop the assembly
     site        a stopped assembly leaves the site as it was, and a folder
                 that is not a site is never replaced
+    debian      a release with the Debian root gives site.json the root, a
+                data disk named for the root's SHA-256, so that each root
+                gets a fresh one, and a first visit of the kernel, the page
+                code and what build/boot.tsv says the boot reads; a
+                missing or unmeasured boot.tsv and a root without its
+                licence list stop the assembly
 """
 
 import gzip
@@ -102,6 +108,11 @@ class Inputs:
         self.pins = os.path.join(tmp, "unkernel.tsv")
         self.page_dir = os.path.join(tmp, "page")
         self.pin_overrides = {}
+        # The Debian flavour's two files, or None for a release without it,
+        # and build/boot.tsv's text.
+        self.debian = None
+        self.boot = "login\t30000000\nwelcome\t35000000\nmeasured\t2026-12-01\nvtium\t" + "c" * 40 + "\n"
+        self.boot_path = os.path.join(tmp, "boot.tsv")
 
     def write(self, path, data):
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -133,19 +144,22 @@ class Inputs:
             self.write(os.path.join(self.release, site_py.IMAGE), self.image)
         if self.licences is not None:
             self.write(os.path.join(self.release, site_py.LICENCES), self.licences)
-        for name, data in (self.gpu or {}).items():
+        extra = dict(self.gpu or {}, **(self.debian or {}))
+        for name, data in extra.items():
             self.write(os.path.join(self.release, name), data)
         if sums is None:
             sums = (f"{sha(self.image or b'')}  {site_py.IMAGE}\n"
                     f"{sha(self.licences or b'')}  {site_py.LICENCES}\n")
-            sums += "".join(f"{sha(data)}  {name}\n" for name, data in (self.gpu or {}).items())
+            sums += "".join(f"{sha(data)}  {name}\n" for name, data in extra.items())
+        if self.boot is not None:
+            self.write(self.boot_path, self.boot.encode())
         self.write(os.path.join(self.release, site_py.SUMS), sums.encode())
         for name, data in self.page.items():
             self.write(os.path.join(self.page_dir, name), data)
 
     def assemble(self):
         return site_py.assemble(self.release, self.site, self.out, "v1.0",
-                                pins_path=self.pins, page_dir=self.page_dir)
+                                pins_path=self.pins, page_dir=self.page_dir, boot_path=self.boot_path)
 
 
 class SiteTest(unittest.TestCase):
@@ -338,6 +352,66 @@ class ServeTest(unittest.TestCase):
         h = self.headers(False)
         self.assertNotIn("Cross-Origin-Opener-Policy", h)
         self.assertNotIn("Cross-Origin-Embedder-Policy", h)
+
+
+class DebianTest(SiteTest):
+    ROOT = b"\0" * 1024 + b"kwroot erofs"
+
+    def setUp(self):
+        super().setUp()
+        self.inputs.debian = {site_py.DEBIAN_ROOT: self.ROOT, site_py.DEBIAN_LICENCES: LICENCES.encode()}
+
+    def test_site_json_gives_the_root_its_disk_and_its_first_visit(self):
+        self.inputs.make()
+        m = self.inputs.assemble()
+        d = m["debian"]
+        self.assertEqual(d["image"], {"file": "image/vtium-demo-debian-aarch64.erofs", "bytes": len(self.ROOT),
+                                      "sha256": sha(self.ROOT)})
+        self.assertEqual(d["disk"], {"name": "vtium-demo-" + sha(self.ROOT)[:16]})
+        self.assertEqual(d["boot"], {"login": 30000000, "welcome": 35000000, "measured": "2026-12-01",
+                                     "vtium": "c" * 40})
+        # The kernel and the page code, which the CPU image's first visit
+        # also downloads, and what the boot reads by the welcome in place
+        # of the CPU image.
+        self.assertEqual(d["download"]["bytes"],
+                         m["download"]["bytes"] - len(self.inputs.image) + 35000000)
+        for name in ("image/vtium-demo-debian-aarch64.erofs", "image/licences-debian.tsv"):
+            self.assertTrue(os.path.isfile(os.path.join(self.inputs.site, name)), name)
+        with open(os.path.join(self.inputs.site, "sources.html")) as f:
+            self.assertIn('href="image/licences-debian.tsv"', f.read())
+
+    def test_each_root_gets_a_disk_of_its_own(self):
+        self.inputs.make()
+        first = self.inputs.assemble()["debian"]["disk"]["name"]
+        self.inputs.debian[site_py.DEBIAN_ROOT] = self.ROOT + b"!"
+        self.inputs.make()
+        second = self.inputs.assemble()["debian"]["disk"]["name"]
+        self.assertNotEqual(first, second)
+        self.assertRegex(second, "^vtium-demo-[0-9a-f]{16}$")
+
+    def test_a_release_without_the_root_needs_no_measurement(self):
+        self.inputs.debian = None
+        self.inputs.boot = None
+        self.inputs.make()
+        self.assertNotIn("debian", self.inputs.assemble())
+
+    def test_stops_without_a_measurement(self):
+        self.inputs.boot = None
+        self.stops()
+
+    def test_stops_on_a_measurement_without_the_welcome(self):
+        self.inputs.boot = "login\t30000000\nmeasured\t2026-12-01\nvtium\t" + "c" * 40 + "\n"
+        self.stops()
+
+    def test_stops_on_a_root_without_its_licence_list(self):
+        del self.inputs.debian[site_py.DEBIAN_LICENCES]
+        self.stops()
+
+    def test_the_repositorys_measurement_reads(self):
+        boot = site_py.read_boot_reads(site_py.BOOT_READS)
+        self.assertGreater(boot["welcome"], 1_000_000)
+        self.assertRegex(boot["measured"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertRegex(boot["vtium"], "^[0-9a-f]{40}$")
 
 
 class SiteFolderTest(SiteTest):

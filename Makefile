@@ -58,7 +58,8 @@ check: ## Build each image of FLAVOURS (cpu gpu, or add debian) twice from VTIUM
 
 # The launch page's site. IMAGE is a folder that holds the files of a
 # vtium-demo release: the CPU image and licences.tsv, the GPU image, its disk
-# and licences-gpu.tsv when the release has them, and SHA256SUMS. SITE is the
+# and licences-gpu.tsv, and the Debian root and licences-debian.tsv when the
+# release has them, and SHA256SUMS. SITE is the
 # folder the site is written to, which actions/upload-pages-artifact uploads.
 # VTIUM_TAG names the vtium the images were built from, which the page
 # shows: a release tag, or a commit's git describe, such as
@@ -69,12 +70,15 @@ VTIUM_TAG ?=
 PORT ?= 8000
 
 .PHONY: release-files site serve
-release-files: ## Write OUT/release from OUT's last make image of each flavour: the CPU image and licences.tsv, the GPU image, its disk and licences-gpu.tsv when OUT holds them, and SHA256SUMS, as a release carries them
+release-files: ## Write OUT/release from OUT's last make image of each flavour: the CPU image and licences.tsv, the GPU image, its disk and licences-gpu.tsv, and the Debian root and licences-debian.tsv when OUT holds them, and SHA256SUMS, as a release carries them
 	rm -rf $(OUT)/release && mkdir -p $(OUT)/release
 	cp $(OUT)/vtium-demo-aarch64.cpio.gz $(OUT)/work/root/usr/share/vtium-demo/licences.tsv $(OUT)/release/
 	if [ -f $(OUT)/vtium-demo-gpu-aarch64.cpio.gz ]; then \
 		cp $(OUT)/vtium-demo-gpu-aarch64.cpio.gz $(OUT)/vtium-demo-gpu-mesa.erofs $(OUT)/release/ && \
 		cp $(OUT)/work-gpu/root/usr/share/vtium-demo/licences.tsv $(OUT)/release/licences-gpu.tsv; fi
+	if [ -f $(OUT)/vtium-demo-debian-aarch64.erofs ]; then \
+		cp $(OUT)/vtium-demo-debian-aarch64.erofs $(OUT)/release/ && \
+		cp $(OUT)/work-debian/root/usr/share/vtium-demo/licences.tsv $(OUT)/release/licences-debian.tsv; fi
 	cd $(OUT)/release && sha256sum * > SHA256SUMS
 
 site: ## Assemble the launch page's site in SITE from page/, the pinned unkernel files and the release files in IMAGE
