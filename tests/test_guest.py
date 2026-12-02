@@ -67,10 +67,12 @@ vtium build.
                a default route through its first router and its name
                servers, and brings eth0 up with no address before a lease
     sudo       guest-vm's rule gives the demo user every command with no
-               password; check_image.py's sudo check passes on it and on
+               password, and guest-vm's /etc/hosts names the machine;
+               check_image.py's sudo check passes on them and on
                sudo as root's setuid program, and fails without the rule,
                on a rule that is not root's at 0440 or asks for a password,
-               and on a sudo that is not setuid; the distro check fails on a
+               on a sudo that is not setuid, and on hosts that leave out the
+               machine, whose name sudo would warn it cannot resolve; the distro check fails on a
                browser's root with sudo or the rule; the modes check lets
                sudo alone be setuid, in the VM's root alone; the boot check
                types the line that checks sudo, and tells a welcome that
@@ -1347,14 +1349,17 @@ class VmInitTest(unittest.TestCase):
 
 
 SUDO_RULE = os.path.join(GUEST_VM, "etc/sudoers.d/demo")
+VM_HOSTS = os.path.join(GUEST_VM, "etc/hosts")
 
 
 class SudoTest(unittest.TestCase):
     """guest-vm's sudo rule, check_image.py's sudo check, the browser's
     roots without sudo, and the modes check's one setuid program."""
 
-    def image(self, rule_mode=0o440, sudo_mode=0o4755, rule=None):
+    def image(self, rule_mode=0o440, sudo_mode=0o4755, rule=None, hosts=None):
         return [
+            erofs.Entry(check_image.HOSTNAME, "file", 0o644, data=read(os.path.join(GUEST, "etc/hostname"))),
+            erofs.Entry(check_image.HOSTS, "file", 0o644, data=read(VM_HOSTS) if hosts is None else hosts),
             erofs.Entry("usr/bin", "dir", 0o755),
             erofs.Entry(check_image.SUDO, "file", sudo_mode, data=b"\x7fELF"),
             erofs.Entry("etc/sudoers.d", "dir", 0o755),
@@ -1398,7 +1403,7 @@ class SudoTest(unittest.TestCase):
                 erofs.Entry(rootfs.KW_DISTRO, "file", 0o644, data=(rootfs.DISTRO + "\n").encode()),
                 erofs.Entry(rootfs.KW_IMAGE, "file", 0o644, data=b"vtiumdemo-test\n")]
         self.assertEqual(check_image.check_distro(base, None, label=rootfs.LABEL), [])
-        for e in self.image()[1::2]:
+        for e in self.image()[3::2]:
             self.assertEqual(check_image.check_distro(base + [e], None, label=rootfs.LABEL), [
                 f"/{e.path} is the virtual machine's, and the browser's root gives the demo user no root"])
 
@@ -1420,6 +1425,17 @@ class SudoTest(unittest.TestCase):
             self.assertEqual(check_image.check_modes(entries, None, setuid=(check_image.SUDO,)),
                              [f"/{check_image.SUDO} is setuid or setgid, mode {mode:04o}"])
 
+    def test_the_sudo_check_fails_on_hosts_that_leave_out_the_machine(self):
+        want = [f"/{check_image.HOSTS} does not name the machine 'vtium-demo' that /{check_image.HOSTNAME} "
+                "names, so sudo warns at each run that it cannot resolve it"]
+        for hosts in (b"127.0.0.1\tlocalhost\n", b"# 127.0.1.1\tvtium-demo\n", b"127.0.1.1\tlocalhost # vtium-demo\n",
+                      b"vtium-demo\n"):
+            self.assertEqual(check_image.check_sudo(self.image(hosts=hosts), None, visudo=False), want, hosts)
+        entries = [e for e in self.image() if e.path != check_image.HOSTS]
+        self.assertEqual(check_image.check_sudo(entries, None, visudo=False), want)
+        self.assertEqual(check_image.check_sudo(self.image(hosts=b"127.0.1.1 other vtium-demo\n"), None,
+                                                visudo=False), [])
+
     def test_the_vm_root_alone_gets_the_sudo_check(self):
         self.assertIn("sudo", check_image.default_checks(flavours.VM))
         for flavour in (flavours.DEBIAN, flavours.GPU):
@@ -1432,7 +1448,14 @@ class SudoTest(unittest.TestCase):
         self.assertEqual(keys[boot_vm.SUDO.index("&")], ("shift", "7"))
         self.assertEqual(keys[boot_vm.SUDO.index("|")], ("shift", "backslash"))
         self.assertEqual(keys[boot_vm.SUDO.index("S0")], ("shift", "s"))
-        self.assertTrue(boot_vm.SUDO.startswith("sudo -n true && "))
+        self.assertTrue(boot_vm.SUDO.startswith("(sudo -n true 2>&1 && "))
+        self.assertEqual(keys[boot_vm.SUDO.index(">")], ("shift", "dot"))
+        self.assertEqual([keys[boot_vm.SUDO.index(c)] for c in "()"], [("shift", "9"), ("shift", "0")])
+        self.assertEqual(boot_vm.SUDO_SAYS.findall(
+            b"[ 1.0] eth0: up\nsudo: unable to resolve host vtium-demo: Name or service not known\n"
+            + boot_vm.SUDO_OK.encode() + b"\n"),
+            [b"sudo: unable to resolve host vtium-demo: Name or service not known"])
+        self.assertEqual(boot_vm.SUDO_SAYS.findall(boot_vm.SUDO_OK.encode() + b"\n"), [])
         with self.assertRaises(boot_vm.BootError):
             boot_vm.keys_for("demo;")
 

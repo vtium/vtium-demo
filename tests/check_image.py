@@ -66,7 +66,9 @@ The checks, all of them unless CHECK names some:
     sudo      the VM flavour's root alone: /usr/bin/sudo is root's program,
               setuid at mode 4755, and /etc/sudoers.d/demo is root's, at mode
               0440, and gives the demo user every command with no password
-              (decision 231); and the root's own visudo -c, run as root of a
+              (decision 231); /etc/hosts names the machine that
+              /etc/hostname names, which sudo looks up at each run, so it
+              gives no warning; and the root's own visudo -c, run as root of a
               user namespace in a copy of the root, passes /etc/sudoers and
               the files it includes, their owners and modes too. It needs
               unshare and a machine of the root's, x86-64
@@ -158,6 +160,8 @@ REVIEW_PROGRAM = "usr/bin/vtium-review"
 SUDO = "usr/bin/sudo"
 SUDO_RULE = "etc/sudoers.d/demo"
 VISUDO = "usr/sbin/visudo"
+HOSTS = "etc/hosts"
+HOSTNAME = "etc/hostname"
 DEMO_RULE = re.compile(r"^demo\s+ALL\s*=\s*\(ALL(?::ALL)?\)\s*NOPASSWD:\s*ALL\s*$", re.M)
 
 
@@ -596,9 +600,10 @@ def check_vm(entries, _src):
 
 def check_sudo(entries, _src, visudo=True):
     """The VM flavour's root gives the demo user root through sudo, with no
-    password (decision 231): sudo is root's setuid program, the rule in
-    /etc/sudoers.d/demo is root's at mode 0440 and gives demo every command
-    with no password, and, where visudo is true, the root's own visudo -c
+    password (decision 231): sudo is root's setuid program, /etc/hosts names
+    the machine, which sudo looks up, the rule in /etc/sudoers.d/demo is
+    root's at mode 0440 and gives demo every command with no password, and,
+    where visudo is true, the root's own visudo -c
     passes the root's sudoers files, their owners and modes. visudo runs as
     root of a user namespace, chrooted in a copy of the root, so the copy's
     files, which are this user's, are root's there."""
@@ -608,6 +613,14 @@ def check_sudo(entries, _src, visudo=True):
     if sudo is None or sudo.kind != "file" or sudo.mode != 0o4755 or (sudo.uid, sudo.gid) != (0, 0):
         got = f"mode {sudo.mode:04o}, owner {sudo.uid}:{sudo.gid}" if sudo else "missing"
         failures.append(f"/{SUDO} is not root's setuid program at mode 4755 ({got})")
+    name = by_path.get(HOSTNAME)
+    machine = name.data.decode("utf-8", "replace").strip() if name and name.kind == "file" else ""
+    hosts = by_path.get(HOSTS)
+    named = {word for line in (hosts.data.decode("utf-8", "replace").splitlines() if hosts and hosts.kind == "file"
+                               else []) for word in line.split("#", 1)[0].split()[1:]}
+    if not machine or machine not in named:
+        failures.append(f"/{HOSTS} does not name the machine {machine!r} that /{HOSTNAME} names, "
+                        "so sudo warns at each run that it cannot resolve it")
     rule = by_path.get(SUDO_RULE)
     if rule is None or rule.kind != "file":
         failures.append(f"the root has no /{SUDO_RULE}, the rule that gives the demo user root")

@@ -1,0 +1,9 @@
+# The virtual machine's own names. rcS names the machine from /etc/hostname,
+# and sudo looks that name up at each run: without this line it warns that
+# it cannot resolve the host. Debian's installer writes the machine's name
+# on 127.0.1.1 in the same way.
+127.0.0.1	localhost
+127.0.1.1	vtium-demo
+::1	localhost ip6-localhost ip6-loopback
+ff02::1	ip6-allnodes
+ff02::2	ip6-allrouters

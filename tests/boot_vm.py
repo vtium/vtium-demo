@@ -21,8 +21,10 @@ QEMU's machine protocol (QMP) and its screen dumps:
    scrolled off the top.
 3. The demo user types SUDO, which runs sudo -n true and, when it exits 0,
    writes SUDO_OK to the serial console as root, through sudo again: sudo
-   gives demo root with no password (decision 231). The serial console logs
-   the line, and the screen settles.
+   gives demo root with no password (decision 231). The first sudo's
+   messages go to the serial console too, before SUDO_OK, and there are
+   none, such as a warning that it cannot resolve the machine's name. The
+   screen then settles.
 4. Ctrl+Alt+F2 shows tty2, where the second vtium draws its login prompt:
    the screen settles on the same picture as tty1's prompt, and the serial
    console logs a second "Display" line.
@@ -60,12 +62,16 @@ BLANK = 40
 # What the demo user types to check sudo, and the line it writes to the
 # serial console when sudo -n true exits 0.
 SUDO_OK = "sudo -n true exits 0"
-SUDO = f"sudo -n true && echo {SUDO_OK} | sudo -n tee /dev/ttyS0"
+SUDO = f"(sudo -n true 2>&1 && echo {SUDO_OK}) | sudo -n tee /dev/ttyS0"
 # QEMU's key codes for the characters SUDO and the login use: a letter or
 # digit is its own code, and these others are a key with or without Shift
 # on a US keyboard, as the virtual machine's layout is.
 KEYS = {" ": ("spc",), "-": ("minus",), "/": ("slash",), ".": ("dot",), "&": ("shift", "7"),
-        "|": ("shift", "backslash"), "\n": ("ret",)}
+        "|": ("shift", "backslash"), ">": ("shift", "dot"), "(": ("shift", "9"), ")": ("shift", "0"),
+        "\n": ("ret",)}
+# A line sudo writes, such as its warning that it cannot resolve the
+# machine's name.
+SUDO_SAYS = re.compile(rb"^sudo: [^\r\n]*", re.M)
 
 
 class BootError(Exception):
@@ -254,8 +260,11 @@ def check(disk, out):
             qmp.keys(*keys)
         wait_for(f"the serial console logged no {SUDO_OK!r} after {SUDO!r}",
                  lambda: SUDO_OK.encode() in serial(out), 15 * slow)
+        said = SUDO_SAYS.findall(serial(out))
+        if said:
+            raise BootError(f"sudo -n true says {b' / '.join(said).decode(errors='replace')!r}")
         typed = settled(qmp, out, "sudo", 30 * slow, unlike=(welcome,))
-        print(f"ok: sudo gives demo root with no password: {SUDO_OK}")
+        print(f"ok: sudo gives demo root with no password, and says nothing: {SUDO_OK}")
 
         qmp.keys("ctrl", "alt", "f2")
         tty2 = settled(qmp, out, "tty2", 30 * slow, unlike=(typed,))
