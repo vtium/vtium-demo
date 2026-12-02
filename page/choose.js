@@ -98,58 +98,95 @@ export function dataDiskSpec(files, held, worker) {
 }
 
 // How many CPUs the page boots, and whether the kernel runs in a Web
-// Worker, chosen as unkernel.dev's page chooses them (web/src/config.ts,
-// readConfig(), at the release build/unkernel.tsv pins).
+// Worker. The page chooses where the kernel runs as unkernel.dev's page
+// does (web/src/config.ts, readConfig(), at the release build/unkernel.tsv
+// pins), and the count differently.
 //
 // The kernel runs in a worker by default where the page is cross-origin
-// isolated, so that input and frames go through shared memory. In a
-// worker it boots the SMP kernel on the suggested count of CPUs: half the
-// device's threads, at most 4 on desktops and 2 in Firefox and on phones,
-// and one CPU on a device with fewer than 4 threads. Several CPUs need the
-// worker and cross-origin isolation, because a CPU blocks while it waits
-// for another, which a page's main thread may not.
+// isolated, so that input and frames go through shared memory. Several
+// CPUs need the worker and cross-origin isolation, because a CPU blocks
+// while it waits for another, which a page's main thread may not.
+//
+// unkernel.dev suggests half the device's threads, at most 4 on desktops
+// and 2 in Firefox and on phones. This page boots 4 CPUs on every device
+// and on both roots, the maintainer's choice of 2026-12-02: vtium runs as
+// several processes, the console, the font helper, the image helper and
+// the shell, and with 4 CPUs they run side by side wherever the demo runs.
+// Only the device's threads cap the count, so a device with 2 threads gets
+// 2 CPUs, and a single thread, no SMP kernel, no cross-origin isolation or
+// another of the SDK's blockers leave one CPU.
 //
 // ?cpus=N asks for N CPUs (1 to 16, at most the device's threads), which
 // implies the worker; ?worker=0 runs the kernel on the page's thread, on
 // one CPU unless ?cpus= asks for more, and ?worker=1 in a worker.
 
-// unkernel.dev's suggested counts (config.ts SUGGESTED_CPUS) and the
-// kernel's own limit (MAX_CPUS).
-export const SUGGESTED_CPUS = { desktop: 4, firefox: 2, mobile: 2 };
+// The CPUs the page boots by default, and the kernel's own limit.
+export const DEFAULT_CPUS = 4;
 export const MAX_CPUS = 16;
 
-// env: { threads (navigator.hardwareConcurrency), mobile, firefox,
-// isolated (SharedArrayBuffer, crossOriginIsolated and Worker all there),
+// env: { threads (navigator.hardwareConcurrency), isolated
+// (SharedArrayBuffer, crossOriginIsolated and Worker all there),
 // smpBlocker (why this page cannot start CPU threads: the SDK's
 // webCpuBlocker({ worker: true }), or null), smpKernel (the site carries
 // the SMP kernel) }.
 //
-// The plan: { cpus, worker, workerParam, workerAsked, cpusAsked,
-// suggested, smpWhy }. worker is whether the kernel runs in a worker,
-// which several CPUs imply; workerParam whether ?worker= or the default
-// asks for one. smpWhy says why the page boots on one CPU although ?cpus=
-// asks for more, or null.
+// The plan: { cpus, asked, worker, workerParam, workerAsked, cpusAsked,
+// suggested, smpWhy }. cpus is the count the page boots, and asked the
+// count it asks for: ?cpus=N, one for ?worker=0, or DEFAULT_CPUS. worker
+// is whether the kernel runs in a worker, which several CPUs imply;
+// workerParam whether ?worker= or the default asks for one. suggested is
+// the count the page boots by default on this device, or 0 for one CPU.
+// smpWhy says why cpus is less than asked, as a clause that follows
+// "because", or null.
 export function chooseCpus(env, search) {
   const query = new URLSearchParams(search);
   const threads = env.threads || 1;
   const cpuMax = Math.max(1, Math.min(MAX_CPUS, threads));
-  const cap = env.mobile ? SUGGESTED_CPUS.mobile : env.firefox ? SUGGESTED_CPUS.firefox : SUGGESTED_CPUS.desktop;
-  const half = Math.min(cap, Math.floor(threads / 2));
-  const suggested = half >= 2 ? Math.min(half, cpuMax) : 0;
-  const smpBlocked = !env.smpKernel ? "this site carries no SMP kernel"
+  const workerAsked = query.has("worker");
+  const workerParam = workerAsked ? query.get("worker") !== "0" : Boolean(env.isolated);
+  const cpusAsked = query.has("cpus");
+  const asked = cpusAsked ? Math.max(1, Math.min(MAX_CPUS, Math.floor(Number(query.get("cpus"))) || 1))
+    : workerAsked && !workerParam ? 1
+    : DEFAULT_CPUS;
+  const suggested = cpuMax >= 2 ? Math.min(DEFAULT_CPUS, cpuMax) : 0;
+  const smpBlocked = !env.smpKernel ? "this site carries no kernel for several CPUs"
+    : !env.isolated ? "this page is not cross-origin isolated, which several CPUs need"
     : env.smpBlocker ? env.smpBlocker
     : threads < 2 ? "this device reports a single CPU thread"
     : null;
-  const workerAsked = query.has("worker");
-  const workerParam = workerAsked ? query.get("worker") !== "0" : Boolean(env.isolated);
-  const cpuDefault = !smpBlocked && workerParam && suggested ? suggested : 1;
-  const cpusAsked = query.has("cpus");
-  const smpParam = cpusAsked
-    ? Math.max(1, Math.min(MAX_CPUS, Math.floor(Number(query.get("cpus"))) || 1))
-    : cpuDefault;
-  const smpWhy = smpParam < 2 ? null : smpBlocked;
-  const cpus = smpWhy ? 1 : Math.min(smpParam, cpuMax);
-  return { cpus, worker: workerParam || cpus > 1, workerParam, workerAsked, cpusAsked, suggested, smpWhy };
+  const cpus = asked < 2 ? 1 : smpBlocked ? 1 : Math.min(asked, cpuMax);
+  const smpWhy = cpus >= asked ? null : smpBlocked ?? `this device reports ${threads} CPU threads`;
+  return { cpus, asked, worker: workerParam || cpus > 1, workerParam, workerAsked, cpusAsked, suggested, smpWhy };
+}
+
+export const cpusText = (n) => (n === 1 ? "one CPU" : `${n} CPUs`);
+
+// What the info panel says of the CPUs, as sentences: before the boot from
+// plan, and after it (running set) from what the kernel got, { cpus,
+// transport }. When the demo has fewer CPUs than the page asks for, the
+// first sentence says how many and why: the device's threads, no
+// cross-origin isolation, no SMP kernel, a first try that failed, or CPUs
+// whose threads did not start.
+export function cpuSentences(plan, running) {
+  const cpus = running ? running.cpus : plan.cpus;
+  const verb = running ? "runs" : "boots";
+  const why = running && running.cpus < plan.cpus ? "the other CPUs' threads did not start"
+    : plan.fellBack ? `its first try failed: ${plan.fellBack}`
+    : plan.smpWhy;
+  const fewer = cpus < plan.asked && why;
+  const sentences = [fewer
+    ? `The demo ${verb} on ${cpusText(cpus)}, not ${plan.asked}, because ${why}.`
+    : `The demo ${verb} on ${cpusText(cpus)}.`];
+  if (!plan.worker) {
+    sentences.push(plan.fellBack && !fewer
+      ? `The kernel runs on the page's own thread, because its first try in a Web Worker failed: ${plan.fellBack}.`
+      : "The kernel runs on the page's own thread.");
+  } else if (running?.transport) {
+    sentences.push(`The kernel runs in a Web Worker, with input and frames through ${running.transport === "shared" ? "shared memory" : "messages"}.`);
+  } else {
+    sentences.push("The kernel runs in a Web Worker.");
+  }
+  return sentences;
 }
 
 // The plan to try after a boot on plan failed, as unkernel.dev falls back

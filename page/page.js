@@ -28,18 +28,19 @@
 // the root drives the card. The root's Mesa is read by range like the rest
 // of the root, as vtium opens it.
 //
-// The page boots as unkernel.dev boots (choose.js chooseCpus()): where the
-// page is cross-origin isolated, the kernel runs in a Web Worker, with
-// input and frames through shared memory, and the SMP kernel on several
-// CPUs, each on a thread of its own; elsewhere the kernel for one CPU on
-// the page's own thread. A server that sends no COOP and COEP headers,
+// Where the page is cross-origin isolated, the kernel runs in a Web Worker,
+// as on unkernel.dev, with input and frames through shared memory, and the
+// SMP kernel on 4 CPUs, each on a thread of its own, or fewer on a device
+// with fewer threads (choose.js chooseCpus()). Elsewhere the kernel for
+// one CPU runs on the page's own thread. A server that sends no COOP and COEP headers,
 // such as GitHub Pages, gets them from the page's service worker
 // (coi-sw.js), which the page registers and which reloads the page once
 // when it first takes control. window.vtiumDemo holds the page's state,
 // for whoever checks that the page boots.
 
 import {
-  aptRoutes, chooseCpus, chooseFlavour, dataDiskSpec, diskLock, fallBack, flavourFiles, largeFileUrl, netSpec,
+  aptRoutes, chooseCpus, chooseFlavour, cpuSentences, cpusText, dataDiskSpec, diskLock, fallBack, flavourFiles,
+  largeFileUrl, netSpec,
 } from "./choose.js";
 import { forwardPointer } from "./pointer.js";
 
@@ -199,8 +200,6 @@ async function main() {
   }
   const plan = chooseCpus({
     threads: navigator.hardwareConcurrency || 1,
-    mobile: sdk.isMobile(),
-    firefox: /Firefox\//.test(navigator.userAgent),
     isolated: typeof SharedArrayBuffer === "function" && window.crossOriginIsolated === true && typeof Worker === "function",
     smpBlocker: sdk.webCpuBlocker({ worker: true }) ?? null,
     smpKernel: Boolean(site.unkernel.kernelSmp),
@@ -234,27 +233,13 @@ function linkWith(text, set) {
   return a;
 }
 
-const cpusText = (n) => (n === 1 ? "one CPU" : `${n} CPUs`);
-
 // Says how many CPUs the page boots, or booted, with and where the kernel
-// runs, with links to compare: before the boot from the plan, after it
-// (running set) from what the kernel got.
+// runs, and why when the demo has fewer CPUs than the page asks for
+// (choose.js cpuSentences()), with links to compare: before the boot from
+// the plan, after it (running set) from what the kernel got.
 function describeCpus(plan, running) {
   const p = $("cpus");
-  p.replaceChildren();
-  const cpus = running ? running.cpus : plan.cpus;
-  const where = plan.worker ? "with the kernel in a Web Worker" : "on the page's own thread";
-  p.append(running ? `The demo runs on ${cpusText(cpus)}, ${where}` : `The demo boots on ${cpusText(cpus)}, ${where}`);
-  if (running && running.cpus < plan.cpus) p.append(` (${plan.cpus} asked for; the other CPUs' threads did not start)`);
-  if (plan.worker && running?.transport) p.append(`, input and frames through ${running.transport === "shared" ? "shared memory" : "messages"}`);
-  p.append(". ");
-  if (plan.fellBack) {
-    p.append(`The page fell back from its first try, because ${plan.fellBack}. `);
-  } else if (plan.smpWhy) {
-    p.append(`The demo boots on one CPU although ${plan.cpusAsked ? "the address asks" : "the page would ask"} for more, because ${plan.smpWhy}. `);
-  } else if (!window.crossOriginIsolated && !plan.worker) {
-    p.append("Several CPUs need a cross-origin isolated page, which this one is not. ");
-  }
+  p.replaceChildren(cpuSentences(plan, running).join(" "), " ");
   if (running) return;
   if (plan.cpus > 1) {
     p.append(linkWith("Boot on one CPU", { cpus: "1" }), " or ",

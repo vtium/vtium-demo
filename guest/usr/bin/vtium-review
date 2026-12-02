@@ -38,13 +38,16 @@
 # files are missing is a skip, and the pass says why.
 #
 # The links page, 80-links, asks you to move the mouse pointer over links.
-# The demo in the browser has no mouse pointer: in the Debian root the launch
-# page passes no pointer events to unkernel's mouse device, and in the GPU
-# root vtium shows its pointer on the graphics card's cursor plane, which
-# unkernel does not draw. So in the browser's roots vtium-review walks a page
-# in its place that says so, and the pass records it as skip. The
+# The launch page passes the browser's mouse to unkernel's tablet, so the
+# Debian root, where vtium draws its pointer into the frame on unkernel's
+# framebuffer, walks the page as vtium wrote it. In the GPU root vtium shows
+# its pointer on the cursor plane of unkernel's virtio-gpu card, which
+# unkernel does not draw. So there vtium-review walks a page in its place
+# that says so, and the pass records it as skip. vtium-review knows the GPU
+# root by its DRM card, /dev/dri/card*: in the browser only that root has a
+# graphics card, and the Debian root's framebuffer is an fbdev device. The
 # downloadable virtual machine has a mouse, and walks the page as vtium
-# wrote it. vtium-review knows the virtual machine by
+# wrote it whatever card it has. vtium-review knows the virtual machine by
 # /usr/share/vtium-demo/virtual-machine, which only its root holds. There
 # the offer of the fonts says they come from Debian's archive.
 #
@@ -70,7 +73,9 @@ answer_wait=${VTIUM_REVIEW_WAIT:-20}
 list=$root/usr/share/vtium-demo/review-fonts.tsv
 service=$root/run/vtium-demo
 vm=$root/usr/share/vtium-demo/virtual-machine
-# The page that needs a mouse, and why the browser's roots skip it.
+# The GPU root's graphics card, whose cursor plane unkernel does not draw.
+dri=$root/dev/dri
+# The page that needs a mouse, and why the GPU root skips it.
 mouse_page=80-links
 no_mouse='The demo in your browser has no mouse, but the downloadable virtual machine has one.'
 
@@ -311,10 +316,10 @@ stage_pages() {
 			rm -f "$file.new"
 		done
 	fi
-	# The mouse page, in the browser's roots: its guidance as vtium wrote
-	# it, and a page that says why it cannot be shown.
+	# The mouse page, in the GPU root: its guidance as vtium wrote it, and
+	# a page that says why it cannot be shown.
 	file=$work/sections/$mouse_page.sh
-	if [ ! -e "$vm" ] && [ -f "$file" ]; then
+	if [ ! -e "$vm" ] && compgen -G "$dri/card*" >/dev/null && [ -f "$file" ]; then
 		{
 			grep '^#' "$file"
 			# shellcheck disable=SC2016 # the page expands $0 when it runs
