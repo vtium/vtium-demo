@@ -41,6 +41,7 @@
 import {
   aptRoutes, chooseCpus, chooseFlavour, dataDiskSpec, diskLock, fallBack, flavourFiles, largeFileUrl, netSpec,
 } from "./choose.js";
+import { forwardPointer } from "./pointer.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -467,8 +468,8 @@ async function start(site, sdk, files, plan) {
   }
 }
 
-// Draws each frame on the canvas and sends the keys typed on it to the
-// guest's keyboard.
+// Draws each frame on the canvas, and sends the keys typed on it to the
+// guest's keyboard and the mouse on it to the guest's pointer (pointer.js).
 function show(vm, sdk) {
   const screen = $("screen");
   const canvas = $("display");
@@ -539,6 +540,7 @@ function show(vm, sdk) {
   canvas.addEventListener("keyup", key(false));
   canvas.addEventListener("blur", () => vm.evdev?.releaseAll());
   canvas.addEventListener("pointerdown", () => canvas.focus());
+  forwardPointer(canvas, () => vm.evdev, sdk.domButtonToLinux);
 }
 
 main().catch((err) => fail(`The page failed: ${err.message}`));
