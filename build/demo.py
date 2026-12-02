@@ -553,7 +553,8 @@ def stage_boing(stage, src, inputs_dir, licence_rules, arch=flavours.ARM64):
 
 def root_packages(flavour):
     """The packages flavour's root installs on top of trixie-slim."""
-    return rootfs.PACKAGES + (rootfs.mesa(flavour.arch.debian) if flavour.mesa else ())
+    return rootfs.PACKAGES + (rootfs.mesa(flavour.arch.debian) if flavour.mesa else ()) + \
+        (rootfs.VM_PACKAGES if flavour.vm else ())
 
 
 def stage_root(stage, src, tree, pins, root_pins, inputs_dir, downloads, licence_rules, owners,

@@ -1,0 +1,6 @@
+# sudo's rule for the vtium demo's downloadable virtual machine: the demo
+# user runs any command as any user, with no password, so that a visitor can
+# install other programs with sudo apt install NAME. The builder gives this
+# file root as its owner and mode 0440, as visudo asks (build/root.py's
+# GUEST_MODES). Only the virtual machine's root has sudo and this rule.
+demo	ALL=(ALL:ALL) NOPASSWD: ALL

@@ -32,8 +32,13 @@ vtium build.
                without the link in the demo user's home that leads to the
                welcome; where the root holds the virtual machine's file, the
                welcome describes the virtual machine, its keyboard and its
-               download, and names no browser, and the things to try, which
-               every root shows, name no browser either
+               download, says that sudo apt install installs other programs
+               where the root has sudo, and names no browser, and the things
+               to try, which every root shows, name no browser either; on
+               the virtual machine's screen of 142 columns and 40 rows the
+               welcome fits, with the picture in six rows beside two columns
+               of greetings and the things to try as a table, which the
+               browser's roots and a narrower screen never get
     link       the builder stages the guest's link /home/demo/welcome, in
                the Debian root and in the virtual machine's, and it leads to
                the welcome
@@ -61,6 +66,18 @@ vtium build.
                machine's root alone; the DHCP script gives eth0 the lease's address,
                a default route through its first router and its name
                servers, and brings eth0 up with no address before a lease
+    sudo       guest-vm's rule gives the demo user every command with no
+               password, and guest-vm's /etc/hosts names the machine;
+               check_image.py's sudo check passes on them and on
+               sudo as root's setuid program, and fails without the rule,
+               on a rule that is not root's at 0440 or asks for a password,
+               on a sudo that is not setuid, and on hosts that leave out the
+               machine, whose name sudo would warn it cannot resolve; the distro check fails on a
+               browser's root with sudo or the rule; the modes check lets
+               sudo alone be setuid, in the VM's root alone; the boot check
+               types the line that checks sudo, and tells a welcome that
+               ends above the screen's last rows from one that reaches
+               them
     review     vtium-review says which guides run in the image and what the
                others need, refuses to run one that cannot, walks the pages
                that name vtium's acceptance font sets in the demo's, and
@@ -101,8 +118,10 @@ REPO = os.path.dirname(HERE)
 GUEST = os.path.join(REPO, "guest")
 sys.path.insert(0, os.path.join(REPO, "build"))
 sys.path.insert(0, HERE)
+import boot_vm  # noqa: E402
 import check_image  # noqa: E402
 import demo  # noqa: E402
+import flavours  # noqa: E402
 import gpu  # noqa: E402
 import erofs  # noqa: E402
 import root as rootfs  # noqa: E402
@@ -810,6 +829,104 @@ class WelcomeVmTest(unittest.TestCase):
         self.assertLessEqual(len(rows), 48)
 
 
+# vtium's answers on the virtual machine's screen of 1280x800 pixels, in the
+# default look: cells of 9x20 pixels, and 40 rows of 142 columns, as the
+# boot check's welcome.png showed them on QEMU's virtio-vga.
+VM_CELL = (b"\x1b[16t", b"\x1b[6;20;9t")
+VM_GRID = (b"\x1b[18t", b"\x1b[8;40;142t")
+
+
+class WelcomeVmScreenTest(unittest.TestCase):
+    """The welcome on the virtual machine's own screen: the picture and the
+    greetings take six rows, the things to try form a table, and the welcome
+    with its prompt fits 40 rows; and the sudo line."""
+
+    SUDO = "sudo apt install NAME installs other programs from Debian."
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.picture = os.path.join(self.tmp, "picture.png")
+        with open(self.picture, "wb") as f:
+            f.write(png(300, 200))
+
+    def root(self, vm=True, sudo=True):
+        root = system(tempfile.mkdtemp(dir=self.tmp), framebuffer="1280,800\n", vm=vm)
+        os.makedirs(os.path.join(root, "usr/bin"))
+        for name in ("apt-get", "sudo") if sudo else ("apt-get",):
+            with open(os.path.join(root, "usr/bin", name), "w") as f:
+                f.write("#!/bin/sh\n")
+            os.chmod(os.path.join(root, "usr/bin", name), 0o755)
+        os.makedirs(os.path.join(root, "usr/share/vtium-demo"), exist_ok=True)
+        shutil.copy(os.path.join(GUEST, "usr/share/vtium-demo/review-fonts.tsv"),
+                    os.path.join(root, "usr/share/vtium-demo"))
+        return root
+
+    def welcome(self, root, answers=(VM_CELL, VM_GRID)):
+        out = run_welcome_on_terminal(self.picture, root, answers=answers)
+        return out.replace(b"\x1b[16t\x1b[18t", b"")
+
+    def test_it_fits_the_vms_142_columns_and_40_rows(self):
+        apcs, rows = screen(self.welcome(self.root()))
+        for r in rows:
+            self.assertLessEqual(r["reach"], 142, r["text"])
+            self.assertEqual(r["overwritten"], "", r["text"])
+        # The last row is the prompt's; nothing scrolls off the top.
+        self.assertLessEqual(len(rows), 40)
+        self.assertEqual(rows[0]["text"].strip(), "Welcome to vtium")
+        self.assertTrue(apcs)
+
+    def test_the_picture_takes_six_rows_beside_two_columns_of_greetings(self):
+        apcs, rows = screen(self.welcome(self.root()))
+        keys = dict(kv.split("=") for kv in apcs[0][1:].split(";")[0].split(","))
+        self.assertEqual((keys["c"], keys["r"]), ("13", "6"))
+        with open(WELCOME, encoding="utf-8") as f:
+            greetings = re.findall(r"(?m)^\t'([^|']+)\|([^']+)'$",
+                                   f.read().split("greetings=(", 1)[1].split(")", 1)[0])
+        texts = [r["text"] for r in rows]
+        # Row 4 holds the first greeting and the seventh, and row 9 the sixth
+        # and the twelfth, each with its language's name.
+        for i, (greeting, lang) in enumerate(greetings):
+            self.assertEqual(texts[3 + i % 6].count(greeting + lang), 1, (greeting, texts[3 + i % 6]))
+        self.assertEqual(texts[9], "")
+
+    def test_the_things_to_try_form_a_table(self):
+        _, rows = screen(self.welcome(self.root()))
+        texts = [r["text"] for r in rows]
+        with open(THINGS, encoding="utf-8") as f:
+            things = f.read().splitlines()
+        first = texts.index("  vtium-gallery /usr/share/vtium-demo/pictures"
+                            "Shows two NASA photographs as images in the terminal.")
+        table = texts[first:first + 13]
+        self.assertEqual(table[2], "  vtium-demo-boing [--shell]"
+                         "Tribute to the Amiga Boing Ball demo by Dale Luck and R. J. Mical (1984).")
+        self.assertEqual(table[3], "q stops it. --shell: why it works, and a shell below; type exit to leave.")
+        self.assertEqual(table[-1], "  vtium-demo-helpShows this screen again.")
+        # Every character of the things to try, in their order, but for the
+        # spaces, which the table moves.
+        self.assertEqual("".join(table).replace(" ", ""), "".join(things).replace(" ", ""))
+        # Each row's description starts three columns past the widest
+        # command: the gallery's, with its folder.
+        out = self.welcome(self.root()).decode()
+        self.assertEqual(out.count(f"\x1b[{len('  vtium-gallery /usr/share/vtium-demo/pictures') + 3}G"),
+                         len(table))
+
+    def test_a_narrower_screen_or_the_browser_keeps_the_list(self):
+        with open(THINGS, "rb") as f:
+            things = f.read()
+        narrow = (b"\x1b[18t", b"\x1b[8;40;120t")
+        self.assertIn(things, self.welcome(self.root(), answers=(VM_CELL, narrow)))
+        self.assertIn(things, self.welcome(self.root(vm=False)))
+
+    def test_it_says_that_sudo_installs_other_programs(self):
+        _, rows = screen(self.welcome(self.root()))
+        texts = [r["text"] for r in rows]
+        at = texts.index("vtium-review offers its fonts: 81 MB from Debian's archive.")
+        self.assertEqual(texts[at + 1], self.SUDO)
+        self.assertNotIn(self.SUDO.encode(), self.welcome(self.root(sudo=False)))
+        self.assertNotIn(self.SUDO.encode(), self.welcome(self.root(vm=False)))
+
+
 class HelpTest(unittest.TestCase):
     """vtium-demo-help, run by the image's own shell where the machine has
     busybox, with the welcome's path pointed at a fake that prints its name
@@ -1247,6 +1364,127 @@ class VmInitTest(unittest.TestCase):
         self.assertEqual(check_image.check_distro(marked, None, label=rootfs.LABEL), [
             f"/{check_image.VIRTUAL_MACHINE} is the virtual machine's, so the welcome and vtium-review "
             "would describe the virtual machine in the browser"])
+
+
+SUDO_RULE = os.path.join(GUEST_VM, "etc/sudoers.d/demo")
+VM_HOSTS = os.path.join(GUEST_VM, "etc/hosts")
+
+
+class SudoTest(unittest.TestCase):
+    """guest-vm's sudo rule, check_image.py's sudo check, the browser's
+    roots without sudo, and the modes check's one setuid program."""
+
+    def image(self, rule_mode=0o440, sudo_mode=0o4755, rule=None, hosts=None):
+        return [
+            erofs.Entry(check_image.HOSTNAME, "file", 0o644, data=read(os.path.join(GUEST, "etc/hostname"))),
+            erofs.Entry(check_image.HOSTS, "file", 0o644, data=read(VM_HOSTS) if hosts is None else hosts),
+            erofs.Entry("usr/bin", "dir", 0o755),
+            erofs.Entry(check_image.SUDO, "file", sudo_mode, data=b"\x7fELF"),
+            erofs.Entry("etc/sudoers.d", "dir", 0o755),
+            erofs.Entry(check_image.SUDO_RULE, "file", rule_mode, data=read(SUDO_RULE) if rule is None else rule),
+        ]
+
+    def test_the_rule_gives_demo_every_command_with_no_password(self):
+        rules = [line for line in read(SUDO_RULE).decode().splitlines() if line and not line.startswith("#")]
+        self.assertEqual(rules, ["demo\tALL=(ALL:ALL) NOPASSWD: ALL"])
+
+    def test_the_sudo_check_passes_on_the_vms_rule(self):
+        self.assertEqual(check_image.check_sudo(self.image(), None, visudo=False), [])
+
+    def test_the_sudo_check_fails_without_the_rule(self):
+        entries = [e for e in self.image() if e.path != check_image.SUDO_RULE]
+        self.assertEqual(check_image.check_sudo(entries, None, visudo=False), [
+            f"the root has no /{check_image.SUDO_RULE}, the rule that gives the demo user root"])
+
+    def test_the_sudo_check_fails_on_a_rule_sudo_ignores_or_one_that_asks_a_password(self):
+        self.assertEqual(check_image.check_sudo(self.image(rule_mode=0o644), None, visudo=False), [
+            f"/{check_image.SUDO_RULE} is mode 0644, owner 0:0, not root's at 0440, so sudo ignores it"])
+        entries = self.image()
+        entries[-1].uid = 1000
+        self.assertEqual(len(check_image.check_sudo(entries, None, visudo=False)), 1)
+        for rule in (b"demo ALL=(ALL:ALL) ALL\n", b"# demo ALL=(ALL:ALL) NOPASSWD: ALL\n", b""):
+            self.assertEqual(check_image.check_sudo(self.image(rule=rule), None, visudo=False), [
+                f"/{check_image.SUDO_RULE} has no line that gives demo every command with no password: "
+                "demo ALL=(ALL:ALL) NOPASSWD: ALL"], rule)
+
+    def test_the_sudo_check_fails_on_a_sudo_that_is_not_setuid(self):
+        self.assertEqual(check_image.check_sudo(self.image(sudo_mode=0o755), None, visudo=False), [
+            f"/{check_image.SUDO} is not root's setuid program at mode 4755 (mode 0755, owner 0:0)"])
+        entries = [e for e in self.image() if e.path != check_image.SUDO]
+        self.assertEqual(check_image.check_sudo(entries, None, visudo=False), [
+            f"/{check_image.SUDO} is not root's setuid program at mode 4755 (missing)"])
+
+    def test_the_distro_check_fails_on_sudo_or_its_rule(self):
+        base = [erofs.Entry("usr", "dir", 0o755), erofs.Entry("usr/sbin", "dir", 0o755),
+                erofs.Entry("usr/sbin/init", "file", 0o755, data=b"#!/bin/sh\n"),
+                erofs.Entry("sbin", "link", 0o777, target="usr/sbin"),
+                erofs.Entry(rootfs.KW_DISTRO, "file", 0o644, data=(rootfs.DISTRO + "\n").encode()),
+                erofs.Entry(rootfs.KW_IMAGE, "file", 0o644, data=b"vtiumdemo-test\n")]
+        self.assertEqual(check_image.check_distro(base, None, label=rootfs.LABEL), [])
+        for e in self.image()[3::2]:
+            self.assertEqual(check_image.check_distro(base + [e], None, label=rootfs.LABEL), [
+                f"/{e.path} is the virtual machine's, and the browser's root gives the demo user no root"])
+
+    def test_the_modes_check_lets_sudo_alone_be_setuid_in_the_vm(self):
+        # The folders whose owners and modes the check expects, as the root
+        # has them.
+        base = [erofs.Entry(path, kind, mode, uid, gid) for path, (kind, mode, uid, gid)
+                in check_image.EXPECTED.items()]
+        self.assertEqual(check_image.check_modes(base, None), [])
+        sudo = base + [e for e in self.image() if e.path == check_image.SUDO]
+        self.assertEqual(check_image.check_modes(sudo, None, setuid=(check_image.SUDO,)), [])
+        self.assertEqual(check_image.check_modes(sudo, None),
+                         [f"/{check_image.SUDO} is setuid or setgid, mode 4755"])
+        other = base + [erofs.Entry("usr/bin/su", "file", 0o4755)]
+        self.assertEqual(check_image.check_modes(other, None, setuid=(check_image.SUDO,)),
+                         ["/usr/bin/su is setuid or setgid, mode 4755"])
+        for mode, uid in ((0o6755, 0), (0o4755, 1000)):
+            entries = base + [erofs.Entry(check_image.SUDO, "file", mode, uid)]
+            self.assertEqual(check_image.check_modes(entries, None, setuid=(check_image.SUDO,)),
+                             [f"/{check_image.SUDO} is setuid or setgid, mode {mode:04o}"])
+
+    def test_the_sudo_check_fails_on_hosts_that_leave_out_the_machine(self):
+        want = [f"/{check_image.HOSTS} does not name the machine 'vtium-demo' that /{check_image.HOSTNAME} "
+                "names, so sudo warns at each run that it cannot resolve it"]
+        for hosts in (b"127.0.0.1\tlocalhost\n", b"# 127.0.1.1\tvtium-demo\n", b"127.0.1.1\tlocalhost # vtium-demo\n",
+                      b"vtium-demo\n"):
+            self.assertEqual(check_image.check_sudo(self.image(hosts=hosts), None, visudo=False), want, hosts)
+        entries = [e for e in self.image() if e.path != check_image.HOSTS]
+        self.assertEqual(check_image.check_sudo(entries, None, visudo=False), want)
+        self.assertEqual(check_image.check_sudo(self.image(hosts=b"127.0.1.1 other vtium-demo\n"), None,
+                                                visudo=False), [])
+
+    def test_the_vm_root_alone_gets_the_sudo_check(self):
+        self.assertIn("sudo", check_image.default_checks(flavours.VM))
+        for flavour in (flavours.DEBIAN, flavours.GPU):
+            self.assertNotIn("sudo", check_image.default_checks(flavour))
+
+    def test_the_boot_check_types_the_login_and_the_sudo_line(self):
+        self.assertEqual(boot_vm.keys_for("demo\n"), [("d",), ("e",), ("m",), ("o",), ("ret",)])
+        keys = boot_vm.keys_for(boot_vm.SUDO)
+        self.assertEqual(len(keys), len(boot_vm.SUDO))
+        self.assertEqual(keys[boot_vm.SUDO.index("&")], ("shift", "7"))
+        self.assertEqual(keys[boot_vm.SUDO.index("|")], ("shift", "backslash"))
+        self.assertEqual(keys[boot_vm.SUDO.index("S0")], ("shift", "s"))
+        self.assertTrue(boot_vm.SUDO.startswith("(sudo -n true 2>&1 && "))
+        self.assertEqual(keys[boot_vm.SUDO.index(">")], ("shift", "dot"))
+        self.assertEqual([keys[boot_vm.SUDO.index(c)] for c in "()"], [("shift", "9"), ("shift", "0")])
+        self.assertEqual(boot_vm.SUDO_SAYS.findall(
+            b"[ 1.0] eth0: up\nsudo: unable to resolve host vtium-demo: Name or service not known\n"
+            + boot_vm.SUDO_OK.encode() + b"\n"),
+            [b"sudo: unable to resolve host vtium-demo: Name or service not known"])
+        self.assertEqual(boot_vm.SUDO_SAYS.findall(boot_vm.SUDO_OK.encode() + b"\n"), [])
+        with self.assertRaises(boot_vm.BootError):
+            boot_vm.keys_for("demo;")
+
+    def test_the_boot_check_tells_a_welcome_that_reaches_the_last_rows(self):
+        width, height = 16, 100
+        blank = (width, b"\0\0\0" * width * height)
+        self.assertTrue(boot_vm.blank_bottom(blank))
+        for y, fits in ((height - boot_vm.BLANK, False), (height - boot_vm.BLANK - 1, True), (height - 1, False)):
+            pixels = bytearray(blank[1])
+            pixels[(y * width + 5) * 3] = 200
+            self.assertEqual(boot_vm.blank_bottom((width, bytes(pixels))), fits, y)
 
 
 class DhcpTest(unittest.TestCase):
