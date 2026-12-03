@@ -28,8 +28,7 @@ The checks, all of them unless CHECK names some:
               by the group shadow
     review    the image's VT review files are vtium's tools/vt files that
               build/demo.py's REVIEW_FILES names, byte for byte, and no others,
-              and the page that vtium-review's mouse_page= names, which the
-              browser's roots skip for want of a mouse, is one of them
+              and the image has vtium-review
     lang      for each locale mode script in the image, the image's start
               script, given the script's language as vtium.demo.lang=, writes
               the keyboard layout and the LANG the script names
@@ -322,14 +321,8 @@ def check_review(entries, src):
         elif ours[rel] != theirs[rel]:
             failures.append(f"/{prefix}{rel} differs from vtium's tools/vt/{rel}")
     program = next((e for e in entries if e.path == REVIEW_PROGRAM and e.kind == "file"), None)
-    page = re.search(r"^mouse_page=([\w.-]+)$", program.data.decode("utf-8", "replace"), re.M) if program else None
-    if program is None:
+    if not any(e.path == REVIEW_PROGRAM and e.kind == "file" for e in entries):
         failures.append(f"the image has no /{REVIEW_PROGRAM}")
-    elif page is None:
-        failures.append(f"/{REVIEW_PROGRAM} names no mouse_page=")
-    elif f"sections/{page.group(1)}.sh" not in ours:
-        failures.append(f"/{REVIEW_PROGRAM}'s mouse_page={page.group(1)} is not one of the review's pages, "
-                        "so the browser's roots would walk the page that needs a mouse")
     return failures
 
 

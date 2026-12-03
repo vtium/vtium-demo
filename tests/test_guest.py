@@ -81,17 +81,14 @@ vtium build.
     review     vtium-review says which guides run in the image and what the
                others need, refuses to run one that cannot, walks the pages
                that name vtium's acceptance font sets in the demo's, and
-               gives the pass 8 seconds for each answer; in the GPU root,
-               which it knows by its DRM card, it walks the links page,
-               which needs a mouse, as a page that says the demo in the
-               browser has no mouse and exits 77, a skip, and in the Debian
-               root and the virtual machine's root as vtium wrote it;
+               gives the pass 8 seconds for each answer, and walks the links
+               page, which needs a mouse, as vtium wrote it in every root,
+               the GPU root with its DRM card included;
                in the virtual machine's root its offer of the fonts says
                they come from Debian's archive and names no browser;
                the builder takes the files of vtium's tools/vt that
                vtium-review runs, and check_image.py's review check fails on
-               one that differs, is missing or is not vtium's, and on a
-               mouse page that is not one of the review's pages
+               one that differs, is missing or is not vtium's
 """
 
 import base64
@@ -1092,63 +1089,29 @@ class ReviewTest(unittest.TestCase):
                   "# look-for: a dashed underline under the pointer.\n"
                   "# wrong-looks-like: no underline.\n"
                   "printf 'Move the mouse pointer over each word below.\\n'\n")
-    NO_MOUSE = "The demo in your browser has no mouse, but the downloadable virtual machine has one."
 
-    def walk_the_mouse_page(self):
-        """vtium-review's walk of the links page, with a common.inc whose
-        cannot_show prints its reason and exits 77, as vtium's does: the
-        page as the pass finds it, then what the page prints and its exit
-        status."""
+    def walk_the_links_page(self):
+        """vtium-review's walk of the links page: the page as the pass finds
+        it."""
         self.write("review/sections/80-links.sh", self.MOUSE_PAGE)
-        self.write("review/sections/common.inc",
-                   "cannot_show() { printf 'cannot show: %s\\n' \"$1\"; exit 77; }\n")
-        self.write("review/accept.sh", "#!/bin/bash\n"
-                   "cat \"$ACCEPT_PAGES/80-links.sh\"\n"
-                   "echo ---\n"
-                   "bash \"$ACCEPT_PAGES/80-links.sh\"\n"
-                   "echo \"status $?\"\n")
+        self.write("review/accept.sh", "#!/bin/bash\ncat \"$ACCEPT_PAGES/80-links.sh\"\n")
         run = self.run_review("80")
         self.assertEqual(run.returncode, 0, run.stderr)
-        page, out = run.stdout.split("---\n")
-        return page, out.splitlines()
+        return run.stdout
 
-    def gpu_card(self):
-        """The GPU root's graphics card: a DRM card under the root's
-        /dev/dri."""
+    def test_the_debian_root_walks_the_links_page_as_vtium_wrote_it(self):
+        os.makedirs(os.path.join(self.root, "dev/dri"), exist_ok=True)
+        self.assertEqual(self.walk_the_links_page(), self.MOUSE_PAGE)
+
+    def test_the_gpu_root_walks_the_links_page_as_vtium_wrote_it(self):
         os.makedirs(os.path.join(self.root, "dev/dri"), exist_ok=True)
         open(os.path.join(self.root, "dev/dri/card0"), "w").close()
+        self.assertEqual(self.walk_the_links_page(), self.MOUSE_PAGE)
 
-    def test_the_gpu_root_skips_the_page_that_needs_a_mouse(self):
-        self.gpu_card()
-        page, out = self.walk_the_mouse_page()
-        self.assertEqual(out, [f"cannot show: {self.NO_MOUSE}", "status 77"])
-        # The page keeps its guidance, which the pass shows.
-        self.assertIn("# look-for: a dashed underline under the pointer.\n", page)
-        self.assertIn("# wrong-looks-like: no underline.\n", page)
-        self.assertNotIn("Move the mouse", page)
-        # vtium's page itself is left as it is.
-        with open(os.path.join(self.review, "sections/80-links.sh")) as f:
-            self.assertEqual(f.read(), self.MOUSE_PAGE)
-
-    def test_the_debian_root_walks_the_page_that_needs_a_mouse(self):
-        # The launch page passes the mouse, and the Debian root has no
-        # graphics card, only unkernel's framebuffer.
-        os.makedirs(os.path.join(self.root, "dev/dri"), exist_ok=True)
-        page, out = self.walk_the_mouse_page()
-        self.assertEqual(page, self.MOUSE_PAGE)
-        self.assertEqual(out, ["Move the mouse pointer over each word below.", "status 0"])
-
-    def test_the_virtual_machine_walks_the_page_that_needs_a_mouse(self):
-        # Whatever graphics card the virtual machine has.
-        self.gpu_card()
+    def test_the_virtual_machine_walks_the_links_page_as_vtium_wrote_it(self):
         os.makedirs(os.path.join(self.root, "usr/share/vtium-demo"), exist_ok=True)
         shutil.copy(VIRTUAL_MACHINE, os.path.join(self.root, "usr/share/vtium-demo"))
-        page, out = self.walk_the_mouse_page()
-        self.assertEqual(page, self.MOUSE_PAGE)
-        self.assertEqual(out, ["Move the mouse pointer over each word below.", "status 0"])
-
-    def test_the_mouse_page_is_vtiums_links_page(self):
-        self.assertIn("\nmouse_page=80-links\n", read(REVIEW).decode())
+        self.assertEqual(self.walk_the_links_page(), self.MOUSE_PAGE)
 
     def test_in_the_virtual_machine_the_offer_names_debians_archive(self):
         import test_offer  # noqa: E402 # it imports this module
@@ -1182,10 +1145,6 @@ class ReviewTest(unittest.TestCase):
         entries = [erofs.Entry(f"{demo.REVIEW}/{rel}", "file", 0o644,
                               data=read(os.path.join(src, "tools/vt", rel)))
                    for rel in demo.review_files(src)]
-        self.write("review/sections/80-links.sh", self.MOUSE_PAGE)
-        entries.append(erofs.Entry(f"{demo.REVIEW}/sections/80-links.sh", "file", 0o644, data=b""))
-        os.makedirs(os.path.join(src, "tools/vt/sections"), exist_ok=True)
-        open(os.path.join(src, "tools/vt/sections/80-links.sh"), "w").close()
         entries.append(erofs.Entry(check_image.REVIEW_PROGRAM, "file", 0o755, data=read(REVIEW)))
         self.assertEqual(check_image.check_review(entries, src), [])
         changed = [erofs.Entry(e.path, e.kind, e.mode, data=e.data + b"x") if e.path.endswith("accept.sh") else e
@@ -1195,20 +1154,14 @@ class ReviewTest(unittest.TestCase):
         extra = entries + [erofs.Entry(f"{demo.REVIEW}/sections/99-new.sh", "file", 0o644, data=b"")]
         self.assertEqual(len(check_image.check_review(extra, src)), 1)
 
-    def test_review_check_fails_on_a_mouse_page_the_review_lacks(self):
+    def test_review_check_fails_on_an_image_without_the_review_program(self):
         src = os.path.join(self.tmp, "src")
-        self.write("review/sections/80-links.sh", self.MOUSE_PAGE)
         shutil.copytree(self.review, os.path.join(src, "tools/vt"))
         entries = [erofs.Entry(f"{demo.REVIEW}/{rel}", "file", 0o644,
                               data=read(os.path.join(src, "tools/vt", rel)))
                    for rel in demo.review_files(src)]
         program = erofs.Entry(check_image.REVIEW_PROGRAM, "file", 0o755, data=read(REVIEW))
         self.assertEqual(check_image.check_review(entries + [program], src), [])
-        renamed = [e for e in entries if not e.path.endswith("/80-links.sh")]
-        self.assertEqual(check_image.check_review(renamed + [program], src), [
-            f"the image has no /{demo.REVIEW}/sections/80-links.sh",
-            f"/{check_image.REVIEW_PROGRAM}'s mouse_page=80-links is not one of the review's pages, "
-            "so the browser's roots would walk the page that needs a mouse"])
         self.assertEqual(check_image.check_review(entries, src),
                          [f"the image has no /{check_image.REVIEW_PROGRAM}"])
 
