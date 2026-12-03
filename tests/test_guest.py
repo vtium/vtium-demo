@@ -92,9 +92,9 @@ vtium build.
                machine, whose name sudo would warn it cannot resolve; the distro check fails on a
                browser's root with sudo or the rule; the modes check lets
                sudo alone be setuid, in the VM's root alone; the boot check
-               types the line that checks sudo, and tells a welcome that
-               ends above the screen's last rows from one that reaches
-               them
+               types the line that checks sudo and the line that walks the
+               review's pages, and tells a welcome that ends above the
+               screen's last rows from one that reaches them
     review     vtium-review says which guides run in the image and what the
                others need, refuses to run one that cannot, walks the pages
                that name vtium's acceptance font sets in the demo's, and
@@ -1492,7 +1492,7 @@ class SudoTest(unittest.TestCase):
         for flavour in (flavours.DEBIAN, flavours.GPU):
             self.assertNotIn("sudo", check_image.default_checks(flavour))
 
-    def test_the_boot_check_types_the_login_and_the_sudo_line(self):
+    def test_the_boot_check_types_the_login_the_sudo_line_and_the_review(self):
         self.assertEqual(boot_vm.keys_for("demo\n"), [("d",), ("e",), ("m",), ("o",), ("ret",)])
         keys = boot_vm.keys_for(boot_vm.SUDO)
         self.assertEqual(len(keys), len(boot_vm.SUDO))
@@ -1502,6 +1502,10 @@ class SudoTest(unittest.TestCase):
         self.assertTrue(boot_vm.SUDO.startswith("(sudo -n true 2>&1 && "))
         self.assertEqual(keys[boot_vm.SUDO.index(">")], ("shift", "dot"))
         self.assertEqual([keys[boot_vm.SUDO.index(c)] for c in "()"], [("shift", "9"), ("shift", "0")])
+        keys = boot_vm.keys_for(boot_vm.REVIEW)
+        self.assertEqual(len(keys), len(boot_vm.REVIEW))
+        self.assertEqual(keys[boot_vm.REVIEW.index("_")], ("shift", "minus"))
+        self.assertEqual(keys[boot_vm.REVIEW.index("=")], ("equal",))
         self.assertEqual(boot_vm.SUDO_SAYS.findall(
             b"[ 1.0] eth0: up\nsudo: unable to resolve host vtium-demo: Name or service not known\n"
             + boot_vm.SUDO_OK.encode() + b"\n"),

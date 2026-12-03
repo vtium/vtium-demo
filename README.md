@@ -109,9 +109,10 @@ syslinux's installer is the one program from the builder's inputs that runs on t
 2. logs in as `demo` with keys sent through QEMU's machine protocol (QMP), and checks that the screen shows the welcome's picture, and that the welcome and the prompt end above the screen's last 36 pixel lines, two rows of the VM's cells, so nothing scrolled off the top.
 3. types `(sudo -n true 2>&1 && echo sudo -n true exits 0) | sudo -n tee /dev/ttyS0`, and checks that the serial console logs the line, with no message from sudo before it: sudo gives the demo user root with no password, and gives no warning.
 4. moves the pointer to the middle of the screen through the VMware mouse and turns the wheel once with Ctrl held, up and then down, and types `echo grid $(stty size) | sudo -n tee /dev/ttyS0` before and after each turn: turned up, the console has fewer rows and columns, and turned down, it has those it had.
-5. presses Ctrl+Alt+F2, and checks that tty2 shows the second vtium's login prompt.
+5. types `ACCEPT_NOPROMPT=1 vtium-review 50-cjk 70-emoji`, which walks the review's pages of CJK and of emoji with no questions, in the console's own font, vtium's default font set `cullet-mono`: the screen settles on each page, and the emoji page holds more than 256 colors, its emoji drawn in color.
+6. presses Ctrl+Alt+F2, and checks that tty2 shows the second vtium's login prompt.
 
-It writes the serial log and a picture of each screen to `OUT/vm-boot`: `login.png`, `welcome.png`, `sudo.png`, `zoom-in.png`, `zoom-out.png` and `tty2.png`.
+It writes the serial log and a picture of each screen to `OUT/vm-boot`: `login.png`, `welcome.png`, `sudo.png`, `zoom-in.png`, `zoom-out.png`, `review-cjk.png`, `review-emoji.png` and `tty2.png`.
 
 ### The virtual machine's downloads
 

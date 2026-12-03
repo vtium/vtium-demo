@@ -52,12 +52,18 @@ and its screen dumps:
    user types GRID, which writes the console's rows and columns to the
    serial console, before and after each turn, and the screen changes
    with each turn.
-5. Ctrl+Alt+F2 shows tty2, where the second vtium draws its login prompt:
+5. The demo user types REVIEW, which walks vtium's review pages of CJK
+   and of emoji with no questions, in the console's own font, vtium's
+   default font set cullet-mono: the screen settles on each page, the
+   emoji page holds more than TEXT_COLORS colors, its emoji drawn in
+   color, and a key after the last page ends the walk.
+6. Ctrl+Alt+F2 shows tty2, where the second vtium draws its login prompt:
    the screen settles on the same picture as tty1's prompt, and the serial
    console logs a second "Display" line.
 
 OUT receives the serial console's log and a PNG of each screen, login.png,
-welcome.png, sudo.png, zoom-in.png, zoom-out.png and tty2.png. The check
+welcome.png, sudo.png, zoom-in.png, zoom-out.png, review-cjk.png,
+review-emoji.png and tty2.png. The check
 prints each step and exits 1 at the first that fails.
 """
 
@@ -103,12 +109,18 @@ SUDO = f"(sudo -n true 2>&1 && echo {SUDO_OK}) | sudo -n tee /dev/ttyS0"
 # serial console, and the line it writes.
 GRID = "echo grid $(stty size) | sudo -n tee /dev/ttyS0"
 GRID_LINE = re.compile(rb"^grid (\d+) (\d+)\r?$", re.M)
-# QEMU's key codes for the characters SUDO and the login use: a letter or
-# digit is its own code, and these others are a key with or without Shift
-# on a US keyboard, as the virtual machine's layout is.
+# What the demo user types to walk the review's pages that draw CJK and
+# emoji in the console's own font, each page until a key, with no questions
+# and no record (vtium's tools/vt/accept.sh), and the name each page's
+# screen is saved under.
+REVIEW = "ACCEPT_NOPROMPT=1 vtium-review 50-cjk 70-emoji"
+REVIEW_PAGES = ("review-cjk", "review-emoji")
+# QEMU's key codes for the characters SUDO, REVIEW and the login use: a
+# letter or digit is its own code, and these others are a key with or
+# without Shift on a US keyboard, as the virtual machine's layout is.
 KEYS = {" ": ("spc",), "-": ("minus",), "/": ("slash",), ".": ("dot",), "&": ("shift", "7"),
         "|": ("shift", "backslash"), ">": ("shift", "dot"), "(": ("shift", "9"), ")": ("shift", "0"),
-        "$": ("shift", "4"), "\n": ("ret",)}
+        "$": ("shift", "4"), "_": ("shift", "minus"), "=": ("equal",), "\n": ("ret",)}
 # A line sudo writes, such as its warning that it cannot resolve the
 # machine's name.
 SUDO_SAYS = re.compile(rb"^sudo: [^\r\n]*", re.M)
@@ -410,7 +422,8 @@ def accelerator():
 
 def check(what, path, out):
     """Boots path, a disk, an OVA or a zip as what says, and checks the
-    login prompt, the welcome, sudo, the zoom and tty2."""
+    login prompt, the welcome, sudo, the zoom, the review's pages and
+    tty2."""
     accel = accelerator()
     size = None if what == "ova" else os.environ.get("SIZE") or DEFAULT_SIZE
     # TCG emulates every instruction, so it gets more time.
@@ -466,6 +479,7 @@ def check(what, path, out):
         print(f"ok: sudo gives demo root with no password, and says nothing: {SUDO_OK}")
 
         typed = zoom(qmp, out, typed, slow)
+        typed = review(qmp, out, typed, slow)
 
         qmp.keys("ctrl", "alt", "f2")
         tty2 = settled(qmp, out, "tty2", 30 * slow, unlike=(typed,))
@@ -510,6 +524,27 @@ def zoom(qmp, out, screen, slow):
                         f"columns, not the {before} it had")
     print(f"ok: Ctrl with the wheel zooms: {rows} rows of {columns} columns, {turned['zoom-in'][0]} rows of "
           f"{turned['zoom-in'][1]} turned up, and {rows} of {columns} again turned down")
+    return screen
+
+
+def review(qmp, out, screen, slow):
+    """Step 5: the review's pages of CJK and of emoji show in turn, the
+    emoji in color, and a key after the last ends the walk. Returns the
+    last screen."""
+    for keys in keys_for(REVIEW + "\n"):
+        qmp.keys(*keys)
+    pages = []
+    for name in REVIEW_PAGES:
+        screen = settled(qmp, out, name, 30 * slow, unlike=(screen,))
+        pages.append(screen)
+        qmp.keys("spc")
+    cjk, emoji = pages
+    if colors(emoji) <= TEXT_COLORS:
+        raise BootError(f"the review's emoji page holds {colors(emoji)} colors, no more than a screen of "
+                        f"text's {TEXT_COLORS}, so its emoji are not drawn in color")
+    screen = settled(qmp, out, "review-end", 30 * slow, unlike=(emoji,))
+    print(f"ok: the review's CJK page ({colors(cjk)} colors) and emoji page ({colors(emoji)} colors) show "
+          "in the default font set")
     return screen
 
 
