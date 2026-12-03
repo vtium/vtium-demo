@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/busybox sh
 # vtium-demo-video: plays the demo's ray-traced loop in this terminal.
 #
 #   vtium-demo-video          play until a key is pressed
@@ -15,9 +15,12 @@
 # picture, shows the cursor again, puts the terminal's modes back, and says
 # how many frames it showed a second.
 #
-# busybox sh's read takes -t with a fraction of a second, -d and -n, and
-# the info file is the image's.
-# shellcheck disable=SC3045,SC1091
+# The script runs under busybox's sh, whose read takes -t with a fraction of
+# a second, -d and -n. The roots' /bin/sh is Debian's dash, whose read takes
+# -r alone and stops at the first -t with "read: Illegal option -t". Every
+# root has busybox-static's /usr/bin/busybox, which is also its init.
+# ShellCheck reads the script as sh, and the info file is the image's.
+# shellcheck shell=sh disable=SC3045,SC1091
 set -u
 
 dir=/usr/share/vtium-demo/video

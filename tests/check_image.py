@@ -47,6 +47,11 @@ The checks, all of them unless CHECK names some:
               built for this machine, runs its own
     init      each program busybox init's table, /etc/inittab, starts is a
               program in the image
+    scripts   each of the demo's scripts from guest/ and guest-vm/ names in
+              its #! line a program the image holds, and a script whose read
+              takes an option besides -r, such as -t, -d or -n, runs under
+              busybox or bash, whose read takes them: the roots' /bin/sh is
+              Debian's dash, whose read takes -r alone
     distro    the browser's roots: its label is kwroot, /sbin/init leads to
               a program, it holds nothing under /usr/lib/kw, where
               unkernel's base puts its own layer, and /usr/lib/kw-distro and
@@ -518,6 +523,63 @@ def check_init(entries, _src):
     return failures
 
 
+# The folders of the demo's own files, which build/demo.py stages in the
+# roots.
+GUEST_FOLDERS = tuple(os.path.join(demo.REPO, f) for f in ("guest", demo.GUEST_VM))
+# A read and the words after it, up to the end of its command.
+READ = re.compile(r"(?:^|[\s;&|(!])read\s+([^;&|<>\n]*)")
+# The shells whose read takes -t, -d and -n: busybox's sh and bash.
+READ_SHELLS = ("busybox", "bash")
+
+
+def guest_paths():
+    """The paths in a root of the demo's files from guest/ and guest-vm/."""
+    paths = set()
+    for top in GUEST_FOLDERS:
+        for dirpath, _, filenames in os.walk(top):
+            paths.update(os.path.relpath(os.path.join(dirpath, n), top).replace(os.sep, "/") for n in filenames)
+    return paths
+
+
+def shell_reads(text):
+    """The numbers of the lines of a shell script whose read takes an option
+    besides -r, which POSIX's read alone takes."""
+    lines = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        for m in READ.finditer(line):
+            if any(re.fullmatch(r"-[A-Za-z]+", w) and set(w[1:]) - {"r"} for w in m[1].split()):
+                lines.append(n)
+                break
+    return lines
+
+
+def check_scripts(entries, _src):
+    """Each of the demo's scripts names a program the image holds in its #!
+    line, and one whose read takes -t, -d or -n runs under busybox or bash.
+    vtium-demo-video's #! line named /bin/sh, the roots' dash, which stopped
+    it at its first read -t with "read: Illegal option -t"."""
+    by_path = {e.path: e for e in entries}
+    failures = []
+    for path in sorted(guest_paths()):
+        e = by_path.get(path)
+        if e is None or e.kind != "file" or not e.data.startswith(b"#!"):
+            continue
+        text = e.data.decode("utf-8", "replace")
+        words = text.splitlines()[0][2:].split()
+        program = lookup(by_path, words[0].lstrip("/")) if words else None
+        if program is None or program.kind != "file" or not program.mode & 0o111:
+            failures.append(f"/{path} runs under {words[0] if words else 'nothing'}, which is no program in the image")
+            continue
+        shell = posixpath.basename(program.path)
+        reads = shell_reads(text)
+        if reads and shell not in READ_SHELLS:
+            failures.append(f"/{path} runs under {words[0]}, which is {shell}, and its read on line "
+                            f"{', '.join(map(str, reads))} takes an option that only busybox's sh and bash take")
+    return failures
+
+
 def check_distro(entries, _src, label=None):
     """The Debian root carries what unkernel's base needs of a distribution's
     root, none of the base's own files, and not the virtual machine's
@@ -972,7 +1034,7 @@ def root_entries(image):
 CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_machine,
           "texts": check_texts, "modes": check_modes, "review": check_review, "lang": check_lang,
           "welcome": check_welcome, "config": check_config, "init": check_init,
-          "distro": check_distro, "vm": check_vm, "sudo": check_sudo, "apt": check_apt,
+          "scripts": check_scripts, "distro": check_distro, "vm": check_vm, "sudo": check_sudo, "apt": check_apt,
           "sources": check_sources,
           "mesa": check_mesa, "reviewfonts": check_reviewfonts,
           "reviewconf": check_reviewconf}
