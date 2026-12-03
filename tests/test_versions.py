@@ -7,7 +7,9 @@ the vtium the live site runs, with no network.
                the vtium the live site runs, which a commit's git describe
                can name: alpha.13 is not newer than alpha.13-322-g..., and
                alpha.14 is
-    live       the vtium a site's site.json names, which make site writes
+    live       the vtium a site's site.json names, which make site writes,
+               and never the release that holds the virtual machine's
+               files, such as the prerelease preview
 """
 
 import io
@@ -103,6 +105,15 @@ class LiveTest(unittest.TestCase):
         got, cli = self.live({"vtium": {"tag": PREVIEW, "commit": SHA}})
         self.assertEqual(got, PREVIEW)
         self.assertEqual(cli, (0, PREVIEW))
+
+    def test_the_virtual_machines_release_is_not_the_vtium_the_site_runs(self):
+        for vm in ({"release": "preview"}, {"release": "v0.1.0-alpha.14"}):
+            with self.subTest(vm=vm):
+                got, cli = self.live({"vtium": {"tag": PREVIEW, "commit": SHA}, "vm": vm})
+                self.assertEqual(got, PREVIEW)
+                self.assertEqual(cli, (0, PREVIEW))
+                got, cli = self.live({"vtium": {"tag": None, "commit": SHA}, "vm": vm})
+                self.assertEqual((got, cli), ("", (0, "")))
 
     def test_a_site_that_names_no_vtium_gives_nothing(self):
         for manifest in ({"vtium": {"tag": None, "commit": SHA}}, {}):

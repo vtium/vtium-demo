@@ -11,6 +11,13 @@ name: release
 # deploys the launch page with them, and publishes no release. The page
 # names that vtium by its git describe, such as
 # v0.1.0-alpha.13-322-g9318fef4b.
+#
+# Each run also builds the downloadable virtual machine, an OVA and a QEMU
+# zip, boots both on the runner's KVM, and has GitHub attest each file's
+# build provenance. A release carries the two files and SHA256SUMS-vm beside
+# the roots. A run that builds a commit publishes them instead as the
+# rolling prerelease preview, whose files each such run replaces. The launch
+# page links them where they are published.
 on:
   schedule:
     - cron: '41 5 * * *'
@@ -74,6 +81,8 @@ jobs:
       # skip; every vtium alpha is a prerelease. The watcher stops without
       # building when vtium-demo already has a release of that name. A tag
       # named by hand or by the event must be a published vtium release.
+      # It reads vVERSION, so vtium-demo's own prerelease preview, which
+      # holds the virtual machine of a commit, is never taken for one.
       # build/demo.py builds a release's aarch64 tree through INSTALL_TARGET
       # from alpha.14 on, and through X86_TARGET before that.
       #
@@ -163,7 +172,10 @@ jobs:
   # image for each flavour, whose images must be the same bytes as make
   # check's. It hands the images, their licence lists and SHA256SUMS on as
   # the artifact vtium-demo-TAG or vtium-demo-COMMIT, and names the vtium it
-  # built by its git describe.
+  # built by its git describe. It also builds the virtual machine and hands
+  # its two files and SHA256SUMS-vm on as the artifact that its output
+  # vm-artifact names, and ci.yml's job vm-boot boots both files, so build
+  # succeeds only when they boot to vtium's welcome.
   build:
     needs: find
     if: needs.find.outputs.build == 'true'
@@ -175,17 +187,48 @@ jobs:
       commit: ${{ needs.find.outputs.commit }}
       artifact: true
 
-  # The boot check joins here (ADR-1511 D1, D4): a job that needs build, boots
-  # the artifact's images on the pinned unkernel and fails unless vtium draws
-  # its first frame. The release and pages jobs below then need it as well
-  # as build, so no image that fails to boot is published or deployed.
+  # The boot check of the roots joins here (ADR-1511 D1, D4): a job that
+  # needs build, boots the artifact's images on the pinned unkernel and
+  # fails unless vtium draws its first frame. The release and pages jobs
+  # below then need it as well as build, so no image that fails to boot is
+  # published or deployed.
+
+  # GitHub's build provenance attestation of each of the virtual machine's
+  # files, which gh attestation verify FILE -R vtium/vtium-demo checks: a
+  # signed statement of the file's SHA-256 and the repository, commit,
+  # workflow and run that built it. This job alone may mint the token and
+  # write the attestations, and it runs none of the build's code.
+  attest:
+    needs: [find, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.vm-artifact }}
+          path: vm
+
+      - name: Check the files against SHA256SUMS-vm
+        working-directory: vm
+        run: |
+          ls -l
+          sha256sum -c SHA256SUMS-vm
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            vm/vtium-demo-vm-x86_64.ova
+            vm/vtium-demo-vm-x86_64-qemu.zip
 
   # The vtium-demo release, named for vtium's tag and a prerelease when
   # vtium's is. Its tag names the vtium-demo commit that built the images.
   # A run that builds a commit publishes no release. This job alone may
   # write, and it runs none of the build's code.
   release:
-    needs: [find, build]
+    needs: [find, build, attest]
     if: needs.find.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
@@ -195,12 +238,17 @@ jobs:
         with:
           name: vtium-demo-${{ needs.find.outputs.tag }}
           path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.vm-artifact }}
+          path: release
 
-      - name: Check the files against SHA256SUMS
+      - name: Check the files against SHA256SUMS and SHA256SUMS-vm
         working-directory: release
         run: |
           ls -l
           sha256sum -c SHA256SUMS
+          sha256sum -c SHA256SUMS-vm
 
       - name: Publish the release
         env:
@@ -217,7 +265,15 @@ jobs:
           - \`licences-debian.tsv\`: the Debian root's licence list, which names every file's licence and where its source is. The Debian root carries it as \`/usr/share/vtium-demo/licences.tsv\`.
           - \`vtium-demo-gpu-aarch64.erofs\`: the GPU root, the same root with trixie's Mesa, in which vtium draws with its GPU path through Mesa's virgl driver.
           - \`licences-gpu.tsv\`: the GPU root's licence list, Mesa's packages included. The GPU root carries it as \`/usr/share/vtium-demo/licences.tsv\`.
-          - \`SHA256SUMS\`: the SHA-256 of each file.
+          - \`SHA256SUMS\`: the SHA-256 of each file above.
+
+          The downloadable virtual machine, Debian 13 for x86-64 with vtium on two VTs, which runs offline on your own computer. The run booted both files to vtium's welcome under KVM.
+
+          - \`vtium-demo-vm-x86_64.ova\`: the virtual machine for VirtualBox and VMware.
+          - \`vtium-demo-vm-x86_64-qemu.zip\`: the virtual machine for QEMU, with \`run-qemu.sh\` and \`run-qemu.bat\` to start it, and its licence lists.
+          - \`SHA256SUMS-vm\`: the SHA-256 of each of the two files.
+
+          GitHub attests the build provenance of each of the two files: \`gh attestation verify FILE -R $GITHUB_REPOSITORY\` checks a downloaded one.
 
           The run that built them: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
           EOF
@@ -226,7 +282,58 @@ jobs:
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "vtium-demo for vtium $TAG" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" \
             vtium-demo-debian-aarch64.erofs licences-debian.tsv \
-            vtium-demo-gpu-aarch64.erofs licences-gpu.tsv SHA256SUMS
+            vtium-demo-gpu-aarch64.erofs licences-gpu.tsv SHA256SUMS \
+            vtium-demo-vm-x86_64.ova vtium-demo-vm-x86_64-qemu.zip SHA256SUMS-vm
+
+  # The rolling prerelease preview, which holds the virtual machine of the
+  # last run that built a vtium commit: the run deletes the previous
+  # preview and its tag, and publishes the new files under a new tag at this
+  # commit. Its notes name that vtium by its git describe. It publishes none
+  # of the roots, which the launch page serves itself. Like release, this
+  # job alone may write, and it runs none of the build's code.
+  preview:
+    needs: [find, build, attest]
+    if: needs.find.outputs.commit != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.vm-artifact }}
+          path: preview
+
+      - name: Check the files against SHA256SUMS-vm
+        working-directory: preview
+        run: |
+          ls -l
+          sha256sum -c SHA256SUMS-vm
+
+      - name: Publish the preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.find.outputs.commit }}
+          DESCRIBE: ${{ needs.build.outputs.describe }}
+        working-directory: preview
+        run: |
+          test -n "$DESCRIBE"
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          The downloadable virtual machine of vtium $DESCRIBE, the commit [$COMMIT](https://github.com/vtium/vtium/commit/$COMMIT), which no vtium release holds yet: Debian 13 for x86-64 with vtium on two VTs, which runs offline on your own computer. vtium-demo built it at $GITHUB_SHA, and the run booted both files to vtium's welcome under KVM. The next run by hand that builds a vtium commit replaces these files.
+
+          - \`vtium-demo-vm-x86_64.ova\`: the virtual machine for VirtualBox and VMware.
+          - \`vtium-demo-vm-x86_64-qemu.zip\`: the virtual machine for QEMU, with \`run-qemu.sh\` and \`run-qemu.bat\` to start it, and its licence lists.
+          - \`SHA256SUMS-vm\`: the SHA-256 of each of the two files.
+
+          GitHub attests the build provenance of each of the two files: \`gh attestation verify FILE -R $GITHUB_REPOSITORY\` checks a downloaded one.
+
+          The run that built them: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          EOF
+          if gh release view preview -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete preview -R "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          fi
+          gh release create preview -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "vtium-demo preview for vtium $DESCRIBE" --notes-file "$RUNNER_TEMP/notes.md" \
+            vtium-demo-vm-x86_64.ova vtium-demo-vm-x86_64-qemu.zip SHA256SUMS-vm
 
   # The launch page on GitHub Pages (ADR-1511 D4, D5, D6, D7): make site
   # assembles page/ at this commit, unkernel's pinned kernels and page code,
@@ -235,13 +342,16 @@ jobs:
   # a workflow's own token publishes starts no other workflow. After a tag's
   # build it needs the release, so the boot check that release will need
   # also comes before the deploy; after a commit's build, which publishes no
-  # release, it needs the build alone. It deploys only when find says to.
-  # It runs vtium-demo's site assembly and none of the image build's code.
+  # release, it needs the preview. Either way the page links the virtual
+  # machine's files only once they are published. It deploys only when find
+  # says to. It runs vtium-demo's site assembly and none of the image
+  # build's code.
   pages:
-    needs: [find, build, release]
+    needs: [find, build, release, preview]
     if: >-
       !cancelled() && needs.build.result == 'success' && needs.find.outputs.deploy == 'true' &&
-      (needs.release.result == 'success' || (needs.release.result == 'skipped' && needs.find.outputs.commit != ''))
+      ((needs.find.outputs.tag != '' && needs.release.result == 'success') ||
+       (needs.find.outputs.commit != '' && needs.preview.result == 'success'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -259,14 +369,22 @@ jobs:
         with:
           name: vtium-demo-${{ needs.find.outputs.tag || needs.find.outputs.commit }}
           path: ${{ runner.temp }}/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.vm-artifact }}
+          path: ${{ runner.temp }}/vm
 
       # make site checks the files against SHA256SUMS and unkernel's files
       # against build/unkernel.tsv, and stops on any that differ. The page
       # names the vtium it runs: the release's tag, or the commit's git
-      # describe, which the guard of a later daily run reads back.
+      # describe, which the guard of a later daily run reads back. It links
+      # the virtual machine's files, checked against SHA256SUMS-vm, in the
+      # release of that tag, or in the prerelease preview after a commit's
+      # build.
       - name: Assemble the site
         env:
           VTIUM: ${{ needs.find.outputs.tag || needs.build.outputs.describe }}
+          VM_RELEASE: ${{ needs.find.outputs.tag || 'preview' }}
           # Where the page fetches the large files from, the roots and the
           # copy of Debian: ./, this site, or an https address ending in /
           # that serves the same files at the same paths, such as a
@@ -275,7 +393,8 @@ jobs:
           LARGE_FILES: ./
         run: |
           test -n "$VTIUM"
-          make site IMAGE="$RUNNER_TEMP/release" SITE="$RUNNER_TEMP/site" OUT="$RUNNER_TEMP/out" VTIUM_TAG="$VTIUM" LARGE_FILES="$LARGE_FILES"
+          make site IMAGE="$RUNNER_TEMP/release" SITE="$RUNNER_TEMP/site" OUT="$RUNNER_TEMP/out" VTIUM_TAG="$VTIUM" LARGE_FILES="$LARGE_FILES" \
+            VM="$RUNNER_TEMP/vm" VM_RELEASE="$VM_RELEASE"
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
