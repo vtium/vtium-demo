@@ -42,14 +42,17 @@ a Command Prompt in this folder and run run-qemu.bat start. It uses the
 Windows Hypervisor Platform where that Windows feature is turned on, and
 else emulates the PC, which is much slower.
 
-The machine's screen is 1280x800. --size after start sets another size, in
-pixels, and vtium fills it:
+The machine's screen is 1920x1080, and QEMU's window is as large. Where
+your screen is smaller, --size after start sets a smaller size, in pixels,
+and vtium fills it:
 
-  ./run-qemu.sh start --size 1920x1080
-  run-qemu.bat start --size 1920x1080
+  ./run-qemu.sh start --size 1366x768
+  run-qemu.bat start --size 1280x720
 
 The common sizes are 1024x768, 1280x720, 1366x768, 1920x1080 and
-2560x1440, and any size from 32x32 to 8192x8192 works too.
+2560x1440, and any size from 32x32 to 8192x8192 works too. Zoom To Fit, in
+the View menu of QEMU's window, scales the screen to fit the window
+instead.
 
 Options after these go to QEMU, such as "-m 4096" for 4 GiB of memory:
 ./run-qemu.sh start -m 4096. QEMU=PATH before ./run-qemu.sh names another
@@ -65,6 +68,9 @@ sudo runs a command as root without asking for a password, such as
 "sudo apt install htop". The second VT has a vtium of its own, which
 Ctrl+Alt+F2 shows where QEMU's window passes the keys on to the machine.
 The keyboard layout is English (US).
+
+Ctrl with the mouse wheel makes the text larger or smaller, and so do
+vtium's keys Ctrl+= and Ctrl+-. The size lasts until you log out.
 
 The machine reaches the network through QEMU's user networking, as a program
 on your computer does, and nothing outside reaches into it. apt installs

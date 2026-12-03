@@ -18,16 +18,18 @@
 # The lines on the system, its keyboard and the download describe the
 # browser's roots, or the downloadable virtual machine where ROOT holds
 # /usr/share/vtium-demo/virtual-machine, which only the VM's root has.
-# There a line also says that sudo apt install installs other programs,
-# where the root has sudo.
+# There a line also says how to make the text larger or smaller, with Ctrl
+# and the mouse wheel or vtium's zoom keys, and a line says that sudo apt
+# install installs other programs, where the root has sudo.
 #
 # The virtual machine's screen is wider and shorter than the browser's: at
-# 1280x800 pixels, in the default look's cells of 9x20, it has 142 columns
-# and 40 rows, where the browser's has 128 columns and 48 rows. So in the
-# virtual machine the picture takes six rows, half the browser's, with the
-# greetings in two columns of six beside it, and on a screen of at least 120
-# columns each command to try stands beside its description. The welcome
-# then takes 36 rows with the prompt, and fits 40.
+# 1280x720 pixels, the smallest size its scripts' help names, in its look's
+# cells of 8x18 (guest-vm/etc/vtium/vtium.conf), it has 160 columns and 40
+# rows, where the browser's has 128 columns and 48 rows. So in the virtual
+# machine the picture takes six rows, half the browser's, with the greetings
+# in two columns of six beside it, and on a screen of at least 121 columns
+# each command to try stands beside its description. The welcome then takes
+# 37 rows with the prompt, and fits 40.
 #
 # The picture goes to vtium in the kitty graphics protocol, as vtium-gallery
 # sends one: the PNG file as it is, in base64 chunks of 4096 bytes, with the
@@ -192,6 +194,10 @@ else
 fi
 printf '%s\n' "$system"
 [ -n "$screen" ] && printf '%s\n' "$screen."
+# vtium zooms with Ctrl and the wheel, Ctrl+= and Ctrl+- (vtium's
+# docs/keys.md and docs/fonts.md); in the browser, Ctrl with the wheel
+# zooms the page.
+[ -n "$vm" ] && printf '%s\n' 'Ctrl with the mouse wheel, or Ctrl+= and Ctrl+-, makes text larger or smaller.'
 printf '%s\n' "$keyboard"
 # The download of the review's fonts: the list's size row, in megabytes of
 # 1,000,000 bytes.

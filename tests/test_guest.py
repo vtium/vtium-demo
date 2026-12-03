@@ -34,14 +34,21 @@ vtium build.
                welcome describes the virtual machine, its keyboard and its
                download, says that sudo apt install installs other programs
                where the root has sudo, and names no browser, and the things
-               to try, which every root shows, name no browser either; on
-               the virtual machine's screen of 142 columns and 40 rows the
-               welcome fits, with the picture in six rows beside two columns
-               of greetings and the things to try as a table, which the
+               to try, which every root shows, name no browser either; a
+               line says that Ctrl with the mouse wheel, Ctrl+= and Ctrl+-
+               make text larger or smaller, in the virtual machine alone; on
+               the virtual machine's screen of 160 columns and 40 rows, its
+               scripts' smallest size in its look's 8x18 cells, the welcome
+               fits, with the picture in six rows beside two columns of
+               greetings and the things to try as a table, which the
                browser's roots and a narrower screen never get
     link       the builder stages the guest's link /home/demo/welcome, in
                the Debian root and in the virtual machine's, and it leads to
                the welcome
+    vmconf     guest-vm's vtium.conf is guest's but for its first
+               paragraph and the head's look, noto-large, at 13 points in
+               the virtual machine and 14 in the browser's roots, and the
+               builder stages each in its own root
     help       vtium-demo-help runs the welcome with no arguments, as
                /etc/profile does, the welcome's things to try name it, and
                the builder stages it from guest/ so that the image holds it
@@ -765,6 +772,51 @@ class WelcomeLinkTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(self.stage(GUEST_VM).path(check_image.VIRTUAL_MACHINE)))
 
 
+class VmConfTest(unittest.TestCase):
+    """guest-vm's vtium.conf, the virtual machine's, against guest's, the
+    browser roots'."""
+
+    VM_CONF = os.path.join(REPO, "guest-vm", check_image.VTIUM_CONF)
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def without_the_vms_own(self, text):
+        """text's paragraphs, but for the first paragraph of its first
+        comment and the comment and font-size of the look noto-large."""
+        blocks = text.split("\n\n")
+        blocks[0] = blocks[0].split("\n#\n", 1)[1]
+        [at] = [n for n, b in enumerate(blocks) if "\n[look noto-large]\n" in b]
+        blocks[at] = [line for line in blocks[at].splitlines()
+                      if not line.startswith("#") and not line.startswith("font-size")]
+        return blocks
+
+    def size(self, text):
+        """The font-size of the look noto-large, which the head uses."""
+        self.assertIn("\n[head demo]\nlook = noto-large\n", text)
+        return re.search(r"\n\[look noto-large\]\n(?:[^[\n].*\n)*?font-size = (\S+)\n", text).group(1)
+
+    def test_it_is_the_guests_but_for_the_heads_size(self):
+        self.assertEqual(self.without_the_vms_own(self.read(self.VM_CONF)),
+                         self.without_the_vms_own(self.read(VTIUM_CONF)),
+                         "guest-vm/etc/vtium/vtium.conf differs from guest/'s in more than the look noto-large's "
+                         "size and comment; make the change in both")
+
+    def test_the_head_is_13_points_in_the_vm_and_14_in_the_browser(self):
+        self.assertEqual(self.size(self.read(self.VM_CONF)), "13")
+        self.assertEqual(self.size(self.read(VTIUM_CONF)), "14")
+
+    def test_each_root_gets_its_own(self):
+        for overlay, want in ((None, VTIUM_CONF), (GUEST_VM, self.VM_CONF)):
+            tmp = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, tmp)
+            stage = demo.Stage(test_root.debian_root(tmp))
+            rootfs.stage_guest(stage, GUEST, overlay=overlay)
+            self.assertEqual(self.read(stage.path(check_image.VTIUM_CONF)), self.read(want), overlay)
+        self.assertEqual(stat.S_IMODE(os.stat(self.VM_CONF).st_mode), 0o644)
+
+
 def posix_join(base, target):
     """Where the link target in the folder base leads, as a path."""
     return posixpath.normpath(posixpath.join(base, target))
@@ -776,6 +828,7 @@ class WelcomeVmTest(unittest.TestCase):
 
     DEMO_CPU = "This demo runs Debian 13 in a virtual machine, where vtium draws on the CPU."
     KEYBOARD = "The keyboard layout is English (US)."
+    ZOOM = "Ctrl with the mouse wheel, or Ctrl+= and Ctrl+-, makes text larger or smaller."
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -800,7 +853,7 @@ class WelcomeVmTest(unittest.TestCase):
     def test_it_describes_the_virtual_machine(self):
         texts = self.texts(self.welcome())
         at = texts.index(self.DEMO_CPU)
-        self.assertEqual(texts[at + 1:at + 3], ["Its screen is 1024×912 pixels.", self.KEYBOARD])
+        self.assertEqual(texts[at + 1:at + 4], ["Its screen is 1024×912 pixels.", self.ZOOM, self.KEYBOARD])
 
     def test_it_names_the_download_from_debians_archive(self):
         texts = self.texts(self.welcome(apt=True))
@@ -817,6 +870,8 @@ class WelcomeVmTest(unittest.TestCase):
         self.assertIn(WelcomeScreenTest.DEMO_CPU, texts)
         self.assertIn(WelcomeScreenTest.KEYBOARD, texts)
         self.assertNotIn(b"virtual machine", out)
+        # In the browser, Ctrl with the wheel zooms the page.
+        self.assertNotIn(b"mouse wheel", out)
 
     def test_it_fits_80_columns_and_the_screens_48_rows(self):
         _, rows = screen(self.welcome(apt=True))
@@ -826,17 +881,18 @@ class WelcomeVmTest(unittest.TestCase):
         self.assertLessEqual(len(rows), 48)
 
 
-# vtium's answers on the virtual machine's screen of 1280x800 pixels, in the
-# default look: cells of 9x20 pixels, and 40 rows of 142 columns, as the
-# boot check's welcome.png showed them on QEMU's virtio-vga.
-VM_CELL = (b"\x1b[16t", b"\x1b[6;20;9t")
-VM_GRID = (b"\x1b[18t", b"\x1b[8;40;142t")
+# vtium's answers on the virtual machine's screen of 1280x720 pixels, the
+# smallest size its scripts' help names, in its look (guest-vm's
+# vtium.conf): cells of 8x18 pixels, and 40 rows of 160 columns, as vtium
+# drew them on QEMU's virtio-vga.
+VM_CELL = (b"\x1b[16t", b"\x1b[6;18;8t")
+VM_GRID = (b"\x1b[18t", b"\x1b[8;40;160t")
 
 
 class WelcomeVmScreenTest(unittest.TestCase):
     """The welcome on the virtual machine's own screen: the picture and the
     greetings take six rows, the things to try form a table, and the welcome
-    with its prompt fits 40 rows; and the sudo line."""
+    with its prompt fits the 40 rows of 1280x720; and the sudo line."""
 
     SUDO = "sudo apt install NAME installs other programs from Debian."
 
@@ -848,7 +904,7 @@ class WelcomeVmScreenTest(unittest.TestCase):
             f.write(png(300, 200))
 
     def root(self, vm=True, sudo=True):
-        root = system(tempfile.mkdtemp(dir=self.tmp), framebuffer="1280,800\n", vm=vm)
+        root = system(tempfile.mkdtemp(dir=self.tmp), framebuffer="1280,720\n", vm=vm)
         os.makedirs(os.path.join(root, "usr/bin"))
         for name in ("apt-get", "sudo") if sudo else ("apt-get",):
             with open(os.path.join(root, "usr/bin", name), "w") as f:
@@ -863,15 +919,19 @@ class WelcomeVmScreenTest(unittest.TestCase):
         out = run_welcome_on_terminal(self.picture, root, answers=answers)
         return out.replace(b"\x1b[16t\x1b[18t", b"")
 
-    def test_it_fits_the_vms_142_columns_and_40_rows(self):
+    def test_it_fits_the_vms_160_columns_and_40_rows(self):
         apcs, rows = screen(self.welcome(self.root()))
         for r in rows:
-            self.assertLessEqual(r["reach"], 142, r["text"])
+            self.assertLessEqual(r["reach"], 160, r["text"])
             self.assertEqual(r["overwritten"], "", r["text"])
-        # The last row is the prompt's; nothing scrolls off the top.
-        self.assertLessEqual(len(rows), 40)
+        # The last row is the prompt's; nothing scrolls off the top, and
+        # two rows or more stay blank below it, as the boot check wants.
+        self.assertLessEqual(len(rows), 38)
         self.assertEqual(rows[0]["text"].strip(), "Welcome to vtium")
         self.assertTrue(apcs)
+        texts = [r["text"] for r in rows]
+        at = texts.index("Its screen is 1280×720 pixels: 160 columns and 40 rows of 8×18 cells.")
+        self.assertEqual(texts[at + 1], WelcomeVmTest.ZOOM)
 
     def test_the_picture_takes_six_rows_beside_two_columns_of_greetings(self):
         apcs, rows = screen(self.welcome(self.root()))
@@ -912,6 +972,8 @@ class WelcomeVmScreenTest(unittest.TestCase):
         with open(THINGS, "rb") as f:
             things = f.read()
         narrow = (b"\x1b[18t", b"\x1b[8;40;120t")
+        # 121 columns, the table's width, hold it.
+        self.assertNotIn(things, self.welcome(self.root(), answers=(VM_CELL, (b"\x1b[18t", b"\x1b[8;40;121t"))))
         self.assertIn(things, self.welcome(self.root(), answers=(VM_CELL, narrow)))
         self.assertIn(things, self.welcome(self.root(vm=False)))
 

@@ -14,16 +14,23 @@
 # network as a program on this computer does. The accelerator is KVM on
 # Linux where /dev/kvm opens, HVF on an Intel Mac, and else TCG, which
 # emulates each instruction and is much slower. Log in as demo, with no
-# password.
+# password. In the machine, Ctrl with the mouse wheel makes the text larger
+# or smaller, and so do vtium's keys Ctrl+= and Ctrl+-.
 #
 # The options after start:
 #
 #   --size WIDTHxHEIGHT  the size of the machine's screen in pixels, which
-#                        vtium fills. Without it the screen is 1280x800.
+#                        vtium fills. Without it the screen is 1920x1080.
 #                        Common sizes:
 #                          1024x768   1280x720   1366x768
 #                          1920x1080  2560x1440
 #                        Any size from 32x32 to 8192x8192 works too.
+#                        QEMU's window is as large as the machine's
+#                        screen, so where this computer's screen is
+#                        smaller, give a smaller size, such as
+#                        --size 1366x768 or --size 1280x720, or choose
+#                        Zoom To Fit in the View menu of QEMU's window,
+#                        which scales the screen to fit the window.
 #   --gl                 give the machine a GPU through virgl
 #                        (virtio-vga-gl), which vtium's GPU path draws
 #                        with; on Linux, with a QEMU built with
@@ -34,7 +41,7 @@
 # For example:
 #
 #   ./run-qemu.sh start
-#   ./run-qemu.sh start --size 1920x1080
+#   ./run-qemu.sh start --size 1280x720
 #   ./run-qemu.sh start --size 1366x768 -m 4096
 #
 # QEMU=PATH names the QEMU to run, by default qemu-system-x86_64:
@@ -77,19 +84,16 @@ esac
 
 display=virtio-vga
 gl=
-sized=
-size=
+size=1920x1080
 while [ $# -gt 0 ]; do
 	case $1 in
 	--gl)
 		gl=1
 		shift ;;
 	--size)
-		sized=1
 		size=${2-}
 		shift $(($# < 2 ? 1 : 2)) ;;
 	--size=*)
-		sized=1
 		size=${1#--size=}
 		shift ;;
 	*)
@@ -103,13 +107,11 @@ if [ "$gl" ]; then
 fi
 # virtio-vga offers xres by yres as its display's preferred mode, which
 # vtium uses.
-if [ "$sized" ]; then
-	if ! size_ok "$size"; then
-		echo "run-qemu.sh: --size takes WIDTHxHEIGHT from 32x32 to 8192x8192, such as 1280x720, not '$size'" >&2
-		exit 2
-	fi
-	display=$display,xres=${size%x*},yres=${size#*x}
+if ! size_ok "$size"; then
+	echo "run-qemu.sh: --size takes WIDTHxHEIGHT from 32x32 to 8192x8192, such as 1280x720, not '$size'" >&2
+	exit 2
 fi
+display=$display,xres=${size%x*},yres=${size#*x}
 
 here=$(cd "$(dirname "$0")" && pwd)
 # QEMU reads a comma in a file name as two commas.

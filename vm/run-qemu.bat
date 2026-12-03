@@ -14,23 +14,30 @@ rem memory, the disk on virtio, the display virtio-vga, a USB tablet for the
 rem mouse, and QEMU's user networking. The accelerator is the Windows
 rem Hypervisor Platform (WHPX) where Windows has it turned on, and else
 rem TCG, which emulates each instruction and is much slower. Log in as
-rem demo, with no password.
+rem demo, with no password. In the machine, Ctrl with the mouse wheel makes
+rem the text larger or smaller, and so do vtium's keys Ctrl+= and Ctrl+-.
 rem
 rem The options after start:
 rem
 rem   --size WIDTHxHEIGHT  the size of the machine's screen in pixels, which
-rem                        vtium fills. Without it the screen is 1280x800.
+rem                        vtium fills. Without it the screen is 1920x1080.
 rem                        Common sizes:
 rem                          1024x768   1280x720   1366x768
 rem                          1920x1080  2560x1440
 rem                        Any size from 32x32 to 8192x8192 works too.
+rem                        QEMU's window is as large as the machine's
+rem                        screen, so where this computer's screen is
+rem                        smaller, give a smaller size, such as
+rem                        --size 1366x768 or --size 1280x720, or choose
+rem                        Zoom To Fit in the View menu of QEMU's window,
+rem                        which scales the screen to fit the window.
 rem   QEMU option...       the options after it go to QEMU, such as
 rem                        -m 4096 for 4 GiB of memory
 rem
 rem For example:
 rem
 rem   run-qemu.bat start
-rem   run-qemu.bat start --size 1920x1080
+rem   run-qemu.bat start --size 1280x720
 rem   run-qemu.bat start --size 1366x768 -m 4096
 rem
 rem QEMU is the qemu-system-x86_64.exe on the PATH, or else the one QEMU's
@@ -87,7 +94,7 @@ rem after start as it was typed, rather than the arguments joined again.
 :start
 set "ARGS=%*"
 set "ARGS=%ARGS:*start=%"
-set "VGA=virtio-vga"
+set "VGA=virtio-vga,xres=1920,yres=1080"
 if not "%~2"=="--size" goto run
 rem --size WIDTHxHEIGHT, or --size=WIDTHxHEIGHT, which the interpreter
 rem splits the same way. virtio-vga offers xres by yres as its display's

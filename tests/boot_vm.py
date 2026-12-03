@@ -6,22 +6,24 @@ machine's disk and of the two downloads.
     python3 tests/boot_vm.py --zip ZIP OUT
 
 QEMU boots DISK, the disk build/vm.py writes, on a q35 machine with 4 CPUs,
-2 GiB of memory, virtio's display, disk and network and a USB tablet, under
-KVM where /dev/kvm opens and else under TCG, or under the accelerator that
-the environment's ACCEL names. The disk is opened with snapshot=on, so the
-boot writes nothing to it.
+2 GiB of memory, virtio's display at the QEMU scripts' 1920x1080, virtio's
+disk and network and a USB tablet, under KVM where /dev/kvm opens and else
+under TCG, or under the accelerator that the environment's ACCEL names. The
+disk is opened with snapshot=on, so the boot writes nothing to it.
 
 With --ova, the check takes the VMDK out of the OVA, after it checks the
 SHA-256 sums of the OVA's manifest, and boots it as the OVF's machine has
 it where QEMU can: the disk on SATA (AHCI) and an e1000 network adapter.
-The display stays virtio-vga, since vmwgfx refuses QEMU's VMware SVGA.
-With --zip, it unpacks the zip and runs the zip's own run-qemu.sh start,
-with options after it that boot with -snapshot and give the check its
-serial log, its machine protocol and no window; the script chooses the
-accelerator. SIZE=WIDTHxHEIGHT in the environment adds --size SIZE, and
-the check then wants the screen at the login prompt to be that size, and
-each size vtium logs for its display to be SIZE: vtium logs its display's
-size where the display does not hold a whole number of cells.
+The display stays virtio-vga, at QEMU's own size, since vmwgfx refuses
+QEMU's VMware SVGA and the OVF names no size. With --zip, it unpacks the
+zip and runs the zip's own run-qemu.sh start, with options after it that
+boot with -snapshot and give the check its serial log, its machine
+protocol and no window; the script chooses the accelerator.
+SIZE=WIDTHxHEIGHT in the environment adds --size SIZE. For the disk and the
+zip, the check wants the screen at the login prompt to be SIZE, or the
+scripts' 1920x1080 without it, and each size vtium logs for its display to
+be that size: vtium logs its display's size where the display does not
+hold a whole number of cells.
 
 The check then drives the machine through QEMU's machine protocol (QMP)
 and its screen dumps:
@@ -42,13 +44,20 @@ and its screen dumps:
    messages go to the serial console too, before SUDO_OK, and there are
    none, such as a warning that it cannot resolve the machine's name. The
    screen then settles.
-4. Ctrl+Alt+F2 shows tty2, where the second vtium draws its login prompt:
+4. Ctrl with the mouse wheel zooms, as the welcome says: the pointer goes
+   to the middle of the screen through the USB tablet, and Ctrl with the
+   wheel turned up once gives the console fewer rows and columns, and
+   turned down once gives it back the rows and columns it had. The demo
+   user types GRID, which writes the console's rows and columns to the
+   serial console, before and after each turn, and the screen changes
+   with each turn.
+5. Ctrl+Alt+F2 shows tty2, where the second vtium draws its login prompt:
    the screen settles on the same picture as tty1's prompt, and the serial
    console logs a second "Display" line.
 
 OUT receives the serial console's log and a PNG of each screen, login.png,
-welcome.png, sudo.png and tty2.png. The check prints each step and exits 1 at the
-first that fails.
+welcome.png, sudo.png, zoom-in.png, zoom-out.png and tty2.png. The check
+prints each step and exits 1 at the first that fails.
 """
 
 import hashlib
@@ -80,19 +89,25 @@ CURSOR = (32, 64)
 DISPLAY_LINE = re.compile(rb"^Display \S+ with backend ", re.M)
 DISPLAY_SIZE = re.compile("^Display \\S+ is (\\d+)\u00d7(\\d+) and holds ".encode(), re.M)
 # The pixel lines at the bottom of the screen that the welcome and the
-# prompt leave blank: at least two rows of the default look's 20-pixel
-# cells.
-BLANK = 40
+# prompt leave blank: at least two rows of the virtual machine's look's
+# 18-pixel cells (guest-vm/etc/vtium/vtium.conf).
+BLANK = 36
+# The display's size that the QEMU scripts give without --size.
+DEFAULT_SIZE = "1920x1080"
 # What the demo user types to check sudo, and the line it writes to the
 # serial console when sudo -n true exits 0.
 SUDO_OK = "sudo -n true exits 0"
 SUDO = f"(sudo -n true 2>&1 && echo {SUDO_OK}) | sudo -n tee /dev/ttyS0"
+# What the demo user types to write the console's rows and columns to the
+# serial console, and the line it writes.
+GRID = "echo grid $(stty size) | sudo -n tee /dev/ttyS0"
+GRID_LINE = re.compile(rb"^grid (\d+) (\d+)\r?$", re.M)
 # QEMU's key codes for the characters SUDO and the login use: a letter or
 # digit is its own code, and these others are a key with or without Shift
 # on a US keyboard, as the virtual machine's layout is.
 KEYS = {" ": ("spc",), "-": ("minus",), "/": ("slash",), ".": ("dot",), "&": ("shift", "7"),
         "|": ("shift", "backslash"), ">": ("shift", "dot"), "(": ("shift", "9"), ")": ("shift", "0"),
-        "\n": ("ret",)}
+        "$": ("shift", "4"), "\n": ("ret",)}
 # A line sudo writes, such as its warning that it cannot resolve the
 # machine's name.
 SUDO_SAYS = re.compile(rb"^sudo: [^\r\n]*", re.M)
@@ -115,12 +130,14 @@ def check_options(out):
             "-display", "none", "-no-reboot"]
 
 
-def qemu_command(disk, out, accel):
-    """The disk on virtio, as the QEMU download's scripts give it."""
+def qemu_command(disk, out, accel, size=DEFAULT_SIZE):
+    """The disk on virtio, and the display at size, as the QEMU download's
+    scripts give them."""
+    width, height = size.split("x")
     return [
         "qemu-system-x86_64", "-M", "q35", "-accel", accel, "-m", str(MEMORY_MIB), "-smp", str(CPUS),
         "-drive", f"file={disk},format=raw,if=virtio,snapshot=on",
-        "-device", "virtio-vga",
+        "-device", f"virtio-vga,xres={width},yres={height}",
         "-netdev", "user,id=net", "-device", "virtio-net-pci,netdev=net",
         "-device", "qemu-xhci", "-device", "usb-tablet",
     ] + check_options(out)
@@ -228,6 +245,11 @@ class Qmp:
         """Presses the keys names, QEMU's key codes, together."""
         self.call("send-key", keys=[{"type": "qcode", "data": n} for n in names])
 
+    def ctrl_wheel(self, button):
+        """Moves the pointer to the middle of the screen, and turns the
+        wheel one step, button wheel-up or wheel-down, with Ctrl held."""
+        self.call("input-send-event", events=zoom_events(button))
+
     def screen(self, path):
         """The screen, (width, pixels), read from a dump in PPM format at
         path."""
@@ -253,6 +275,21 @@ def keys_for(text):
         else:
             raise BootError(f"the check types no {c!r}")
     return out
+
+
+def zoom_events(button):
+    """The input events of Qmp.ctrl_wheel: the tablet's absolute axes run
+    from 0 to 0x7fff, so the middle of the screen is half of that."""
+    key = lambda down: {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": "ctrl"}}}  # noqa: E731
+    wheel = lambda down: {"type": "btn", "data": {"down": down, "button": button}}  # noqa: E731
+    return [{"type": "abs", "data": {"axis": "x", "value": 0x4000}},
+            {"type": "abs", "data": {"axis": "y", "value": 0x4000}},
+            key(True), wheel(True), wheel(False), key(False)]
+
+
+def grids(out):
+    """The rows and columns GRID wrote to the serial console, in order."""
+    return [(int(r), int(c)) for r, c in GRID_LINE.findall(serial(out))]
 
 
 def blank_bottom(screen, lines=BLANK):
@@ -350,9 +387,9 @@ def accelerator():
 
 def check(what, path, out):
     """Boots path, a disk, an OVA or a zip as what says, and checks the
-    login prompt, the welcome and tty2."""
+    login prompt, the welcome, sudo, the zoom and tty2."""
     accel = accelerator()
-    size = os.environ.get("SIZE") if what == "zip" else None
+    size = None if what == "ova" else os.environ.get("SIZE") or DEFAULT_SIZE
     # TCG emulates every instruction, so it gets more time.
     slow = 1 if accel == "kvm" else 6
     os.makedirs(out, exist_ok=True)
@@ -360,13 +397,13 @@ def check(what, path, out):
         if os.path.lexists(os.path.join(out, name)):
             os.remove(os.path.join(out, name))
     if what == "disk":
-        cmd = qemu_command(path, out, accel)
+        cmd = qemu_command(path, out, accel, size)
     elif what == "ova":
         cmd = ova_command(ova_disk(path, out), out, accel)
     else:
         if os.environ.get("ACCEL"):
             raise BootError("the zip's run-qemu.sh chooses its own accelerator; unset ACCEL")
-        cmd = zip_command(zip_script(path, out), out, size)
+        cmd = zip_command(zip_script(path, out), out, os.environ.get("SIZE"))
     print(f"boot: {path} on QEMU with {accel.upper()}")
     qemu = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
     try:
@@ -405,6 +442,8 @@ def check(what, path, out):
         typed = settled(qmp, out, "sudo", 30 * slow, unlike=(welcome,))
         print(f"ok: sudo gives demo root with no password, and says nothing: {SUDO_OK}")
 
+        typed = zoom(qmp, out, typed, slow)
+
         qmp.keys("ctrl", "alt", "f2")
         tty2 = settled(qmp, out, "tty2", 30 * slow, unlike=(typed,))
         if not same(tty2, login) or colors(tty2) <= PROMPT_COLORS:
@@ -420,6 +459,35 @@ def check(what, path, out):
         if qemu.poll() is None:
             qemu.kill()
             qemu.wait()
+
+
+def zoom(qmp, out, screen, slow):
+    """Step 4: Ctrl with the wheel turned up gives the console fewer rows
+    and columns, and turned down gives back those it had. Returns the last
+    screen."""
+    def grid(screen, name):
+        want = len(grids(out)) + 1
+        for keys in keys_for(GRID + "\n"):
+            qmp.keys(*keys)
+        wait_for(f"the serial console logged no grid after {GRID!r}", lambda: len(grids(out)) >= want, 15 * slow)
+        return grids(out)[-1], settled(qmp, out, name, 30 * slow, unlike=(screen,))
+
+    before, screen = grid(screen, "grid")
+    turned = {}
+    for button, name in (("wheel-up", "zoom-in"), ("wheel-down", "zoom-out")):
+        qmp.ctrl_wheel(button)
+        screen = settled(qmp, out, name, 30 * slow, unlike=(screen,))
+        turned[name], screen = grid(screen, name + "-grid")
+    rows, columns = before
+    if not (turned["zoom-in"][0] < rows and turned["zoom-in"][1] < columns):
+        raise BootError(f"Ctrl with the wheel turned up left the console {turned['zoom-in']} rows and columns, "
+                        f"not fewer than {before}")
+    if turned["zoom-out"] != before:
+        raise BootError(f"Ctrl with the wheel turned down gave the console {turned['zoom-out']} rows and "
+                        f"columns, not the {before} it had")
+    print(f"ok: Ctrl with the wheel zooms: {rows} rows of {columns} columns, {turned['zoom-in'][0]} rows of "
+          f"{turned['zoom-in'][1]} turned up, and {rows} of {columns} again turned down")
+    return screen
 
 
 def main():
