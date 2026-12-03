@@ -43,6 +43,7 @@ import {
   largeFileUrl, netSpec,
 } from "./choose.js";
 import { forwardPointer } from "./pointer.js";
+import { renderVm } from "./vm.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -178,6 +179,7 @@ async function main() {
     return;
   }
   state.site = site;
+  showVm(site);
   const choice = chooseFlavour(location.search, hasWebGL2());
   state.flavour = choice.flavour;
   state.why = choice.why;
@@ -216,6 +218,16 @@ async function main() {
   const button = $("boot");
   button.disabled = false;
   button.addEventListener("click", () => boot(site, sdk, files, plan), { once: true });
+}
+
+// Offers the demo as a virtual machine where site.json names its files
+// (vm.js), whether or not this browser can run the demo.
+function showVm(site) {
+  const vm = renderVm(document, site);
+  if (!vm) return;
+  $("vm-offer").replaceChildren(vm.offer);
+  $("vm-proof").replaceChildren(...vm.proof);
+  $("vm").hidden = false;
 }
 
 // A link to this page with the query parameters of set changed, those set

@@ -42,6 +42,14 @@ page/pointer.js, run under Node with no browser.
                page is hidden; the GPU root gets unkernel's GL renderer and
                virtio-gpu card and no disk of Mesa's, and forwards the
                mouse on the canvas with the SDK's button codes
+    vm         where site.json names the virtual machine's files, the page
+               offers them in one paragraph, with a link to the OVA and to
+               the QEMU zip and the size of each, and a section that starts
+               closed, "Should I trust this VM?", which names the pinned
+               inputs from site.json, the commands that build the files
+               again and their SHA-256, and gh attestation verify for each
+               file; with no vm in site.json the page offers nothing, and
+               the section stays hidden
     pointer    the mouse on the canvas reaches the guest's tablet: its
                position as a fraction of the canvas, the left, middle and
                right buttons, a second button pressed during a drag, the
@@ -53,7 +61,7 @@ page/pointer.js, run under Node with no browser.
                wheel with Ctrl, and while it is closed, the browser keeps
                them
 
-Node runs choose.js and pointer.js as modules; a machine without Node skips
+Node runs choose.js, vm.js and pointer.js as modules; a machine without Node skips
 these tests.
 """
 
@@ -68,6 +76,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAGE = os.path.join(HERE, "..", "page")
 CHOOSE = os.path.join(PAGE, "choose.js")
+VM_JS = os.path.join(PAGE, "vm.js")
 POINTER = os.path.join(PAGE, "pointer.js")
 NODE = shutil.which("node")
 
@@ -440,6 +449,120 @@ class PointerTest(unittest.TestCase):
         self.assertEqual(wheel_of(calls), [])
 
 
+# site.json's vm for a release, as build/pages.py writes it.
+RELEASES = "https://github.com/vtium/vtium-demo/releases"
+VM = {
+    "release": "v0.1.0-alpha.14",
+    "page": f"{RELEASES}/tag/v0.1.0-alpha.14",
+    "repository": "vtium/vtium-demo",
+    "ova": {"name": "vtium-demo-vm-x86_64.ova", "url": f"{RELEASES}/download/v0.1.0-alpha.14/vtium-demo-vm-x86_64.ova",
+            "bytes": 201226240, "sha256": "f" * 64},
+    "qemu": {"name": "vtium-demo-vm-x86_64-qemu.zip",
+             "url": f"{RELEASES}/download/v0.1.0-alpha.14/vtium-demo-vm-x86_64-qemu.zip",
+             "bytes": 210096523, "sha256": "b" * 64},
+    "sums": {"name": "SHA256SUMS-vm", "url": f"{RELEASES}/download/v0.1.0-alpha.14/SHA256SUMS-vm"},
+    "inputs": {
+        "base": {"name": "debian-trixie-slim:amd64", "version": "13.7-20261116", "sha256": "2" * 64,
+                 "url": "https://example.org/rootfs.tar.gz", "source": "https://example.org/trixie/slim"},
+        "snapshot": "https://snapshot.debian.org/archive/debian/20261116T000000Z",
+        "vtium": {"commit": "a" * 40, "source": "https://github.com/vtium/vtium/tree/" + "a" * 40},
+        "demo": {"commit": "d" * 40, "source": "https://github.com/vtium/vtium-demo/tree/" + "d" * 40},
+    },
+}
+
+
+def render_vm(site):
+    """vm.js's renderVm() of site, with a document that records the
+    elements: {offer, proof} as trees of {tag, attrs, children} and texts,
+    or None."""
+    script = (f"const v = await import({json.dumps('file://' + os.path.abspath(VM_JS))});\n"
+              "const node = (tag) => ({ tag, attrs: {}, children: [], setAttribute(k, x) { this.attrs[k] = x; },"
+              " append(c) { this.children.push(c); } });\n"
+              "const doc = { createElement: node, createTextNode: (text) => ({ text }) };\n"
+              "const plain = (n) => n.text !== undefined ? n.text"
+              " : { tag: n.tag, attrs: n.attrs, children: n.children.map(plain) };\n"
+              f"const got = v.renderVm(doc, {json.dumps(site)});\n"
+              "process.stdout.write(JSON.stringify(got && { offer: plain(got.offer), proof: got.proof.map(plain) }));\n")
+    done = subprocess.run([NODE, "--input-type=module", "-e", script], capture_output=True, text=True, check=True)
+    return json.loads(done.stdout)
+
+
+def text_of(node):
+    if isinstance(node, str):
+        return node
+    return "".join(text_of(c) for c in node["children"])
+
+
+def nodes(node, tag):
+    if isinstance(node, str):
+        return []
+    found = [node] if node["tag"] == tag else []
+    for c in node["children"]:
+        found += nodes(c, tag)
+    return found
+
+
+@unittest.skipUnless(NODE, "the page's tests need Node")
+class VmTest(unittest.TestCase):
+    def site(self, vm=VM, tag="v0.1.0-alpha.14"):
+        return {**SITE, "vtium": {"tag": tag, "commit": "a" * 40}, **({"vm": vm} if vm else {})}
+
+    def test_the_offer_links_each_file_with_its_size(self):
+        got = render_vm(self.site())
+        offer = got["offer"]
+        self.assertEqual(offer["tag"], "p")
+        links = [(a["attrs"]["href"], text_of(a)) for a in nodes(offer, "a")]
+        self.assertEqual(links, [(VM["ova"]["url"], "OVA for VirtualBox and VMware"),
+                                 (VM["qemu"]["url"], "zip for QEMU")])
+        text = text_of(offer)
+        self.assertIn("(201 MB)", text)
+        self.assertIn("(210 MB)", text)
+        for words in ("offline", "virtual machine", "far faster", "typical Linux distribution",
+                      "install other packages and applications"):
+            self.assertIn(words, text)
+
+    def test_the_trust_section_names_the_pinned_inputs(self):
+        proof = {"tag": "div", "attrs": {}, "children": render_vm(self.site())["proof"]}
+        text = text_of(proof)
+        for words in ("13.7-20261116", "2" * 64, "debian:trixie-slim", "snapshot of 2026-11-16",
+                      "vtium v0.1.0-alpha.14", "commit " + "d" * 12, "vtium's commit " + "a" * 12):
+            self.assertIn(words, text)
+        hrefs = [a["attrs"]["href"] for a in nodes(proof, "a")]
+        for href in (VM["inputs"]["base"]["source"], VM["inputs"]["snapshot"], VM["inputs"]["vtium"]["source"],
+                     VM["inputs"]["demo"]["source"], VM["sums"]["url"], VM["page"]):
+            self.assertIn(href, hrefs)
+
+    def test_the_trust_section_rebuilds_a_release_from_its_tag(self):
+        proof = {"tag": "div", "attrs": {}, "children": render_vm(self.site())["proof"]}
+        pres = [text_of(p) for p in nodes(proof, "pre")]
+        self.assertEqual(pres[0].splitlines(), [
+            "git clone https://github.com/vtium/vtium-demo.git",
+            "cd vtium-demo",
+            "git checkout " + "d" * 40,
+            "make vm TAG=v0.1.0-alpha.14 OUT=out",
+            "make vm-files OUT=out",
+            "sha256sum out/vtium-demo-vm-x86_64.ova out/vtium-demo-vm-x86_64-qemu.zip",
+        ])
+        self.assertIn("f" * 64, text_of(proof))
+        self.assertIn("b" * 64, text_of(proof))
+        self.assertEqual(pres[1].splitlines(), [
+            "gh attestation verify vtium-demo-vm-x86_64.ova -R vtium/vtium-demo",
+            "gh attestation verify vtium-demo-vm-x86_64-qemu.zip -R vtium/vtium-demo",
+        ])
+
+    def test_the_preview_rebuilds_from_the_commit(self):
+        preview = json.loads(json.dumps(VM).replace("v0.1.0-alpha.14", "preview"))
+        proof = {"tag": "div", "attrs": {}, "children":
+                 render_vm(self.site(preview, tag="v0.1.0-alpha.13-322-g9318fef4b"))["proof"]}
+        commands = text_of(nodes(proof, "pre")[0]).splitlines()
+        self.assertIn(f"make vm COMMIT={'a' * 40} OUT=out", commands)
+        self.assertIn(f"{RELEASES}/tag/preview", [a["attrs"]["href"] for a in nodes(proof, "a")])
+
+    def test_no_vm_no_offer(self):
+        self.assertIsNone(render_vm(self.site(vm=None)))
+        self.assertIsNone(render_vm({**SITE, "vm": {"release": "preview"}}))
+
+
 class Element:
     def __init__(self, tag, attrs, parent):
         self.tag = tag
@@ -549,6 +672,23 @@ class LayoutTest(unittest.TestCase):
         for d in details:
             self.assertNotIn("open", d.attrs, d.attrs.get("id"))
 
+    def test_the_vm_section_is_hidden_until_site_json_names_the_files(self):
+        vm = self.tree.by_id("vm")
+        self.assertIsNotNone(vm)
+        self.assertIn("hidden", vm.attrs)
+        # It stays outside the start section, so a browser that cannot run
+        # the demo still gets the offer.
+        self.assertNotIn(self.tree.by_id("start"), list(vm.ancestors()))
+        self.assertIn(self.tree.by_id("vm-offer"), list(vm.walk()))
+        trust = self.tree.by_id("vm-trust")
+        self.assertEqual(trust.tag, "details")
+        self.assertIn(vm, list(trust.ancestors()))
+        self.assertNotIn("open", trust.attrs)
+        [summary] = [c for c in trust.children if c.tag == "summary"]
+        self.assertEqual(summary.all_text(), "Should I trust this VM?")
+        self.assertIn(self.tree.by_id("vm-proof"), list(trust.walk()))
+        self.assertRegex(self.css, r"\.vm\[hidden\]\s*\{\s*display:\s*none")
+
     def test_the_css_loads_nothing_and_has_a_dark_scheme(self):
         self.assertNotIn("@import", self.css)
         self.assertNotRegex(self.css, r"url\(")
@@ -606,6 +746,12 @@ class PageTest(unittest.TestCase):
         # browser or the kind of device.
         env = re.search(r"chooseCpus\(\{(.*?)\}, location\.search\)", self.page, re.S).group(1)
         self.assertEqual(re.findall(r"^\s*(\w+):", env, re.M), ["threads", "isolated", "smpBlocker", "smpKernel"])
+
+    def test_the_page_offers_the_vm_from_site_json_before_its_browser_check(self):
+        self.assertIn('import { renderVm } from "./vm.js";', self.page)
+        self.assertIn("const vm = renderVm(document, site);", self.page)
+        self.assertIn('$("vm").hidden = false;', self.page)
+        self.assertLess(self.page.index("showVm(site);"), self.page.index("await sdk.checkSupport()"))
 
     def test_the_page_has_the_line_that_says_where_the_changes_go(self):
         with open(os.path.join(PAGE, "index.html"), encoding="utf-8") as f:
