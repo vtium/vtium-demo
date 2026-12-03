@@ -15,10 +15,13 @@ With --ova, the check takes the VMDK out of the OVA, after it checks the
 SHA-256 sums of the OVA's manifest, and boots it as the OVF's machine has
 it where QEMU can: the disk on SATA (AHCI) and an e1000 network adapter.
 The display stays virtio-vga, since vmwgfx refuses QEMU's VMware SVGA.
-With --zip, it unpacks the zip and runs the zip's own run-qemu.sh, with
-options after it that boot with -snapshot and give the check its serial
-log, its machine protocol and no window; the script chooses the
-accelerator.
+With --zip, it unpacks the zip and runs the zip's own run-qemu.sh start,
+with options after it that boot with -snapshot and give the check its
+serial log, its machine protocol and no window; the script chooses the
+accelerator. SIZE=WIDTHxHEIGHT in the environment adds --size SIZE, and
+the check then wants the screen at the login prompt to be that size, and
+each size vtium logs for its display to be SIZE: vtium logs its display's
+size where the display does not hold a whole number of cells.
 
 The check then drives the machine through QEMU's machine protocol (QMP)
 and its screen dumps:
@@ -71,8 +74,11 @@ PICTURE_COLORS = 2000
 # The box in which two dumps of one screen may differ, in pixels: vtium's
 # cursor blinks, and one cell of the demo's largest look is under 32x64.
 CURSOR = (32, 64)
-# The line vtium logs once it has set up a display.
+# The line vtium logs once it has set up a display, and the line that
+# gives the display's size, WIDTH×HEIGHT, where its cells leave pixels
+# over.
 DISPLAY_LINE = re.compile(rb"^Display \S+ with backend ", re.M)
+DISPLAY_SIZE = re.compile("^Display \\S+ is (\\d+)\u00d7(\\d+) and holds ".encode(), re.M)
 # The pixel lines at the bottom of the screen that the welcome and the
 # prompt leave blank: at least two rows of the default look's 20-pixel
 # cells.
@@ -132,10 +138,10 @@ def ova_command(vmdk, out, accel):
     ] + check_options(out)
 
 
-def zip_command(script, out):
-    """The zip's run-qemu.sh, which writes nothing to the disk with
-    -snapshot."""
-    return ["sh", script, "-snapshot"] + check_options(out)
+def zip_command(script, out, size=None):
+    """The zip's run-qemu.sh start, with --size size where size is given,
+    which writes nothing to the disk with -snapshot."""
+    return ["sh", script, "start"] + (["--size", size] if size else []) + ["-snapshot"] + check_options(out)
 
 
 def ova_disk(ova, out):
@@ -309,6 +315,25 @@ def displays(out):
     return len(DISPLAY_LINE.findall(serial(out)))
 
 
+def display_sizes(out):
+    """The size vtium logs for each display, such as 1280x800, where it
+    logs one."""
+    return [f"{int(w)}x{int(h)}" for w, h in DISPLAY_SIZE.findall(serial(out))]
+
+
+def check_size(out, screen, size):
+    """Fails unless screen, a dump, is size, and each size vtium logged is
+    size. Returns what vtium logged."""
+    width, pixels = screen
+    dumped = f"{width}x{len(pixels) // 3 // width}"
+    if dumped != size:
+        raise BootError(f"QEMU's screen is {dumped}, not {size}")
+    logged = display_sizes(out)
+    if any(s != size for s in logged):
+        raise BootError(f"vtium logs its display as {logged}, not {size}")
+    return logged
+
+
 def wait_for(what, test, timeout):
     deadline = time.monotonic() + timeout
     while not test():
@@ -327,6 +352,7 @@ def check(what, path, out):
     """Boots path, a disk, an OVA or a zip as what says, and checks the
     login prompt, the welcome and tty2."""
     accel = accelerator()
+    size = os.environ.get("SIZE") if what == "zip" else None
     # TCG emulates every instruction, so it gets more time.
     slow = 1 if accel == "kvm" else 6
     os.makedirs(out, exist_ok=True)
@@ -340,7 +366,7 @@ def check(what, path, out):
     else:
         if os.environ.get("ACCEL"):
             raise BootError("the zip's run-qemu.sh chooses its own accelerator; unset ACCEL")
-        cmd = zip_command(zip_script(path, out), out)
+        cmd = zip_command(zip_script(path, out), out, size)
     print(f"boot: {path} on QEMU with {accel.upper()}")
     qemu = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
     try:
@@ -348,6 +374,10 @@ def check(what, path, out):
         wait_for("the serial console logged no Display line of vtium's",
                  lambda: displays(out) >= 1, 60 * slow)
         login = settled(qmp, out, "login", 30 * slow)
+        if size:
+            logged = check_size(out, login, size)
+            print(f"ok: the screen is {size}" + (f", and vtium logs its display as {size}" if logged else
+                                                 ", and vtium logs no size, its cells filling it exactly"))
         if not PROMPT_COLORS < colors(login) <= TEXT_COLORS:
             raise BootError(f"tty1's screen holds {colors(login)} colors, where vtium's login prompt "
                             f"holds more than {PROMPT_COLORS} and at most {TEXT_COLORS}")
@@ -381,6 +411,8 @@ def check(what, path, out):
             raise BootError("tty2's screen is not the login prompt that tty1 showed")
         wait_for("the serial console logged no second Display line, for tty2's vtium",
                  lambda: displays(out) >= 2, 10 * slow)
+        if size:
+            check_size(out, tty2, size)
         print("ok: Ctrl+Alt+F2 shows the second vtium's login prompt on tty2")
         qmp.call("quit")
         qemu.wait(timeout=30)

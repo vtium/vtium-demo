@@ -25,33 +25,46 @@ Starting it
 -----------
 
 The scripts start QEMU's qemu-system-x86_64 as a PC with BIOS, 4 CPUs and
-2 GiB of memory.
+2 GiB of memory. Run with no arguments, each prints its help and starts
+nothing; the word start starts the machine.
 
 On Linux, install QEMU, such as Debian's and Ubuntu's qemu-system-x86, and
-run ./run-qemu.sh in this folder. It uses KVM where you may open /dev/kvm,
-which on most distributions means being in the kvm group.
+run ./run-qemu.sh start in this folder. It uses KVM where you may open
+/dev/kvm, which on most distributions means being in the kvm group.
 
 On macOS, install QEMU, for example with Homebrew's "brew install qemu", and
-run ./run-qemu.sh. An Intel Mac runs the machine with its hypervisor (HVF).
-A Mac with Apple silicon emulates the PC, so the machine is much slower
-there.
+run ./run-qemu.sh start. An Intel Mac runs the machine with its hypervisor
+(HVF). A Mac with Apple silicon emulates the PC, so the machine is much
+slower there.
 
-On Windows, install QEMU from https://www.qemu.org/download/#windows and
-open run-qemu.bat. It uses the Windows Hypervisor Platform where that
-Windows feature is turned on, and else emulates the PC, which is much
-slower.
+On Windows, install QEMU from https://www.qemu.org/download/#windows, open
+a Command Prompt in this folder and run run-qemu.bat start. It uses the
+Windows Hypervisor Platform where that Windows feature is turned on, and
+else emulates the PC, which is much slower.
 
-Options after the script's name go to QEMU, such as "-m 4096" for 4 GiB of
-memory. QEMU=PATH before ./run-qemu.sh names another QEMU.
+The machine's screen is 1280x800. --size after start sets another size, in
+pixels, and vtium fills it:
+
+  ./run-qemu.sh start --size 1920x1080
+  run-qemu.bat start --size 1920x1080
+
+The common sizes are 1024x768, 1280x720, 1366x768, 1920x1080 and
+2560x1440, and any size from 32x32 to 8192x8192 works too.
+
+Options after these go to QEMU, such as "-m 4096" for 4 GiB of memory:
+./run-qemu.sh start -m 4096. QEMU=PATH before ./run-qemu.sh names another
+QEMU.
 
 
 Using it
 --------
 
 vtium shows its login prompt on the first VT. Log in as demo, with no
-password, and the welcome says what to try. The second VT has a vtium of its
-own, which Ctrl+Alt+F2 shows where QEMU's window passes the keys on to the
-machine. The keyboard layout is English (US).
+password, and the welcome says what to try. demo has passwordless sudo:
+sudo runs a command as root without asking for a password, such as
+"sudo apt install htop". The second VT has a vtium of its own, which
+Ctrl+Alt+F2 shows where QEMU's window passes the keys on to the machine.
+The keyboard layout is English (US).
 
 The machine reaches the network through QEMU's user networking, as a program
 on your computer does, and nothing outside reaches into it. apt installs
@@ -67,6 +80,6 @@ vtium's GPU path
 The scripts give the machine virtio-vga, a display with no GPU, and vtium
 draws with its CPU path. vtium is built with its GPU path too, which it
 uses where the machine has a GPU. On Linux, with a QEMU built with
-virglrenderer and its GTK display, ./run-qemu.sh --gl gives the machine
-virtio-vga-gl, which runs the guest's OpenGL on your computer's GPU, and
-vtium then draws with its GPU path.
+virglrenderer and its GTK display, ./run-qemu.sh start --gl gives the
+machine virtio-vga-gl, which runs the guest's OpenGL on your computer's
+GPU, and vtium then draws with its GPU path.
