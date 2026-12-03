@@ -37,8 +37,8 @@ vtium build.
                to try, which every root shows, name no browser either; a
                line says that Ctrl with the mouse wheel, Ctrl+= and Ctrl+-
                make text larger or smaller, in the virtual machine alone; on
-               the virtual machine's screen of 160 columns and 40 rows, its
-               scripts' smallest size in its look's 8x18 cells, the welcome
+               the virtual machine's screen of 160 columns and 40 rows,
+               1280x720 in its look's 8x18 cells, the welcome
                fits, with the picture in six rows beside two columns of
                greetings and the things to try as a table, which the
                browser's roots and a narrower screen never get
@@ -881,10 +881,10 @@ class WelcomeVmTest(unittest.TestCase):
         self.assertLessEqual(len(rows), 48)
 
 
-# vtium's answers on the virtual machine's screen of 1280x720 pixels, the
-# smallest size its scripts' help names, in its look (guest-vm's
-# vtium.conf): cells of 8x18 pixels, and 40 rows of 160 columns, as vtium
-# drew them on QEMU's virtio-vga.
+# vtium's answers on the virtual machine's screen of 1280x720 pixels, in its
+# look (guest-vm's vtium.conf): cells of 8x18 pixels, and 40 rows of 160
+# columns, as vtium drew them on QEMU's virtio-vga. 1366x768 and 1024x768
+# give 40 rows too, of 8x19 cells.
 VM_CELL = (b"\x1b[16t", b"\x1b[6;18;8t")
 VM_GRID = (b"\x1b[18t", b"\x1b[8;40;160t")
 

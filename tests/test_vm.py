@@ -1023,17 +1023,31 @@ class BootCheckTest(unittest.TestCase):
         self.assertLessEqual(37 * 18 + boot_vm.BLANK, 720)
 
     def test_ctrl_and_the_wheel_at_the_middle_of_the_screen(self):
-        events = boot_vm.zoom_events("wheel-up")
-        self.assertEqual(events[:2], [{"type": "abs", "data": {"axis": "x", "value": 16384}},
-                                      {"type": "abs", "data": {"axis": "y", "value": 16384}}])
-        self.assertEqual([(e["type"], e["data"]["down"]) for e in events[2:]],
-                         [("key", True), ("btn", True), ("btn", False), ("key", False)])
-        self.assertEqual({e["data"]["key"]["data"] for e in events if e["type"] == "key"}, {"ctrl"})
-        self.assertEqual({e["data"]["button"] for e in events if e["type"] == "btn"}, {"wheel-up"})
-        self.assertEqual({e["data"]["button"] for e in boot_vm.zoom_events("wheel-down") if e["type"] == "btn"},
-                         {"wheel-down"})
+        move, press, down, up, release = boot_vm.zoom_events("wheel-up")
+        self.assertEqual(move, [{"type": "abs", "data": {"axis": "x", "value": 16384}},
+                                {"type": "abs", "data": {"axis": "y", "value": 16384}}])
+        # Ctrl is pressed before the wheel's step and let go after it, and
+        # the wheel's button goes down and up, each in a batch of its own.
+        self.assertEqual([[(e["type"], e["data"]["down"]) for e in batch] for batch in (press, down, up, release)],
+                         [[("key", True)], [("btn", True)], [("btn", False)], [("key", False)]])
+        self.assertEqual({e["data"]["key"]["data"] for e in press + release}, {"ctrl"})
+        self.assertEqual({e["data"]["button"] for e in down + up}, {"wheel-up"})
+        self.assertEqual({e["data"]["button"] for e in boot_vm.zoom_events("wheel-down")[2]}, {"wheel-down"})
         # GRID types with the keys the check knows.
         self.assertTrue(boot_vm.keys_for(boot_vm.GRID))
+
+    def test_a_screen_dump_loses_the_end_of_each_row(self):
+        # Two rows of 2 pixels, 6 bytes, which QEMU writes 8 bytes apart, as
+        # it writes a screen 1366 pixels wide 4100 bytes apart; the pixels
+        # start with a byte that is whitespace.
+        rows = [b"\n\x01\x02\x03\x04\x05", b"\x06\x07\x08\x09\x0a\x0b"]
+        self.assertEqual(boot_vm.ppm(b"P6\n2 2\n255\n" + b"".join(r + b"\xee\xee" for r in rows), "x"),
+                         (2, b"".join(rows)))
+        self.assertEqual(boot_vm.ppm(b"P6\n2 2\n255\n" + b"".join(rows), "x"), (2, b"".join(rows)))
+        for bad in (b"P6\n2 2\n255\n" + b"".join(rows)[:-1], b"P5\n2 2\n255\n" + b"".join(rows),
+                    b"P6\n2 2\n65535\n" + b"".join(rows) * 2):
+            with self.assertRaises(boot_vm.BootError):
+                boot_vm.ppm(bad, "x")
 
     def test_the_grids_come_from_the_serial_console(self):
         with tempfile.TemporaryDirectory() as tmp:

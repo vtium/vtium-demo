@@ -248,18 +248,38 @@ class Qmp:
     def ctrl_wheel(self, button):
         """Moves the pointer to the middle of the screen, and turns the
         wheel one step, button wheel-up or wheel-down, with Ctrl held."""
-        self.call("input-send-event", events=zoom_events(button))
+        for events in zoom_events(button):
+            self.call("input-send-event", events=events)
+            time.sleep(0.5)
 
     def screen(self, path):
         """The screen, (width, pixels), read from a dump in PPM format at
         path."""
         self.call("screendump", filename=path)
         with open(path, "rb") as f:
-            data = f.read()
-        fields = data.split(maxsplit=4)
-        if fields[0] != b"P6" or fields[3] != b"255":
-            raise BootError(f"QEMU's screen dump {path} is not a PPM file of 8-bit colors")
-        return int(fields[1]), data[-int(fields[1]) * int(fields[2]) * 3:]
+            return ppm(f.read(), path)
+
+
+# A PPM file's header: P6, the width, the height and the largest value, then
+# one whitespace character before the pixels.
+PPM_HEAD = re.compile(rb"P6\s+(\d+)\s+(\d+)\s+255\s")
+
+
+def ppm(data, path):
+    """(width, pixels) of data, a PPM file of 8-bit colors that QEMU wrote at
+    path, with 3 bytes for each pixel and no gap between rows. QEMU writes
+    each row of its screen dump at its display's stride, a whole number of
+    4 bytes, so a screen whose width times 3 is not one, such as 1366
+    pixels, has 2 more bytes at the end of each row, which are cut."""
+    head = PPM_HEAD.match(data)
+    if not head:
+        raise BootError(f"QEMU's screen dump {path} is not a PPM file of 8-bit colors")
+    width, height = int(head.group(1)), int(head.group(2))
+    body = data[head.end():]
+    stride = len(body) // height if height else 0
+    if stride < width * 3 or stride * height != len(body):
+        raise BootError(f"QEMU's screen dump {path} holds {len(body)} bytes, not {height} rows of {width} pixels")
+    return width, b"".join(body[y * stride:y * stride + width * 3] for y in range(height))
 
 
 def keys_for(text):
@@ -278,13 +298,16 @@ def keys_for(text):
 
 
 def zoom_events(button):
-    """The input events of Qmp.ctrl_wheel: the tablet's absolute axes run
-    from 0 to 0x7fff, so the middle of the screen is half of that."""
+    """The input events of Qmp.ctrl_wheel, in batches that QEMU sends half
+    a second apart: the pointer to the middle of the screen, Ctrl pressed,
+    the wheel's button down, then up, and Ctrl let go. The tablet's
+    absolute axes run from 0 to 0x7fff, so the middle of the screen is half
+    of that."""
     key = lambda down: {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": "ctrl"}}}  # noqa: E731
     wheel = lambda down: {"type": "btn", "data": {"down": down, "button": button}}  # noqa: E731
-    return [{"type": "abs", "data": {"axis": "x", "value": 0x4000}},
-            {"type": "abs", "data": {"axis": "y", "value": 0x4000}},
-            key(True), wheel(True), wheel(False), key(False)]
+    return [[{"type": "abs", "data": {"axis": "x", "value": 0x4000}},
+             {"type": "abs", "data": {"axis": "y", "value": 0x4000}}],
+            [key(True)], [wheel(True)], [wheel(False)], [key(False)]]
 
 
 def grids(out):
