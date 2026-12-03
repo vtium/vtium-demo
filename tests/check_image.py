@@ -113,6 +113,21 @@ The checks, all of them unless CHECK names some:
               vtium.conf, sets, as that file writes it, since the review's
               pages run in the image's vtium and expect those settings, such
               as font-ligatures=on for the ligatures page
+    defaultfont
+              the root draws vtium's default font set, cullet-mono, as a
+              default install does: vtium.conf names no font, at its top
+              level or in a head's look; the set is in /etc/vtium/fonts or
+              a category folder of it, names the layers noto-emoji and
+              unifont, and each layer it names is a file of
+              /etc/vtium/fonts/layers; each font file the set and its
+              layers name by path is in the root and active, through a
+              batch list or, with no /etc/vtium/batch.conf, as one of
+              vtium's own fonts, and each family they name is the family
+              of a font the root activates; and vtium config fonts, run as
+              the demo user in a copy of the root, lists the set as one that
+              reads with no font missing. For an aarch64 root it needs
+              --vtium-bin DIR with vtium-config too, as the config check
+              needs vtium
 
 Each failure is a line that starts with FAIL, and the status is 1 when any
 check fails.
@@ -125,6 +140,7 @@ import os
 import platform
 import posixpath
 import re
+import struct
 import subprocess
 import sys
 import tarfile
@@ -921,6 +937,176 @@ def check_reviewconf(entries, src):
             for key, value in theirs if key not in ours or ours[key] != value]
 
 
+# The font set vtium draws where vtium.conf names no font: cullet-mono, in
+# every build that adds a feature on top of minspec, as each flavour's does
+# (vtium's ADR-1204 D2 and its font::DEFAULT_SETS). Every root draws it, as
+# a default install does (decision 257 of vtium's steering record).
+DEFAULT_FRIT = "cullet-mono"
+# The folder of vtium's font sets in the root, the category folders vtium
+# looks in after the folder itself, in its order, and the folder of layers
+# (vtium's ADR-1204 D3, D5 and D9).
+FRITS_DIR = "etc/vtium/fonts"
+FRIT_CATEGORIES = ("console", "classic", "code", "nerd", "scripts", "small")
+LAYERS_DIR = f"{FRITS_DIR}/layers"
+# The layers the default set must have to draw what the demo shows: GNU
+# Unifont, which draws Han, kana, Hangul, Hebrew and the rest of Unicode,
+# and Noto Color Emoji.
+DEFAULT_LAYERS = ("noto-emoji", "unifont")
+# vtium's own font folder: with no /etc/vtium/batch.conf, vtium takes the
+# list of a fresh install, which holds the fonts vtium installs there.
+VTIUM_FONTS = "usr/share/vtium/fonts/"
+# The demo user's ids, which vtium config fonts runs as: it refuses to run
+# as root.
+DEMO_USER = "1000:1000"
+# A font set's or layer's source line: its kind and what it names.
+SOURCE = re.compile(r"^source=([a-z]+):(.+)$", re.M)
+LAYER = re.compile(r"^layer=(\S+)$", re.M)
+
+
+def conf_sections(text):
+    """The settings of a vtium.conf by section, (kind, name) to a dict of
+    key to value, with the top level as ("", "")."""
+    sections, here = {("", ""): {}}, ("", "")
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        head = re.match(r"^\[(\S+)(?:\s+(.+?))?\]$", line)
+        if head:
+            here = (head.group(1), head.group(2) or "")
+            sections.setdefault(here, {})
+            continue
+        key, sep, value = line.partition("=")
+        sections[here][key.strip()] = value.strip() if sep else None
+    return sections
+
+
+def font_families(data):
+    """The family names a font file gives in its name table, its name IDs 1
+    and 16, in each face of a collection; empty for a file that is no
+    TrueType or OpenType font."""
+    families = set()
+    offsets = [0]
+    if data[:4] == b"ttcf" and len(data) >= 12:
+        count = struct.unpack(">I", data[8:12])[0]
+        offsets = list(struct.unpack(f">{count}I", data[12:12 + 4 * count]))
+    for base in offsets:
+        if data[base:base + 4] not in (b"\x00\x01\x00\x00", b"OTTO", b"true"):
+            continue
+        tables = struct.unpack(">H", data[base + 4:base + 6])[0]
+        for i in range(tables):
+            tag, _, off, _ = struct.unpack(">4sIII", data[base + 12 + 16 * i:base + 28 + 16 * i])
+            if tag != b"name":
+                continue
+            _, count, strings = struct.unpack(">HHH", data[off:off + 6])
+            for j in range(count):
+                platform_id, _, _, name_id, length, at = struct.unpack(
+                    ">6H", data[off + 6 + 12 * j:off + 18 + 12 * j])
+                if name_id not in (1, 16):
+                    continue
+                raw = data[off + strings + at:off + strings + at + length]
+                families.add(raw.decode("utf-16-be" if platform_id in (0, 3) else "latin-1", "replace"))
+    return families
+
+
+def default_frit_failures(entries):
+    """Why the root's default font set would not draw as decision 257 asks,
+    read from the image alone: vtium.conf names a font, the set or a layer
+    file is missing, the set lacks a layer of DEFAULT_LAYERS, or a source of
+    the set or its layers names a font the root does not hold and activate."""
+    by_path = {e.path: e for e in entries}
+    failures = []
+    conf = lookup(by_path, VTIUM_CONF)
+    if conf is None or conf.kind != "file":
+        return [f"the image has no /{VTIUM_CONF}"]
+    sections = conf_sections(conf.data.decode("utf-8", "replace"))
+    if "font-name" in sections[("", "")]:
+        failures.append(f"/{VTIUM_CONF} names the font {sections[('', '')]['font-name']} at its top level")
+    for (kind, name), keys in sorted(sections.items()):
+        look = keys.get("look") if kind == "head" else None
+        if look and "font-name" in sections.get(("look", look), {}):
+            failures.append(f"/{VTIUM_CONF}'s head {name} draws the look {look}, which names the font "
+                            f"{sections[('look', look)]['font-name']}")
+    frit = next((e for e in (lookup(by_path, f"{FRITS_DIR}/{d}{DEFAULT_FRIT}.vtfrit")
+                             for d in [""] + [c + "/" for c in FRIT_CATEGORIES])
+                 if e is not None and e.kind == "file"), None)
+    if frit is None:
+        return failures + [f"the root has no font set {DEFAULT_FRIT} in /{FRITS_DIR} or its category folders"]
+    text = frit.data.decode("utf-8", "replace")
+    layers = LAYER.findall(text)
+    failures += [f"the font set {DEFAULT_FRIT} has no layer={name}" for name in DEFAULT_LAYERS if name not in layers]
+    sources = [(f"the font set {DEFAULT_FRIT}", kind, value.strip()) for kind, value in SOURCE.findall(text)]
+    for name in layers:
+        layer = lookup(by_path, f"{LAYERS_DIR}/{name}.vtlayer")
+        if layer is None or layer.kind != "file":
+            failures.append(f"the font set {DEFAULT_FRIT} names the layer {name}, and the root has no "
+                            f"/{LAYERS_DIR}/{name}.vtlayer")
+            continue
+        sources += [(f"the layer {name}", kind, value.strip())
+                    for kind, value in SOURCE.findall(layer.data.decode("utf-8", "replace"))]
+    active = set()
+    for e in entries:
+        if e.kind == "file" and BATCH_LISTS.match(e.path):
+            active |= {line.strip().lstrip("/") for line in e.data.decode("utf-8", "replace").splitlines()
+                       if line.strip().startswith("/")}
+    if lookup(by_path, "etc/vtium/batch.conf") is None:
+        active |= {e.path for e in entries if e.kind == "file" and e.path.startswith(VTIUM_FONTS)}
+    families = None
+    for where, kind, value in sources:
+        if kind != "font":
+            font = lookup(by_path, value.lstrip("/"))
+            if font is None or font.kind != "file":
+                failures.append(f"{where} names {kind}:{value}, which is not a file in the root")
+            elif value.lstrip("/") not in active:
+                failures.append(f"{where} names {kind}:{value}, which no batch list in the root activates")
+            continue
+        if families is None:
+            families = set()
+            for path in sorted(active):
+                font = lookup(by_path, path)
+                if font is not None and font.kind == "file":
+                    families |= font_families(font.data)
+        if value not in families:
+            failures.append(f"{where} names font:{value}, and no font the root activates is of that family")
+    return failures
+
+
+def check_defaultfont(entries, _src, vtium_bin=None, own=False):
+    """The default font set of the root draws what the demo shows, as a
+    default install draws it (default_frit_failures), and vtium-config,
+    run as the demo user in a copy of the root, lists the set with no font
+    missing: with vtium-config from vtium_bin, built for this machine, or
+    with own, the root's own."""
+    failures = default_frit_failures(entries)
+    if not vtium_bin and not own:
+        return failures + ["this check needs --vtium-bin, the folder of vtium, vtium-font-helper and "
+                           "vtium-config built for this machine"]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = os.path.join(tmp, "root")
+        os.makedirs(root)
+        unpack(entries, root)
+        env = dict(os.environ, INROOT_USER=DEMO_USER)
+        if own:
+            vtium, helper = "-", "-"
+        else:
+            vtium, helper = os.path.join(vtium_bin, "vtium"), os.path.join(vtium_bin, "vtium-font-helper")
+            helper = helper if os.path.exists(helper) else "-"
+            env["INROOT_CONFIG"] = os.path.join(vtium_bin, "vtium-config")
+        run = subprocess.run([os.path.join(HERE, "inroot"), root, vtium, helper, "config", "fonts"],
+                             capture_output=True, text=True, env=env)
+        give_back(tmp)
+    rows = [line.split("\t") for line in run.stdout.splitlines()]
+    row = next((r for r in rows if r[0] == DEFAULT_FRIT), None)
+    if row is None or len(row) < 2:
+        failures.append(f"vtium config fonts lists no font set {DEFAULT_FRIT} (it exits {run.returncode}):")
+        failures += [line for line in (run.stdout + run.stderr).splitlines() if line]
+    elif row[1] != "reads" or (len(row) > 2 and row[2]):
+        failures.append(f"vtium config fonts lists the font set {DEFAULT_FRIT} as {row[1]}, missing "
+                        f"{row[2] if len(row) > 2 else 'nothing'}")
+        failures += [line for line in run.stdout.splitlines() if line.startswith(f"Font set {DEFAULT_FRIT} ")]
+    return failures
+
+
 def find_library(by_path, name, libs=gpu.AARCH64):
     """The path of the file the dynamic loader loads for the library name,
     in the first of libs.loader_dirs that has it, or None."""
@@ -1037,7 +1223,7 @@ CHECKS = {"licences": check_licences, "locale": check_locale, "machine": check_m
           "scripts": check_scripts, "distro": check_distro, "vm": check_vm, "sudo": check_sudo, "apt": check_apt,
           "sources": check_sources,
           "mesa": check_mesa, "reviewfonts": check_reviewfonts,
-          "reviewconf": check_reviewconf}
+          "reviewconf": check_reviewconf, "defaultfont": check_defaultfont}
 # The check of the roots with Mesa alone, of the browser's roots alone, and
 # of the VM's root alone.
 GPU_CHECKS = ("mesa",)
@@ -1059,6 +1245,8 @@ def flavour_checks(flavour, vtium_bin=None, label=None):
                 machine=functools.partial(check_machine, arch=flavour.arch),
                 modes=functools.partial(check_modes, setuid=(SUDO,) if flavour.vm else ()),
                 config=functools.partial(check_config, vtium_bin=vtium_bin, own=flavour.arch.triple == HOST),
+                defaultfont=functools.partial(check_defaultfont, vtium_bin=vtium_bin,
+                                              own=flavour.arch.triple == HOST),
                 distro=functools.partial(check_distro, label=label),
                 apt=functools.partial(check_apt, apt=apt),
                 reviewfonts=functools.partial(check_reviewfonts, apt=apt),

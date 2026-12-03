@@ -18,7 +18,8 @@ vtium build.
     lang       check_image.py's lang check passes on locale mode scripts
                that agree with set-lang, and fails on one that does not
     welcome    the welcome at login: each greeting's script has a font in
-               the demo's first font set, each greeting names its language,
+               vtium's default font set, cullet-mono, which the head draws
+               with no font named, each greeting names its language,
                the picture goes out as the kitty graphics protocol's chunks,
                every line fits 80 columns and the screen's 48 rows, the
                title's two halves match, and every attribute is reset at the
@@ -46,9 +47,9 @@ vtium build.
                the Debian root and in the virtual machine's, and it leads to
                the welcome
     vmconf     guest-vm's vtium.conf is guest's but for its first
-               paragraph and the head's look, noto-large, at 13 points in
-               the virtual machine and 14 in the browser's roots, and the
-               builder stages each in its own root
+               paragraph and the head's look, demo, which names no font, at
+               13 points in the virtual machine and 14 in the browser's
+               roots, and the builder stages each in its own root
     help       vtium-demo-help runs the welcome with no arguments, as
                /etc/profile does, the welcome's things to try name it, and
                the builder stages it from guest/ so that the image holds it
@@ -362,28 +363,32 @@ def png(width, height):
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-# The fonts of the demo's first font set that draw the welcome's text: for
-# each range of characters, its script and the frit line that adds the font.
-# Noto Sans Mono has the Latin, Greek and Cyrillic letters, the bullet, the
-# arrow and the multiplication sign, and no Hebrew; fontTools finds each of
-# the welcome's characters in the image's NotoSansMono-Regular.ttf and -Bold,
-# NotoSansHebrew-Regular.ttf and NotoSansDevanagari-Regular.ttf at alpha.13.
-# A character outside these ranges fails the test until its font is checked
-# and added here.
-NOTO_MONO = "source=font:Noto Sans Mono"
+# The fonts of vtium's default font set, cullet-mono, which the head draws
+# since its look names no font, that draw the welcome's text: for each range
+# of characters, its script and the frit line that adds the font. Cullet
+# Mono has the Latin, Greek, Cyrillic and Hebrew letters, the bullet and the
+# arrow; fc-query finds each of these ranges in the CulletMono-Regular.ttf
+# of vtium's alpha.14 candidate, c6365e9d4. GNU Unifont, the unifont layer,
+# draws Arabic, Devanagari, kana, Han and Hangul. vtium's own
+# crates/vtium-config/frits/console/cullet-mono.vtfrit holds these lines, and
+# make check's defaultfont check finds the set with both layers in each
+# root. A character outside these ranges fails the test until its font is
+# checked and added here.
+CULLET_MONO = "source=outline:/usr/share/vtium/fonts/CulletMono-Regular.ttf"
+DEFAULT_FRIT_LINES = {CULLET_MONO, "layer=noto-emoji", "layer=unifont"}
 SCRIPT_FONTS = [
-    (0x0020, 0x007E, "Latin", NOTO_MONO),
-    (0x00A0, 0x024F, "Latin", NOTO_MONO),
-    (0x0370, 0x03FF, "Greek", NOTO_MONO),
-    (0x0400, 0x04FF, "Cyrillic", NOTO_MONO),
-    (0x2022, 0x2022, "the bullet", NOTO_MONO),
-    (0x2192, 0x2192, "the arrow", NOTO_MONO),
-    (0x0590, 0x05FF, "Hebrew", "layer=hebrew"),
-    (0x0600, 0x06FF, "Arabic", "layer=arabic"),
-    (0x0900, 0x097F, "Devanagari", "layer=indic"),
-    (0x3040, 0x30FF, "Japanese kana", "layer=cjk-jp"),
-    (0x4E00, 0x9FFF, "Chinese characters", "layer=cjk-jp"),
-    (0xAC00, 0xD7AF, "Korean hangul", "layer=cjk-jp"),
+    (0x0020, 0x007E, "Latin", CULLET_MONO),
+    (0x00A0, 0x017F, "Latin", CULLET_MONO),
+    (0x0384, 0x03CE, "Greek", CULLET_MONO),
+    (0x0400, 0x045F, "Cyrillic", CULLET_MONO),
+    (0x05D0, 0x05EA, "Hebrew", CULLET_MONO),
+    (0x2022, 0x2022, "the bullet", CULLET_MONO),
+    (0x2192, 0x2192, "the arrow", CULLET_MONO),
+    (0x0600, 0x06FF, "Arabic", "layer=unifont"),
+    (0x0900, 0x097F, "Devanagari", "layer=unifont"),
+    (0x3040, 0x30FF, "Japanese kana", "layer=unifont"),
+    (0x4E00, 0x9FFF, "Chinese characters", "layer=unifont"),
+    (0xAC00, 0xD7AF, "Korean hangul", "layer=unifont"),
     (0x1F300, 0x1FAFF, "emoji", "layer=noto-emoji"),
 ]
 
@@ -532,13 +537,13 @@ class WelcomeTest(unittest.TestCase):
             self.greetings = re.findall(r"(?m)^\t'([^|']+)\|([^']+)'$",
                                         f.read().split("greetings=(", 1)[1].split(")", 1)[0])
 
-    def test_each_character_has_a_font_in_the_first_font_set(self):
+    def test_each_character_has_a_font_in_the_default_font_set(self):
         with open(VTIUM_CONF, encoding="utf-8") as f:
-            conf = f.read()
-        look = re.search(r"(?m)^\[head demo\]\nlook = (\S+)$", conf).group(1)
-        frit = re.search(rf"(?m)^\[look {re.escape(look)}\]\nfont-name = (\S+)$", conf).group(1)
-        with open(os.path.join(GUEST, "etc/vtium/fonts", f"{frit}.vtfrit"), encoding="utf-8") as f:
-            lines = set(f.read().splitlines())
+            sections = check_image.conf_sections(f.read())
+        look = sections[("head", "demo")]["look"]
+        self.assertNotIn("font-name", sections[("look", look)], "the head's look names a font")
+        self.assertNotIn("font-name", sections[("", "")], "vtium.conf names a font")
+        frit, lines = check_image.DEFAULT_FRIT, DEFAULT_FRIT_LINES
         _, rows = screen(self.out)
         with open(THINGS, encoding="utf-8") as f:
             things = f.read()
@@ -795,23 +800,25 @@ class VmConfTest(unittest.TestCase):
 
     def without_the_vms_own(self, text):
         """text's paragraphs, but for the first paragraph of its first
-        comment and the comment and font-size of the look noto-large."""
+        comment and the comment and font-size of the look demo."""
         blocks = text.split("\n\n")
         blocks[0] = blocks[0].split("\n#\n", 1)[1]
-        [at] = [n for n, b in enumerate(blocks) if "\n[look noto-large]\n" in b]
+        [at] = [n for n, b in enumerate(blocks) if "\n[look demo]\n" in b]
         blocks[at] = [line for line in blocks[at].splitlines()
                       if not line.startswith("#") and not line.startswith("font-size")]
         return blocks
 
     def size(self, text):
-        """The font-size of the look noto-large, which the head uses."""
-        self.assertIn("\n[head demo]\nlook = noto-large\n", text)
-        return re.search(r"\n\[look noto-large\]\n(?:[^[\n].*\n)*?font-size = (\S+)\n", text).group(1)
+        """The font-size of the look demo, which the head uses and which
+        names no font."""
+        self.assertIn("\n[head demo]\nlook = demo\n", text)
+        self.assertEqual(check_image.conf_sections(text)[("look", "demo")].keys(), {"font-size"})
+        return re.search(r"\n\[look demo\]\n(?:[^[\n].*\n)*?font-size = (\S+)\n", text).group(1)
 
     def test_it_is_the_guests_but_for_the_heads_size(self):
         self.assertEqual(self.without_the_vms_own(self.read(self.VM_CONF)),
                          self.without_the_vms_own(self.read(VTIUM_CONF)),
-                         "guest-vm/etc/vtium/vtium.conf differs from guest/'s in more than the look noto-large's "
+                         "guest-vm/etc/vtium/vtium.conf differs from guest/'s in more than the look demo's "
                          "size and comment; make the change in both")
 
     def test_the_head_is_13_points_in_the_vm_and_14_in_the_browser(self):

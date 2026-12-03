@@ -14,6 +14,12 @@
 # nothing and runs the root's own /usr/bin/vtium, with the root's own
 # helper and libraries.
 #
+# INROOT_CONFIG in the environment names vtium-config built for this
+# machine, which inroot copies over the image's /usr/bin/vtium-config, which
+# vtium config runs. INROOT_USER=UID:GID runs vtium as that user of the
+# root, such as the demo user, for vtium config, which refuses to run as
+# root.
+#
 # - The user namespace maps this user to root and the user's subordinate ids,
 #   from /etc/subuid and /etc/subgid, to the ids above. So ROOT's files are
 #   root's, as vtium requires of vtium.conf, its font sets and its fonts, and
@@ -39,9 +45,13 @@ else
 	bins=$vtium
 	if [ "$helper" != - ]; then
 		cp "$helper" "$root/usr/bin/vtium-font-helper"
-		bins="$vtium $helper"
+		bins="$bins $helper"
 	fi
-	# shellcheck disable=SC2086 # bins is one or two paths without spaces
+	if [ -n "${INROOT_CONFIG:-}" ]; then
+		cp "$INROOT_CONFIG" "$root/usr/bin/vtium-config"
+		bins="$bins $INROOT_CONFIG"
+	fi
+	# shellcheck disable=SC2086 # bins is one to three paths without spaces
 	for lib in $(ldd $bins | awk '$3 ~ /^\// { print $3 } $1 ~ /^\/.*ld-linux/ { print $1 }' | sort -u); do
 		cp -L "$lib" "$root/usr/lib/${lib##*/}"
 	done
@@ -59,7 +69,7 @@ exec unshare --map-root-user --map-auto --mount --pid --fork --kill-child sh -c 
 		: >"$root/dev/$d"
 		mount --bind "/dev/$d" "$root/dev/$d"
 	done
-	run=$1
-	shift
-	exec chroot "$root" "$run" "$@"
-' sh "$root" "$run" "$@"
+	run=$1 user=$2
+	shift 2
+	exec chroot ${user:+--userspec="$user"} "$root" "$run" "$@"
+' sh "$root" "$run" "${INROOT_USER:-}" "$@"

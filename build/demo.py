@@ -33,7 +33,8 @@ The steps:
 3. The root is staged (root.py): trixie-slim's root, the packages vtium
    needs, with trixie's Mesa for the GPU and VM flavours, the tree, the locale data
    of the locale mode scripts' locales, the Noto fonts those scripts' font
-   sets name, the review's fonts that no Debian package holds and a list
+   sets name, Symbols Nerd Font Mono, which vtium's default font set
+   cullet-mono names, the review's fonts that no Debian package holds and a list
    that activates them all, the sample pictures, the locale mode scripts, the
    VT review's pages and guides that vtium-review runs, the video, the Boing
    Ball, guest/ (the files of the guest system itself), with guest-vm/'s
@@ -107,6 +108,13 @@ NOTO_FAMILIES = {
     "noto-sans-malayalam": "NotoSansMalayalam",
     "noto-sans-sinhala": "NotoSansSinhala",
 }
+# Symbols Nerd Font Mono, the font of the nerd-symbols layer of vtium's
+# default font set, cullet-mono, which draws the Font Logos icons that Cullet
+# Mono leaves out: taken as it is from the Symbols Only archive of the Nerd
+# Fonts release, at the path Arch Linux's package installs it at.
+NERD_SYMBOLS = "nerd-fonts-symbols"
+NERD_SYMBOLS_FILE = "SymbolsNerdFontMono-Regular.ttf"
+NERD_SYMBOLS_PATH = f"usr/share/fonts/TTF/{NERD_SYMBOLS_FILE}"
 # Three releases keep their licence one folder up, as ../OFL.txt.
 NOTO_LICENCE = {"noto-sans-gurmukhi": "../OFL.txt", "noto-sans-tamil": "../OFL.txt",
                 "noto-sans-malayalam": "../OFL.txt"}
@@ -515,11 +523,18 @@ def stage_fonts(stage, pins, downloads, extra=()):
     fonts.append(rel)
     stage.file(fetch.fetch(pins["noto-color-emoji-licence"], downloads),
                "usr/share/licenses/noto-color-emoji/LICENSE", "noto-color-emoji-licence")
+    archive = fetch.fetch(pins[NERD_SYMBOLS], downloads)
+    stage.data(NERD_SYMBOLS_PATH, reviewfonts.read_tar_member(archive, NERD_SYMBOLS_FILE), NERD_SYMBOLS)
+    fonts.append(NERD_SYMBOLS_PATH)
+    # The licence of the patcher, and the README that lists the icon sets'.
+    for name in ("LICENSE", "README.md"):
+        stage.data(f"usr/share/licenses/{NERD_SYMBOLS}/{name}", reviewfonts.read_tar_member(archive, name),
+                   NERD_SYMBOLS)
     batch = (
-        "# The fonts the demo image carries for the font sets of vtium's locale mode\n"
-        "# scripts and of vtium's review. vtium-demo's builder wrote this list, and\n"
-        "# vtium reads it beside /etc/vtium/batch.conf, so these fonts are active from\n"
-        "# the first start.\n\n"
+        "# The fonts the demo image carries for vtium's default font set and for the\n"
+        "# font sets of vtium's locale mode scripts and of vtium's review. vtium-demo's\n"
+        "# builder wrote this list, and vtium reads it beside /etc/vtium/batch.conf,\n"
+        "# so these fonts are active from the first start.\n\n"
         + "".join(f"/{f}\n" for f in sorted(fonts))
     )
     stage.data(BATCH_LIST, batch.encode(), "vtium-demo")
