@@ -9,13 +9,13 @@
 # nothing. Only start starts the machine.
 #
 # The machine is a PC of QEMU's q35 type with BIOS, 4 CPUs and 2 GiB of
-# memory, the disk on virtio, the display virtio-vga, a USB tablet for the
-# mouse, and QEMU's user networking, through which the machine reaches the
-# network as a program on this computer does. The accelerator is KVM on
-# Linux where /dev/kvm opens, HVF on an Intel Mac, and else TCG, which
-# emulates each instruction and is much slower. Log in as demo, with no
-# password. In the machine, Ctrl with the mouse wheel makes the text larger
-# or smaller, and so do vtium's keys Ctrl+= and Ctrl+-.
+# memory, the disk on virtio, the display virtio-vga, QEMU's VMware mouse
+# (vmmouse) for the pointer, and QEMU's user networking, through which the
+# machine reaches the network as a program on this computer does. The
+# accelerator is KVM on Linux where /dev/kvm opens, HVF on an Intel Mac, and
+# else TCG, which emulates each instruction and is much slower. Log in as
+# demo, with no password. In the machine, Ctrl with the mouse wheel makes
+# the text larger or smaller, and so do vtium's keys Ctrl+= and Ctrl+-.
 #
 # The options after start:
 #
@@ -127,6 +127,13 @@ Darwin)
 esac
 # A hardware accelerator runs the host's own CPU; TCG emulates QEMU's
 # default one.
+#
+# The pointer reaches the machine through QEMU's VMware mouse, which q35
+# has on its PS/2 port, and no USB tablet. vtium reads the input devices
+# there are when it starts, and the machine has no udev to tell it of a
+# device that comes later. A USB tablet comes about a second after vtium
+# starts, and QEMU would send it the pointer, so the mouse would do nothing
+# in vtium.
 if [ "$accel" = tcg ]; then cpu=qemu64; else cpu=host; fi
 
 echo "run-qemu.sh: starting the vtium demo with $accel; log in as demo, with no password" >&2
@@ -134,6 +141,5 @@ exec "${QEMU:-qemu-system-x86_64}" -name vtium-demo \
 	-machine q35 -accel "$accel" -cpu "$cpu" -smp 4 -m 2048 \
 	-drive "file=$disk,format=qcow2,if=virtio" \
 	-device "$display" \
-	-device qemu-xhci -device usb-tablet \
 	-netdev user,id=net -device virtio-net-pci,netdev=net \
 	"$@"

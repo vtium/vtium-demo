@@ -688,8 +688,10 @@ class ScriptsTest(unittest.TestCase):
         self.assertEqual(self.option(args, "-drive"),
                          [f"file={self.tmp}/my,,vm/{vm.QCOW2},format=qcow2,if=virtio"])
         # 1920x1080 without --size.
-        self.assertEqual(self.option(args, "-device"),
-                         ["virtio-vga,xres=1920,yres=1080", "qemu-xhci", "usb-tablet", "virtio-net-pci,netdev=net"])
+        # No USB tablet: vtium never sees one, which comes after it starts,
+        # and q35's VMware mouse carries the pointer.
+        self.assertEqual(self.option(args, "-device"), ["virtio-vga,xres=1920,yres=1080", "virtio-net-pci,netdev=net"])
+        self.assertEqual(self.option(args, "-machine"), ["q35"])
         self.assertEqual(self.option(args, "-netdev"), ["user,id=net"])
         kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
         self.assertEqual(self.option(args, "-accel"), ["kvm" if kvm else "tcg"])
@@ -819,7 +821,7 @@ class BatTest(unittest.TestCase):
         self.assertEqual(self.option(args, "-drive"),
                          [f'"file=%HERE%{vm.QCOW2},format=qcow2,if=virtio"'])
         self.assertEqual(self.option(args, "-device"),
-                         ['"%VGA%"', "qemu-xhci", "usb-tablet", "virtio-net-pci,netdev=net"])
+                         ['"%VGA%"', "virtio-net-pci,netdev=net"])
         # The arguments after start and the size, which QEMU takes over the
         # file's.
         self.assertEqual(args[-1], "%ARGS%")

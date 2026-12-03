@@ -10,12 +10,13 @@ rem nothing. Only start starts the machine, so open a Command Prompt in
 rem this folder and type run-qemu.bat start there.
 rem
 rem The machine is a PC of QEMU's q35 type with BIOS, 4 CPUs and 2 GiB of
-rem memory, the disk on virtio, the display virtio-vga, a USB tablet for the
-rem mouse, and QEMU's user networking. The accelerator is the Windows
-rem Hypervisor Platform (WHPX) where Windows has it turned on, and else
-rem TCG, which emulates each instruction and is much slower. Log in as
-rem demo, with no password. In the machine, Ctrl with the mouse wheel makes
-rem the text larger or smaller, and so do vtium's keys Ctrl+= and Ctrl+-.
+rem memory, the disk on virtio, the display virtio-vga, QEMU's VMware mouse
+rem (vmmouse) for the pointer, and QEMU's user networking. The accelerator
+rem is the Windows Hypervisor Platform (WHPX) where Windows has it turned
+rem on, and else TCG, which emulates each instruction and is much slower.
+rem Log in as demo, with no password. In the machine, Ctrl with the mouse
+rem wheel makes the text larger or smaller, and so do vtium's keys Ctrl+=
+rem and Ctrl+-.
 rem
 rem The options after start:
 rem
@@ -133,7 +134,11 @@ echo run-qemu.bat: QEMU is not installed. Install it from https://www.qemu.org/d
 pause
 exit /b 1
 
+rem The pointer reaches the machine through QEMU's VMware mouse, which q35
+rem has on its PS/2 port, and no USB tablet: vtium reads the input devices
+rem there are when it starts, and a USB tablet comes later, as run-qemu.sh
+rem says.
 :found
 echo run-qemu.bat: starting the vtium demo; log in as demo, with no password
-"%QEMU%" -name vtium-demo -machine q35 -accel whpx,kernel-irqchip=off -accel tcg -smp 4 -m 2048 -drive "file=%HERE%vtium-demo-vm-x86_64.qcow2,format=qcow2,if=virtio" -device "%VGA%" -device qemu-xhci -device usb-tablet -netdev user,id=net -device virtio-net-pci,netdev=net %ARGS%
+"%QEMU%" -name vtium-demo -machine q35 -accel whpx,kernel-irqchip=off -accel tcg -smp 4 -m 2048 -drive "file=%HERE%vtium-demo-vm-x86_64.qcow2,format=qcow2,if=virtio" -device "%VGA%" -netdev user,id=net -device virtio-net-pci,netdev=net %ARGS%
 if errorlevel 1 pause

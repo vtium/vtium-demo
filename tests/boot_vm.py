@@ -7,9 +7,10 @@ machine's disk and of the two downloads.
 
 QEMU boots DISK, the disk build/vm.py writes, on a q35 machine with 4 CPUs,
 2 GiB of memory, virtio's display at the QEMU scripts' 1920x1080, virtio's
-disk and network and a USB tablet, under KVM where /dev/kvm opens and else
-under TCG, or under the accelerator that the environment's ACCEL names. The
-disk is opened with snapshot=on, so the boot writes nothing to it.
+disk and network and q35's VMware mouse, with no USB tablet, as the
+scripts give them, under KVM where /dev/kvm opens and else under TCG, or
+under the accelerator that the environment's ACCEL names. The disk is
+opened with snapshot=on, so the boot writes nothing to it.
 
 With --ova, the check takes the VMDK out of the OVA, after it checks the
 SHA-256 sums of the OVA's manifest, and boots it as the OVF's machine has
@@ -45,7 +46,7 @@ and its screen dumps:
    none, such as a warning that it cannot resolve the machine's name. The
    screen then settles.
 4. Ctrl with the mouse wheel zooms, as the welcome says: the pointer goes
-   to the middle of the screen through the USB tablet, and Ctrl with the
+   to the middle of the screen through the VMware mouse, and Ctrl with the
    wheel turned up once gives the console fewer rows and columns, and
    turned down once gives it back the rows and columns it had. The demo
    user types GRID, which writes the console's rows and columns to the
@@ -139,19 +140,18 @@ def qemu_command(disk, out, accel, size=DEFAULT_SIZE):
         "-drive", f"file={disk},format=raw,if=virtio,snapshot=on",
         "-device", f"virtio-vga,xres={width},yres={height}",
         "-netdev", "user,id=net", "-device", "virtio-net-pci,netdev=net",
-        "-device", "qemu-xhci", "-device", "usb-tablet",
     ] + check_options(out)
 
 
 def ova_command(vmdk, out, accel):
     """The OVA's VMDK as the OVF's machine has it: the disk on SATA (AHCI),
-    which if=ide gives on q35, and an e1000 network adapter."""
+    which if=ide gives on q35, an e1000 network adapter, and q35's VMware
+    mouse, which VMware's machines have too."""
     return [
         "qemu-system-x86_64", "-M", "q35", "-accel", accel, "-m", str(MEMORY_MIB), "-smp", str(CPUS),
         "-drive", f"file={vmdk},format=vmdk,if=ide,snapshot=on",
         "-device", "virtio-vga",
         "-netdev", "user,id=net", "-device", "e1000,netdev=net",
-        "-device", "qemu-xhci", "-device", "usb-tablet",
     ] + check_options(out)
 
 
@@ -300,7 +300,7 @@ def keys_for(text):
 def zoom_events(button):
     """The input events of Qmp.ctrl_wheel, in batches that QEMU sends half
     a second apart: the pointer to the middle of the screen, Ctrl pressed,
-    the wheel's button down, then up, and Ctrl let go. The tablet's
+    the wheel's button down, then up, and Ctrl let go. The pointer's
     absolute axes run from 0 to 0x7fff, so the middle of the screen is half
     of that."""
     key = lambda down: {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": "ctrl"}}}  # noqa: E731
