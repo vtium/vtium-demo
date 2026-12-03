@@ -37,17 +37,7 @@
 # terminus and terminus-large. A page that needs another font set whose
 # files are missing is a skip, and the pass says why.
 #
-# The links page, 80-links, asks you to move the mouse pointer over links.
-# The launch page passes the browser's mouse to unkernel's tablet, so the
-# Debian root, where vtium draws its pointer into the frame on unkernel's
-# framebuffer, walks the page as vtium wrote it. In the GPU root vtium shows
-# its pointer on the cursor plane of unkernel's virtio-gpu card, which
-# unkernel does not draw. So there vtium-review walks a page in its place
-# that says so, and the pass records it as skip. vtium-review knows the GPU
-# root by its DRM card, /dev/dri/card*: in the browser only that root has a
-# graphics card, and the Debian root's framebuffer is an fbdev device. The
-# downloadable virtual machine has a mouse, and walks the page as vtium
-# wrote it whatever card it has. vtium-review knows the virtual machine by
+# vtium-review knows the downloadable virtual machine by
 # /usr/share/vtium-demo/virtual-machine, which only its root holds. There
 # the offer of the fonts says they come from Debian's archive.
 #
@@ -73,11 +63,6 @@ answer_wait=${VTIUM_REVIEW_WAIT:-20}
 list=$root/usr/share/vtium-demo/review-fonts.tsv
 service=$root/run/vtium-demo
 vm=$root/usr/share/vtium-demo/virtual-machine
-# The GPU root's graphics card, whose cursor plane unkernel does not draw.
-dri=$root/dev/dri
-# The page that needs a mouse, and why the GPU root skips it.
-mouse_page=80-links
-no_mouse='The demo in your browser has no mouse, but the downloadable virtual machine has one.'
 
 # vtium's acceptance font sets that the demo walks in a set of its own when
 # it cannot walk them as written.
@@ -315,18 +300,6 @@ stage_pages() {
 				{ print }' "$file" >"$file.new" && cat "$file.new" >"$file"
 			rm -f "$file.new"
 		done
-	fi
-	# The mouse page, in the GPU root: its guidance as vtium wrote it, and
-	# a page that says why it cannot be shown.
-	file=$work/sections/$mouse_page.sh
-	if [ ! -e "$vm" ] && compgen -G "$dri/card*" >/dev/null && [ -f "$file" ]; then
-		{
-			grep '^#' "$file"
-			# shellcheck disable=SC2016 # the page expands $0 when it runs
-			printf '. "$(dirname "$(readlink -f "$0")")/common.inc"\n'
-			printf 'cannot_show %q\n' "$no_mouse"
-		} >"$file.new" && cat "$file.new" >"$file"
-		rm -f "$file.new"
 	fi
 	cp "$conf" "$work/stage/config/vtium.conf"
 	ln -s /usr/bin/vtium "$work/stage/vtium"
