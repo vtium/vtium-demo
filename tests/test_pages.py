@@ -48,6 +48,18 @@ pin whose SHA-256 differs goes through the same check as a download.
                 itself, by default, and the address --large-files names;
                 an address that is not https or does not end in / stops
                 the assembly
+    vm          with the virtual machine's files, site.json names the
+                release or the preview prerelease that holds them, each
+                file's address, size and SHA-256, its sums file, and what
+                it is built from: Debian's trixie-slim root for amd64 by
+                its digest, the snapshot, and the vtium and vtium-demo
+                commits; sources.html links the source of each component
+                of its licence lists; SHA256SUMS-vm that lacks a file or
+                names another, a file that differs from it, a release
+                other than vtium's tag or preview, a virtual machine of
+                another vtium than the roots', or apt lists of another
+                snapshot stop the assembly; without them site.json names
+                no virtual machine
 """
 
 import gzip
@@ -63,6 +75,7 @@ import tempfile
 import threading
 import unittest
 import urllib.request
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "build"))
@@ -108,6 +121,42 @@ BOOT = ("login\t30000000\nwelcome\t35000000\nmeasured\t2026-12-01\nvtium\t" + "c
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+# The vtium release tag of the tests of the virtual machine.
+VM_TAG = "v1.0.0-alpha.14"
+# The virtual machine's inputs as a pin file, root.tsv's form: the snapshot
+# and Debian's trixie-slim root for each machine.
+SNAPSHOT = "https://snapshot.debian.org/archive/debian/20260101T000000Z"
+VM_PINS = (
+    f"snapshot\t{SNAPSHOT}\n"
+    "file\tdebian-trixie-slim\t13.0-20260101\thttps://example.org/arm64/rootfs.tar.gz\t" + "1" * 64
+    + "\t-\thttps://example.org/arm64\n"
+    "file\tdebian-trixie-slim:amd64\t13.0-20260101\thttps://example.org/amd64/rootfs.tar.gz\t" + "2" * 64
+    + "\t-\thttps://example.org/amd64\n"
+)
+# The virtual machine's licence lists, the root's and the boot partition's,
+# as its QEMU zip holds them.
+VM_ROOT_LIST = LICENCES + (
+    "/var/lib/apt/lists/trixie_InRelease\tdebian-trixie-inrelease\t13.0-20260101\tnone stated\t"
+    f"{SNAPSHOT}/dists/trixie/\n"
+)
+VM_BOOT_LIST = (
+    "# The boot partition's list.\n"
+    "/vmlinuz\tlinux-image-6.12.0-amd64-unsigned\t6.12.0-1\tGPL-2.0-only\t"
+    "https://snapshot.debian.org/package/linux/6.12.0-1/\n"
+    "/ldlinux.sys\tsyslinux\t3:6.04\tGPL-2.0-or-later\thttps://snapshot.debian.org/package/syslinux/3:6.04/\n"
+)
+
+
+def qemu_zip(root_list, boot_list):
+    """A QEMU zip with the virtual machine's two licence lists."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(f"{site_py.vm.BASE}/{site_py.vm.QCOW2}", b"QFI\xfb")
+        z.writestr(f"{site_py.vm.BASE}/{site_py.vm.ROOT_LIST}", root_list)
+        z.writestr(f"{site_py.vm.BASE}/{site_py.vm.BOOT_LIST}", boot_list)
+    return buf.getvalue()
 
 
 def tgz(members):
@@ -166,6 +215,20 @@ class Inputs:
         # address.
         self.apt = fakeapt.Archive(os.path.join(tmp, "archive"))
         self.large_files = site_py.LARGE_FILES
+        # The virtual machine's files, as the release names them, or None
+        # for a site without them; their sums file, or None for one written
+        # from them; the release they are published as; and the pins they
+        # were built from.
+        self.vm = None
+        self.vm_sums = None
+        self.vm_release = ""
+        self.vm_dir = os.path.join(tmp, "vm")
+        self.vm_pins = VM_PINS
+        self.vm_pins_path = os.path.join(tmp, "root.tsv")
+
+    def with_vm(self, release=VM_TAG, root_list=VM_ROOT_LIST, boot_list=VM_BOOT_LIST):
+        self.vm = {site_py.vm.OVA: b"ova " * 100, site_py.vm.QEMU_ZIP: qemu_zip(root_list, boot_list)}
+        self.vm_release = release
 
     def write(self, path, data):
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -203,13 +266,24 @@ class Inputs:
         self.write(os.path.join(self.release, site_py.SUMS), sums.encode())
         for name, data in self.page.items():
             self.write(os.path.join(self.page_dir, name), data)
+        self.write(self.vm_pins_path, self.vm_pins.encode())
+        if self.vm is not None:
+            vm_files = {name: data for name, data in self.vm.items() if data is not None}
+            for name, data in vm_files.items():
+                self.write(os.path.join(self.vm_dir, name), data)
+            vm_sums = self.vm_sums
+            if vm_sums is None:
+                vm_sums = "".join(f"{sha(data)}  {name}\n" for name, data in vm_files.items())
+            self.write(os.path.join(self.vm_dir, site_py.VM_SUMS), vm_sums.encode())
 
-    def assemble(self):
+    def assemble(self, tag="v1.0"):
         self.apt.make()
-        return site_py.assemble(self.release, self.site, self.out, "v1.0",
+        return site_py.assemble(self.release, self.site, self.out, tag,
                                 pins_path=self.pins, page_dir=self.page_dir, boot_path=self.boot_path,
                                 large_files=self.large_files, mirror_pins=self.apt.pins,
-                                gnupghome=fakeapt.keys()["public"])
+                                gnupghome=fakeapt.keys()["public"],
+                                vm_dir=self.vm_dir if self.vm is not None else None,
+                                vm_release=self.vm_release, root_pins=self.vm_pins_path)
 
 
 @unittest.skipUnless(fakeapt.GPG, "the site needs gpg for its copy of Debian")
@@ -221,10 +295,10 @@ class SiteTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def stops(self, *errors):
+    def stops(self, *errors, tag="v1.0"):
         self.inputs.make()
         with self.assertRaises(errors or (site_py.SiteError,)):
-            self.inputs.assemble()
+            self.inputs.assemble(tag)
         self.assertFalse(os.path.exists(self.inputs.site))
 
 
@@ -639,6 +713,148 @@ class GpuTest(SiteTest):
         self.assertGreater(boot["welcome"], 1_000_000)
         self.assertRegex(boot["measured"], r"^\d{4}-\d{2}-\d{2}$")
         self.assertRegex(boot["vtium"], "^[0-9a-f]{40}$")
+
+
+RELEASES = "https://github.com/vtium/vtium-demo/releases"
+
+
+class VmTest(SiteTest):
+    def stops(self, *errors):
+        super().stops(*errors, tag=VM_TAG)
+
+    def expected(self, release):
+        ova, qemu = self.inputs.vm[site_py.vm.OVA], self.inputs.vm[site_py.vm.QEMU_ZIP]
+        return {
+            "release": release,
+            "page": f"{RELEASES}/tag/{release}",
+            "repository": "vtium/vtium-demo",
+            "ova": {"name": "vtium-demo-vm-x86_64.ova",
+                    "url": f"{RELEASES}/download/{release}/vtium-demo-vm-x86_64.ova",
+                    "bytes": 400, "sha256": sha(ova)},
+            "qemu": {"name": "vtium-demo-vm-x86_64-qemu.zip",
+                     "url": f"{RELEASES}/download/{release}/vtium-demo-vm-x86_64-qemu.zip",
+                     "bytes": len(qemu), "sha256": sha(qemu)},
+            "sums": {"name": "SHA256SUMS-vm", "url": f"{RELEASES}/download/{release}/SHA256SUMS-vm"},
+            "inputs": {
+                "base": {"name": "debian-trixie-slim:amd64", "version": "13.0-20260101", "sha256": "2" * 64,
+                         "url": "https://example.org/amd64/rootfs.tar.gz", "source": "https://example.org/amd64"},
+                "snapshot": SNAPSHOT,
+                "vtium": {"commit": "a" * 40, "source": "https://example.org/vtium/tree/" + "a" * 40},
+                "demo": {"commit": "b" * 40, "source": "https://example.org/vtium-demo/tree/" + "b" * 40},
+            },
+        }
+
+    def test_site_json_names_the_files_of_a_release(self):
+        self.inputs.with_vm(VM_TAG)
+        self.inputs.make()
+        m = self.inputs.assemble(VM_TAG)
+        self.assertEqual(m["vm"], self.expected(VM_TAG))
+        # The site links the files where they are published, and serves
+        # none of them.
+        for root, _, names in os.walk(self.inputs.site):
+            for name in names:
+                self.assertNotIn(name, site_py.VM_FILES + (site_py.VM_SUMS,), root)
+
+    def test_site_json_names_the_preview_of_a_commit(self):
+        self.inputs.with_vm("preview")
+        self.inputs.make()
+        m = self.inputs.assemble("v0.9.0-alpha.13-322-g9318fef4b")
+        self.assertEqual(m["vm"], self.expected("preview"))
+        self.assertEqual(m["vtium"]["tag"], "v0.9.0-alpha.13-322-g9318fef4b")
+
+    def test_no_files_no_virtual_machine(self):
+        self.inputs.make()
+        m = self.inputs.assemble()
+        self.assertNotIn("vm", m)
+        with open(os.path.join(self.inputs.site, "sources.html")) as f:
+            self.assertNotIn('id="vm"', f.read())
+
+    def test_sources_link_each_component_of_the_virtual_machine(self):
+        self.inputs.with_vm()
+        self.inputs.make()
+        self.inputs.assemble(VM_TAG)
+        with open(os.path.join(self.inputs.site, "sources.html")) as f:
+            page = f.read()
+        vm_part = page[page.index('<h2 id="vm">'):]
+        for row in ("<tr><td>linux-image-6.12.0-amd64-unsigned</td><td>6.12.0-1</td><td>GPL-2.0-only</td>"
+                    '<td><a href="https://snapshot.debian.org/package/linux/6.12.0-1/">',
+                    "<tr><td>syslinux</td><td>3:6.04</td><td>GPL-2.0-or-later</td>"
+                    '<td><a href="https://snapshot.debian.org/package/syslinux/3:6.04/">',
+                    "<tr><td>busybox-static</td><td>1:1.35</td>",
+                    "<tr><td>vtium-demo</td>"):
+            self.assertIn(row, vm_part)
+
+    def test_stops_on_sums_that_lack_a_file(self):
+        for name in site_py.VM_FILES:
+            self.inputs.with_vm()
+            self.inputs.vm_sums = "".join(f"{sha(data)}  {n}\n" for n, data in self.inputs.vm.items() if n != name)
+            self.stops()
+
+    def test_stops_on_a_missing_file(self):
+        for name in site_py.VM_FILES:
+            self.inputs.with_vm()
+            self.inputs.vm[name] = None
+            self.stops()
+
+    def test_stops_on_sums_that_name_another_file(self):
+        self.inputs.with_vm()
+        self.inputs.vm["vtium-demo-vm-x86_64.img"] = b"disk"
+        self.stops()
+
+    def test_stops_on_a_file_that_differs_from_its_sum(self):
+        self.inputs.with_vm()
+        self.inputs.make()
+        with open(os.path.join(self.inputs.vm_dir, site_py.vm.OVA), "ab") as f:
+            f.write(b"x")
+        with self.assertRaises(site_py.SiteError):
+            self.inputs.assemble(VM_TAG)
+
+    def test_stops_on_a_missing_sums_file(self):
+        self.inputs.with_vm()
+        self.inputs.make()
+        os.remove(os.path.join(self.inputs.vm_dir, site_py.VM_SUMS))
+        with self.assertRaises(site_py.SiteError):
+            self.inputs.assemble(VM_TAG)
+
+    def test_the_roots_sums_never_name_the_virtual_machine(self):
+        self.inputs.release_files[site_py.vm.OVA] = b"ova"
+        self.stops()
+
+    def test_stops_on_a_release_other_than_the_tag_or_preview(self):
+        for release in ("v0.9", "v1.0.0-alpha.13", "v1.0.0-alpha.14-3-gabcdef1", "latest", "Preview"):
+            self.inputs.with_vm(release)
+            self.stops()
+
+    def test_stops_on_files_without_their_release(self):
+        self.inputs.with_vm("")
+        self.stops()
+
+    def test_stops_on_a_virtual_machine_of_another_vtium(self):
+        self.inputs.with_vm(root_list=VM_ROOT_LIST.replace("a" * 40, "e" * 40))
+        self.stops()
+
+    def test_stops_on_apt_lists_of_another_snapshot(self):
+        self.inputs.with_vm(root_list=VM_ROOT_LIST.replace("20260101T", "20260102T"))
+        self.stops()
+        self.inputs.with_vm(root_list=LICENCES)
+        self.stops()
+
+    def test_stops_on_a_zip_without_the_licence_lists(self):
+        self.inputs.with_vm()
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr(f"{site_py.vm.BASE}/{site_py.vm.QCOW2}", b"QFI")
+        self.inputs.vm[site_py.vm.QEMU_ZIP] = buf.getvalue()
+        self.stops()
+
+    def test_the_repositorys_pins_name_the_base_and_the_snapshot(self):
+        pins = site_py.rootfs.pins_for(fetch.read_pins(site_py.rootfs.PINS), "amd64")
+        base = pins[site_py.rootfs.TARBALL]
+        self.assertIn("dist-amd64", open(site_py.rootfs.PINS, encoding="utf-8").read())
+        self.assertIn("/docker-debian-artifacts/", base.url)
+        self.assertRegex(base.sha256, "^[0-9a-f]{64}$")
+        settings = fetch.read_settings(site_py.rootfs.PINS)
+        self.assertRegex(settings["snapshot"], r"^https://snapshot\.debian\.org/archive/debian/\d{8}T\d{6}Z$")
 
 
 class SiteFolderTest(SiteTest):

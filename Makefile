@@ -98,6 +98,13 @@ VTIUM_TAG ?=
 # / that serves the same files at the same paths, such as a Cloudflare R2
 # bucket.
 LARGE_FILES ?= ./
+# The virtual machine's files that the page links: VM is a folder that holds
+# the OVA, the QEMU zip and SHA256SUMS-vm, and VM_RELEASE the vtium-demo
+# release they are published as, vtium's tag, or preview, the rolling
+# prerelease of a run by hand that builds a vtium commit. With no VM, the
+# page links no virtual machine.
+VM ?=
+VM_RELEASE ?=
 PORT ?= 8000
 
 .PHONY: release-files site serve
@@ -109,8 +116,8 @@ release-files: ## Write OUT/release from OUT's last make image of each flavour: 
 	cp $(OUT)/work-gpu/root/usr/share/vtium-demo/licences.tsv $(OUT)/release/licences-gpu.tsv
 	cd $(OUT)/release && sha256sum * > SHA256SUMS
 
-site: ## Assemble the launch page's site in SITE from page/, the pinned unkernel files, the release files in IMAGE and the site's copy of Debian, with the large files' address LARGE_FILES
-	$(PY) build/pages.py --image $(IMAGE) --site $(SITE) --out $(OUT) --tag '$(VTIUM_TAG)' --large-files '$(LARGE_FILES)'
+site: ## Assemble the launch page's site in SITE from page/, the pinned unkernel files, the release files in IMAGE and the site's copy of Debian, with the large files' address LARGE_FILES, and with VM=DIR VM_RELEASE=NAME the links to the virtual machine's files
+	$(PY) build/pages.py --image $(IMAGE) --site $(SITE) --out $(OUT) --tag '$(VTIUM_TAG)' --large-files '$(LARGE_FILES)' --vm '$(VM)' --vm-release '$(VM_RELEASE)'
 
 serve: ## Serve SITE at http://localhost:PORT/ (8000), answering Range requests as GitHub Pages does, with the COOP and COEP headers that make the page cross-origin isolated
 	$(PY) build/serve.py --port $(PORT) --directory $(SITE)
