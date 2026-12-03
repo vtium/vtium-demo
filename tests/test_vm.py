@@ -34,18 +34,34 @@
                USTAR archive with the OVF first, and the zip holds its
                folder, the scripts with their modes and the .bat with CRLF;
                both are the same bytes twice; the disk's time is its root's
-    scripts    run-qemu.sh gives QEMU the machine and the accelerator of
-               each system, virgl with --gl, and further options, and
-               run-qemu.bat the same machine with WHPX or TCG
-    boot       the boot check compares screens but for the cursor, boots
-               the disk with snapshot=on, the OVA's VMDK as the OVF has it
-               after checking the manifest, and the zip with its own
-               script
+    scripts    run-qemu.sh prints its help, its header, and starts
+               nothing unless its first word is start, and exits 2 on
+               another word; it gives QEMU the machine and the accelerator
+               of each system, the display at 1920x1080 or the size of
+               --size, which takes 32x32 to 8192x8192, virgl with --gl,
+               and further options; run-qemu.bat, read as text, prints its
+               rem block as its help, gives the same machine with WHPX or
+               TCG, and takes start and --size as the .sh does; the helps
+               and README.txt name the same sizes, the default, the sizes
+               for a smaller screen and QEMU's Zoom To Fit, and say that
+               Ctrl with the mouse wheel, Ctrl+= and Ctrl+- zoom; no step
+               of the Makefile, CI or the tests runs the .bat or an
+               emulator of Windows for it
+    boot       the boot check compares screens but for the cursor, reads
+               the size of each display vtium logs, boots the disk with
+               snapshot=on at the scripts' size, the OVA's VMDK as the OVF
+               has it after checking the manifest, and the zip with its own
+               script, started with start and, with SIZE, --size; its
+               blank lines fit the welcome at 1280x720; it turns the wheel
+               with Ctrl held at the middle of the screen, and reads the
+               console's rows and columns from the serial console
 """
 
+import glob
 import io
 import lzma
 import os
+import re
 import shutil
 import stat
 import struct
@@ -608,9 +624,25 @@ class DownloadsTest(unittest.TestCase):
             vm.component_version(rows, "vtium")
 
 
+SIZES = ["1024x768", "1280x720", "1366x768", "1920x1080", "2560x1440"]
+
+
+def header(path, mark):
+    """The comment block at the top of path, after its first line, each line
+    without mark and the one space after it: the help the script prints."""
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().splitlines()[1:]
+    out = []
+    for line in lines:
+        if line != mark and not line.startswith(mark + " "):
+            break
+        out.append(line[len(mark) + 1:])
+    return out
+
+
 class ScriptsTest(unittest.TestCase):
-    """run-qemu.sh, run with a stand-in QEMU that prints its arguments and,
-    for macOS, a stand-in uname."""
+    """run-qemu.sh, run with a stand-in QEMU that prints its arguments and
+    records that it ran, and, for macOS, a stand-in uname."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -618,7 +650,9 @@ class ScriptsTest(unittest.TestCase):
         self.folder = os.path.join(self.tmp, "my,vm")
         os.makedirs(self.folder)
         shutil.copy(os.path.join(vm.SCRIPTS, "run-qemu.sh"), self.folder)
-        self.qemu = write(os.path.join(self.tmp, "qemu"), b'#!/bin/sh\nprintf "%s\\n" "$@"\n', 0o755)
+        self.ran = os.path.join(self.tmp, "ran")
+        self.qemu = write(os.path.join(self.tmp, "qemu"),
+                          f'#!/bin/sh\n: > "{self.ran}"\nprintf "%s\\n" "$@"\n'.encode(), 0o755)
         self.bin = os.path.join(self.tmp, "bin")
         os.makedirs(self.bin)
 
@@ -626,27 +660,38 @@ class ScriptsTest(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def run_script(self, *args, system=None):
+        """The script's exit status, output and errors."""
         env = {"PATH": os.environ["PATH"], "QEMU": self.qemu}
         if system:
             write(os.path.join(self.bin, "uname"),
                   f'#!/bin/sh\ncase $1 in -s) echo {system[0]} ;; -m) echo {system[1]} ;; esac\n'.encode(), 0o755)
             env["PATH"] = self.bin + os.pathsep + env["PATH"]
         done = subprocess.run(["sh", os.path.join(self.folder, "run-qemu.sh"), *args], env=env,
-                              capture_output=True, text=True, check=True)
-        return done.stdout.splitlines()
+                              capture_output=True, text=True)
+        return done.returncode, done.stdout, done.stderr
+
+    def start(self, *args, system=None):
+        """QEMU's arguments from ./run-qemu.sh start args."""
+        status, out, err = self.run_script("start", *args, system=system)
+        self.assertEqual(status, 0, err)
+        self.assertTrue(os.path.exists(self.ran))
+        return out.splitlines()
 
     def option(self, args, name):
         return [args[n + 1] for n, a in enumerate(args) if a == name]
 
     def test_the_machine(self):
-        args = self.run_script()
+        args = self.start()
         self.assertEqual(self.option(args, "-machine"), ["q35"])
         self.assertEqual(self.option(args, "-smp"), [str(vm.CPUS)])
         self.assertEqual(self.option(args, "-m"), [str(vm.MEMORY_MIB)])
         self.assertEqual(self.option(args, "-drive"),
                          [f"file={self.tmp}/my,,vm/{vm.QCOW2},format=qcow2,if=virtio"])
-        self.assertEqual(self.option(args, "-device"),
-                         ["virtio-vga", "qemu-xhci", "usb-tablet", "virtio-net-pci,netdev=net"])
+        # 1920x1080 without --size.
+        # No USB tablet: vtium never sees one, which comes after it starts,
+        # and q35's VMware mouse carries the pointer.
+        self.assertEqual(self.option(args, "-device"), ["virtio-vga,xres=1920,yres=1080", "virtio-net-pci,netdev=net"])
+        self.assertEqual(self.option(args, "-machine"), ["q35"])
         self.assertEqual(self.option(args, "-netdev"), ["user,id=net"])
         kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
         self.assertEqual(self.option(args, "-accel"), ["kvm" if kvm else "tcg"])
@@ -655,22 +700,120 @@ class ScriptsTest(unittest.TestCase):
     def test_the_accelerator_of_each_system(self):
         for system, accel, cpu in ((("Darwin", "x86_64"), "hvf", "host"), (("Darwin", "arm64"), "tcg", "qemu64"),
                                    (("FreeBSD", "amd64"), "tcg", "qemu64")):
-            args = self.run_script(system=system)
+            args = self.start(system=system)
             self.assertEqual((self.option(args, "-accel"), self.option(args, "-cpu")), ([accel], [cpu]), system)
 
     def test_gl_and_further_options(self):
-        args = self.run_script("--gl", "-m", "4096")
-        self.assertIn("virtio-vga-gl", self.option(args, "-device"))
-        self.assertNotIn("virtio-vga", self.option(args, "-device"))
+        args = self.start("--gl", "-m", "4096")
+        self.assertEqual(self.option(args, "-device")[0], "virtio-vga-gl,xres=1920,yres=1080")
         self.assertEqual(self.option(args, "-display"), ["gtk,gl=on"])
         # The options given last, which QEMU takes over the script's.
         self.assertEqual(args[-2:], ["-m", "4096"])
-        self.assertEqual(self.run_script("-snapshot")[-1], "-snapshot")
+        self.assertEqual(self.start("-snapshot")[-1], "-snapshot")
+
+    def test_no_arguments_print_the_help_and_start_nothing(self):
+        help_text = header(os.path.join(vm.SCRIPTS, "run-qemu.sh"), "#")
+        self.assertGreater(len(help_text), 20)
+        self.assertIn("  ./run-qemu.sh start [--size WIDTHxHEIGHT] [--gl] [QEMU option...]", help_text)
+        for args in ((), ("-h",), ("--help",)):
+            self.assertEqual(self.run_script(*args), (0, "\n".join(help_text) + "\n", ""), args)
+            self.assertFalse(os.path.exists(self.ran), args)
+
+    def test_an_unknown_word_prints_the_help_and_exits_2(self):
+        help_text = header(os.path.join(vm.SCRIPTS, "run-qemu.sh"), "#")
+        for word in ("run", "--gl", "-snapshot", "START", ""):
+            status, out, err = self.run_script(word, "-m", "4096")
+            self.assertEqual((status, out), (2, ""), word)
+            lines = err.splitlines()
+            self.assertEqual(lines[:-1], help_text, word)
+            self.assertEqual(lines[-1], f"run-qemu.sh: {word!r} is not known; "
+                             "./run-qemu.sh start starts the machine", word)
+            self.assertFalse(os.path.exists(self.ran), word)
+
+    def test_the_size(self):
+        args = self.start("--size", "1280x720")
+        self.assertEqual(self.option(args, "-device")[0], "virtio-vga,xres=1280,yres=720")
+        self.assertEqual(self.option(self.start("--size=1920x1080"), "-device")[0],
+                         "virtio-vga,xres=1920,yres=1080")
+        # With --gl, in either order, and with QEMU's options after them.
+        for args in (("--gl", "--size", "2560x1440", "-m", "4096"), ("--size", "2560x1440", "--gl", "-m", "4096")):
+            got = self.start(*args)
+            self.assertEqual(self.option(got, "-device")[0], "virtio-vga-gl,xres=2560,yres=1440", args)
+            self.assertEqual(got[-2:], ["-m", "4096"], args)
+        for size in SIZES + ["32x32", "8192x8192", "1000x600"]:
+            w, h = size.split("x")
+            self.assertEqual(self.option(self.start("--size", size), "-device")[0],
+                             f"virtio-vga,xres={w},yres={h}", size)
+
+    def test_a_size_out_of_range_starts_nothing(self):
+        for size in ("1280", "1280x", "x720", "0x720", "01280x720", "1280x720x1", "31x720", "1280x31",
+                     "8193x720", "1280x8193", "99999999999999999999x720", "1280X720", "big", ""):
+            status, out, err = self.run_script("start", "--size", size)
+            self.assertEqual((status, out), (2, ""), size)
+            self.assertEqual(err, f"run-qemu.sh: --size takes WIDTHxHEIGHT from 32x32 to 8192x8192, "
+                             f"such as 1280x720, not {size!r}\n", size)
+            self.assertFalse(os.path.exists(self.ran), size)
+        status, _, err = self.run_script("start", "--size")
+        self.assertEqual(status, 2)
+        self.assertIn("--size takes WIDTHxHEIGHT", err)
+        self.assertFalse(os.path.exists(self.ran))
+
+    def texts(self):
+        """The .sh's help, the .bat's help and README.txt, each as one
+        text with its lines joined by spaces."""
+        with open(os.path.join(vm.SCRIPTS, "README.txt"), encoding="utf-8") as f:
+            readme = f.read().splitlines()
+        return [" ".join(" ".join(lines).split()) for lines in (
+            header(os.path.join(vm.SCRIPTS, "run-qemu.sh"), "#"),
+            header(os.path.join(vm.SCRIPTS, "run-qemu.bat"), "rem"), readme)]
+
+    def test_the_help_names_the_sizes(self):
+        sh, bat, readme = self.texts()
+        for text in (sh, bat, readme):
+            for size in SIZES:
+                self.assertIn(size, text)
+            self.assertIn("32x32 to 8192x8192", text)
+            self.assertNotIn("1280x800", text)
+            # A smaller screen gives a smaller size, or QEMU scales its
+            # window with Zoom To Fit, which is off by default.
+            self.assertIn("Zoom To Fit, in the View menu of QEMU's window" if text is readme else
+                          "Zoom To Fit in the View menu of QEMU's window", text)
+        for text in (sh, bat):
+            self.assertIn("Without it the screen is 1920x1080.", text)
+            self.assertIn("QEMU's window is as large as the machine's screen, so where this computer's screen is "
+                          "smaller, give a smaller size, such as --size 1366x768 or --size 1280x720,", text)
+        self.assertIn("The machine's screen is 1920x1080, and QEMU's window is as large. Where your screen is "
+                      "smaller, --size after start sets a smaller size", readme)
+        self.assertIn("./run-qemu.sh start --size 1366x768", readme)
+        self.assertIn("passwordless sudo", readme)
+        self.assertIn("./run-qemu.sh start", readme)
+        self.assertIn("run-qemu.bat start", readme)
+
+    def test_the_help_says_how_to_zoom(self):
+        for text in self.texts():
+            self.assertIn("Ctrl with the mouse wheel makes the text larger or smaller, and so do vtium's keys "
+                          "Ctrl+= and Ctrl+-.", text)
+
+
+class BatTest(unittest.TestCase):
+    """run-qemu.bat, read as text: Windows' command interpreter does not run
+    here."""
+
+    def setUp(self):
+        path = os.path.join(vm.SCRIPTS, "run-qemu.bat")
+        self.help = header(path, "rem")
+        with open(path, encoding="utf-8") as f:
+            self.lines = f.read().splitlines()
+
+    def option(self, args, name):
+        return [args[n + 1] for n, a in enumerate(args) if a == name]
+
+    def line(self, start):
+        [line] = [line for line in self.lines if line.startswith(start)]
+        return line
 
     def test_the_bat_gives_the_same_machine(self):
-        with open(os.path.join(vm.SCRIPTS, "run-qemu.bat"), encoding="utf-8") as f:
-            [line] = [line for line in f if line.startswith('"%QEMU%"')]
-        args = line.split()
+        args = self.line('"%QEMU%"').split()
         self.assertEqual(self.option(args, "-machine"), ["q35"])
         self.assertEqual(self.option(args, "-smp"), [str(vm.CPUS)])
         self.assertEqual(self.option(args, "-m"), [str(vm.MEMORY_MIB)])
@@ -678,8 +821,96 @@ class ScriptsTest(unittest.TestCase):
         self.assertEqual(self.option(args, "-drive"),
                          [f'"file=%HERE%{vm.QCOW2},format=qcow2,if=virtio"'])
         self.assertEqual(self.option(args, "-device"),
-                         ["virtio-vga", "qemu-xhci", "usb-tablet", "virtio-net-pci,netdev=net"])
-        self.assertEqual(args[-1], "%*")
+                         ['"%VGA%"', "virtio-net-pci,netdev=net"])
+        # The arguments after start and the size, which QEMU takes over the
+        # file's.
+        self.assertEqual(args[-1], "%ARGS%")
+
+    def test_the_help_is_the_rem_block(self):
+        self.assertEqual(self.lines[0], "@echo off")
+        self.assertGreater(len(self.help), 20)
+        self.assertEqual(self.lines[1:1 + len(self.help)], ["rem " + h if h else "rem" for h in self.help])
+        # The lines the help printer reads, as for /f reads them: from the
+        # second line, skipping empty lines, to the first that is not rem.
+        printed = []
+        for line in (line for line in self.lines[1:] if line):
+            if line[:3].lower() != "rem":
+                break
+            printed.append(line[4:])
+        self.assertEqual(printed, self.help)
+        self.assertIn("  run-qemu.bat start [--size WIDTHxHEIGHT] [QEMU option...]", self.help)
+        # The help printer reads the file from its second line, and stops at
+        # the first line that is not rem.
+        self.assertIn('for /f "usebackq skip=1 delims=" %%l in ("%~f0") do (', self.lines)
+        self.assertIn('\tif /i not "!LINE:~0,3!"=="rem" (endlocal & goto :eof)', self.lines)
+        self.assertIn("\techo(!LINE:~4!", self.lines)
+        # No % or ! in the help, which the interpreter would expand.
+        self.assertFalse([h for h in self.help if "%" in h or "!" in h or "^" in h])
+
+    def test_only_start_starts_it(self):
+        lines = self.lines
+        at = lines.index(":main")
+        # No arguments and -h, --help or /? print the help and exit 0; start
+        # starts; any other first word prints the help, says the word is not
+        # known and exits 2.
+        self.assertEqual(lines[at + 1:at + 7], [
+            'if "%~1"=="" goto help',
+            'if "%~1"=="-h" goto help',
+            'if "%~1"=="--help" goto help',
+            'if "%~1"=="/?" goto help',
+            'if "%~1"=="start" goto start',
+            ">&2 call :usage",
+        ])
+        unknown = lines.index(">&2 echo run-qemu.bat: '%~1' is not known; run-qemu.bat start starts the machine")
+        self.assertEqual(lines[unknown + 1:unknown + 3], ["call :pause", "exit /b 2"])
+        helps = lines.index(":help")
+        self.assertEqual(lines[helps + 1:helps + 4], ["call :usage", "call :pause", "exit /b 0"])
+
+    def test_the_size(self):
+        lines = self.lines
+        # 1920x1080 without --size, as the .sh gives.
+        self.assertIn('set "VGA=virtio-vga,xres=1920,yres=1080"', lines)
+        self.assertNotIn('set "VGA=virtio-vga"', lines)
+        self.assertIn('set "VGA=virtio-vga,xres=%XRES%,yres=%YRES%"', lines)
+        self.assertIn('if not "%~2"=="--size" goto run', lines)
+        # Each side is digits alone, with no leading zero, and the two sides
+        # make the size again; checked by the interpreter alone, since
+        # findstr /r is not in every findstr.
+        self.assertIn('if not "%XRES%x%YRES%"=="%SIZE%" goto badsize', lines)
+        self.assertIn('for /f "delims=0123456789" %%c in ("%XRES%%YRES%") do goto badsize', lines)
+        self.assertFalse([line for line in lines if "findstr" in line and not line.startswith("rem ")])
+        for var in ("XRES", "YRES"):
+            self.assertIn(f'if "%{var}:~0,1%"=="0" goto badsize', lines)
+            self.assertIn(f'if not "%{var}:~4%"=="" goto badsize', lines)
+            self.assertIn(f"if %{var}% LSS 32 goto badsize", lines)
+            self.assertIn(f"if %{var}% GTR 8192 goto badsize", lines)
+        self.assertIn(">&2 echo run-qemu.bat: --size takes WIDTHxHEIGHT from 32x32 to 8192x8192, "
+                      "such as 1280x720, not '%SIZE%'", lines)
+
+
+class NoBatRunTest(unittest.TestCase):
+    """run-qemu.bat is tested by its text alone (decision 255): no target of
+    the Makefile, step of a workflow or test runs it, or runs an emulator of
+    Windows for it."""
+
+    # The emulator, and Windows' command interpreter run with /c or by its
+    # .exe name, each written so that this file does not hold it.
+    # A subprocess given the .bat, too.
+    RUNS = re.compile(r"\bwin[e]\b|\bcm[d](\.exe)?\s+/[ck]\b|\bcm[d]\.exe\b"
+                      r"|subprocess\.\w+\(.*run-qemu\.ba[t]", re.I)
+
+    def files(self):
+        top = os.path.join(HERE, "..")
+        return [os.path.join(top, "Makefile")] + sorted(
+            glob.glob(os.path.join(top, ".github", "workflows", "*.yml")) +
+            glob.glob(os.path.join(top, "tests", "*.py")) + glob.glob(os.path.join(top, "tests", "check")))
+
+    def test_nothing_runs_the_bat(self):
+        self.assertGreater(len(self.files()), 10)
+        for path in self.files():
+            with open(path, encoding="utf-8") as f:
+                for n, line in enumerate(f, 1):
+                    self.assertIsNone(self.RUNS.search(line), f"{path}:{n}: {line.strip()}")
 
 
 class PinsTest(unittest.TestCase):
@@ -744,25 +975,87 @@ class BootCheckTest(unittest.TestCase):
     def test_the_display_line_is_counted_once_a_display(self):
         with tempfile.TemporaryDirectory() as tmp:
             with open(os.path.join(tmp, "serial.log"), "wb") as f:
-                f.write(b"x\nDisplay Virtual-1 with backend [drm2d] text renderer [cpu]\n"
-                        b"Display Virtual-1 is 1280x800 and holds 142 columns\n")
+                f.write("x\nDisplay Virtual-1 with backend [drm2d] text renderer [cpu], cell size 9x20\n"
+                        "Display Virtual-1 is 1280\u00d7800 and holds 142 columns of 9 pixels, "
+                        "so 2 pixel columns are left over.\n".encode())
             self.assertEqual(boot_vm.displays(tmp), 1)
+            self.assertEqual(boot_vm.display_sizes(tmp), ["1280x800"])
+            # The screen and each logged size must be the size asked for.
+            screen = (1280, b"\0" * 3 * 1280 * 800)
+            self.assertEqual(boot_vm.check_size(tmp, screen, "1280x800"), ["1280x800"])
+            with self.assertRaisesRegex(boot_vm.BootError, r"QEMU's screen is 1280x800, not 1280x720"):
+                boot_vm.check_size(tmp, screen, "1280x720")
+            with self.assertRaisesRegex(boot_vm.BootError, r"logs its display as \['1280x800'\], not 1280x720"):
+                boot_vm.check_size(tmp, (1280, b"\0" * 3 * 1280 * 720), "1280x720")
 
     def test_qemu_writes_nothing_to_the_disk(self):
         cmd = boot_vm.qemu_command("/d.img", "/out", "tcg")
         self.assertIn("file=/d.img,format=raw,if=virtio,snapshot=on", cmd)
         self.assertEqual(cmd[cmd.index("-accel") + 1], "tcg")
+        # The disk's screen is the scripts' size, or the size given; the
+        # OVA's is QEMU's own, as the OVF names none.
+        self.assertIn("virtio-vga,xres=1920,yres=1080", cmd)
+        self.assertIn("virtio-vga,xres=1366,yres=768", boot_vm.qemu_command("/d.img", "/out", "tcg", "1366x768"))
         cmd = boot_vm.ova_command("/d.vmdk", "/out", "kvm")
         self.assertIn("file=/d.vmdk,format=vmdk,if=ide,snapshot=on", cmd)
         self.assertIn("e1000,netdev=net", cmd)
+        self.assertIn("virtio-vga", cmd)
         cmd = boot_vm.zip_command("/z/run-qemu.sh", "/out")
-        self.assertEqual(cmd[:3], ["sh", "/z/run-qemu.sh", "-snapshot"])
+        self.assertEqual(cmd[:4], ["sh", "/z/run-qemu.sh", "start", "-snapshot"])
         self.assertIn("unix:/out/qmp.sock,server=on,wait=off", cmd)
+        cmd = boot_vm.zip_command("/z/run-qemu.sh", "/out", "1280x720")
+        self.assertEqual(cmd[:6], ["sh", "/z/run-qemu.sh", "start", "--size", "1280x720", "-snapshot"])
 
     def test_the_check_boots_the_downloads_machine(self):
         self.assertEqual((boot_vm.CPUS, boot_vm.MEMORY_MIB), (vm.CPUS, vm.MEMORY_MIB))
         cmd = boot_vm.qemu_command("/d.img", "/out", "kvm")
         self.assertEqual((cmd[cmd.index("-smp") + 1], cmd[cmd.index("-m") + 1]), ("4", "2048"))
+        # The display run-qemu.sh gives without --size.
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copy(os.path.join(vm.SCRIPTS, "run-qemu.sh"), tmp)
+            qemu = write(os.path.join(tmp, "qemu"), b'#!/bin/sh\nprintf "%s\\n" "$@"\n', 0o755)
+            args = subprocess.run(["sh", os.path.join(tmp, "run-qemu.sh"), "start"], env={**os.environ, "QEMU": qemu},
+                                  capture_output=True, text=True, check=True).stdout.splitlines()
+        self.assertEqual(args[args.index("-device") + 1], cmd[cmd.index("-device") + 1])
+
+    def test_the_blank_lines_fit_the_welcome_at_1280x720(self):
+        # Two rows of the VM look's 18-pixel cells, which the 40 rows of
+        # 1280x720 leave below the welcome's 37 with its prompt.
+        self.assertEqual(boot_vm.BLANK, 2 * 18)
+        self.assertLessEqual(37 * 18 + boot_vm.BLANK, 720)
+
+    def test_ctrl_and_the_wheel_at_the_middle_of_the_screen(self):
+        move, press, down, up, release = boot_vm.zoom_events("wheel-up")
+        self.assertEqual(move, [{"type": "abs", "data": {"axis": "x", "value": 16384}},
+                                {"type": "abs", "data": {"axis": "y", "value": 16384}}])
+        # Ctrl is pressed before the wheel's step and let go after it, and
+        # the wheel's button goes down and up, each in a batch of its own.
+        self.assertEqual([[(e["type"], e["data"]["down"]) for e in batch] for batch in (press, down, up, release)],
+                         [[("key", True)], [("btn", True)], [("btn", False)], [("key", False)]])
+        self.assertEqual({e["data"]["key"]["data"] for e in press + release}, {"ctrl"})
+        self.assertEqual({e["data"]["button"] for e in down + up}, {"wheel-up"})
+        self.assertEqual({e["data"]["button"] for e in boot_vm.zoom_events("wheel-down")[2]}, {"wheel-down"})
+        # GRID types with the keys the check knows.
+        self.assertTrue(boot_vm.keys_for(boot_vm.GRID))
+
+    def test_a_screen_dump_loses_the_end_of_each_row(self):
+        # Two rows of 2 pixels, 6 bytes, which QEMU writes 8 bytes apart, as
+        # it writes a screen 1366 pixels wide 4100 bytes apart; the pixels
+        # start with a byte that is whitespace.
+        rows = [b"\n\x01\x02\x03\x04\x05", b"\x06\x07\x08\x09\x0a\x0b"]
+        self.assertEqual(boot_vm.ppm(b"P6\n2 2\n255\n" + b"".join(r + b"\xee\xee" for r in rows), "x"),
+                         (2, b"".join(rows)))
+        self.assertEqual(boot_vm.ppm(b"P6\n2 2\n255\n" + b"".join(rows), "x"), (2, b"".join(rows)))
+        for bad in (b"P6\n2 2\n255\n" + b"".join(rows)[:-1], b"P5\n2 2\n255\n" + b"".join(rows),
+                    b"P6\n2 2\n65535\n" + b"".join(rows) * 2):
+            with self.assertRaises(boot_vm.BootError):
+                boot_vm.ppm(bad, "x")
+
+    def test_the_grids_come_from_the_serial_console(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "serial.log"), "wb") as f:
+                f.write(b"grid 60 240\r\nnoise grid 1 2\r\ngrid 54 213\r\ngrid 60 240\n")
+            self.assertEqual(boot_vm.grids(tmp), [(60, 240), (54, 213), (60, 240)])
 
     def test_the_ova_disk_is_checked_against_the_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
