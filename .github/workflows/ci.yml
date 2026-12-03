@@ -10,6 +10,16 @@ name: ci
 # bytes as make check's, and hands the images to release.yml as an artifact.
 # So the images a release or a deploy carries passed the same checks as a
 # pull request, in the same steps.
+#
+# The downloadable virtual machine (vtium's ADR-1511 D5) is built in the
+# same job: for release.yml, for a run by hand, and for a pull request or a
+# push whose change reaches the virtual machine's files (VM_PATHS below).
+# Its unit tests, tests/test_vm.py, run in make test on every pull request.
+# The job then builds its root twice with make check, its disk and its two
+# downloads twice, and hands the downloads and SHA256SUMS-vm on as the
+# artifact vtium-demo-vm-TAG or vtium-demo-vm-COMMIT. The job vm-boot boots
+# each download on the runner's KVM, so release.yml publishes no virtual
+# machine that fails to boot.
 on:
   # The pull_request trigger has no path filter. A filter that skipped this
   # workflow would leave a pull request with no ci check at all, which a rule
@@ -47,6 +57,9 @@ on:
       describe:
         description: The vtium the run built, as git describe names it, such as v0.1.0-alpha.13-322-g9318fef4b.
         value: ${{ jobs.ci.outputs.describe }}
+      vm-artifact:
+        description: The artifact that holds the virtual machine's downloads and SHA256SUMS-vm.
+        value: ${{ jobs.ci.outputs.vm-artifact }}
 
 # A newer push to a pull request cancels the run on the older one. Runs on
 # main, and runs that release.yml calls, never cancel each other.
@@ -73,6 +86,17 @@ env:
   # The release.yml call: the job builds each image with make image and
   # hands the images on.
   RELEASE: ${{ inputs.artifact == true }}
+  # The files whose change makes a pull request or a push build and boot the
+  # virtual machine, as an extended regular expression over the paths git
+  # diff names: its builder, its OVF template, its initramfs's init, the
+  # flavours, the files of its guest and of its downloads, its boot check,
+  # and this workflow, which builds it.
+  VM_PATHS: '^(build/vm\.py|build/vm\.ovf\.in|build/vm-init|build/flavours\.py|vm/|guest-vm/|tests/boot_vm\.py|\.github/workflows/ci\.yml)'
+  # The image the virtual machine's disk and downloads are written in:
+  # Debian 13, whose e2fsprogs is 1.47.1 or later, which mkfs.ext4 -d needs
+  # to read a tar archive, where the runner's Ubuntu 24.04 has 1.47.0. It is
+  # pinned by the digest of debian:trixie-slim.
+  VM_TOOLS: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 jobs:
   ci:
@@ -81,6 +105,8 @@ jobs:
     timeout-minutes: 120
     outputs:
       describe: ${{ steps.src.outputs.describe }}
+      vm: ${{ steps.vm.outputs.build }}
+      vm-artifact: ${{ steps.vm.outputs.artifact }}
     steps:
       # vtium's aarch64 builds, each flavour's image builds, the Debian
       # packages of the GPU root and the cargo caches fill much of the
@@ -92,9 +118,37 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h /
 
+      # The commit and its first parent, which the next step compares.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      # Whether the job builds the virtual machine: always for release.yml
+      # and a run by hand, and for a pull request or a push when a file
+      # that VM_PATHS names changed. A pull request's commit is the merge of
+      # the branch into its base, so its first parent is the base.
+      - name: Decide whether to build the virtual machine
+        id: vm
+        env:
+          EVENT: ${{ github.event_name }}
+          NAME: vtium-demo-vm-${{ env.VTIUM_TAG || env.VTIUM_COMMIT }}
+        run: |
+          if [ "$RELEASE" = true ] || [ "$EVENT" = workflow_dispatch ]; then
+            build=true
+            echo "The job builds the virtual machine for a release or a run by hand."
+          else
+            git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+            if grep -E "$VM_PATHS" "$RUNNER_TEMP/changed"; then
+              build=true
+              echo "The change reaches the virtual machine's files above, so the job builds it."
+            else
+              build=false
+              echo "The change reaches none of the virtual machine's files, so the job does not build it."
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "artifact=$NAME" >> "$GITHUB_OUTPUT"
 
       # shellcheck for the lint; clang, pkg-config, curl, xz, binutils (ar,
       # readelf) and tic for vtium's make install-tree for aarch64, which
@@ -313,6 +367,75 @@ jobs:
           path: ${{ runner.temp }}/release/
           if-no-files-found: error
 
+      # The virtual machine's root, Debian 13 for amd64 with vtium built
+      # for x86_64 (build/flavours.py): make check builds it twice and
+      # checks it, and make image builds it once more, which must be the
+      # same bytes.
+      - name: make check of the virtual machine's root
+        if: steps.vm.outputs.build == 'true'
+        run: |
+          df -h /
+          make check TAG="$VTIUM_TAG" COMMIT="$VTIUM_COMMIT" FLAVOURS=vm
+          make image TAG="$VTIUM_TAG" COMMIT="$VTIUM_COMMIT" FLAVOUR=vm
+          cmp "$OUT/vtium-demo-vm-x86_64.tar" "$OUT/check/vm/a/vtium-demo-vm-x86_64.tar"
+
+      # build/vm.py writes the disk from the root, and its two downloads
+      # from the disk, as make vm and make vm-files do, in VM_TOOLS with
+      # Debian's e2fsprogs, with the libarchive it reads a tar archive with,
+      # mtools and qemu-img, run as the runner's user so that the files stay
+      # the runner's. apt installs them from Debian's snapshot that
+      # build/root.tsv pins for the root, so the tools that write the files
+      # are the same in every run of one vtium-demo commit: another mtools
+      # or zlib writes other bytes for the same root. It writes them twice, the second
+      # time in a folder of its own, and the step fails unless the two are
+      # the same bytes. SHA256SUMS-vm names the two downloads and nothing
+      # else, as make site requires.
+      - name: Write the virtual machine's disk and downloads
+        if: steps.vm.outputs.build == 'true'
+        run: |
+          cat > "$OUT/vm-files.sh" <<'EOF'
+          set -eu
+          mkfs.ext4 -V 2>&1 | head -n 1
+          qemu-img --version | head -n 1
+          mtools --version | head -n 1
+          python3 -E -s build/vm.py --out "$OUT"
+          python3 -E -s build/vm.py files --out "$OUT"
+          again="$OUT/vm-again"
+          rm -rf "$again"
+          mkdir -p "$again"
+          python3 -E -s build/vm.py --out "$OUT" --disk "$again/vtium-demo-vm-x86_64.img" --work "$again/work-vm-disk"
+          python3 -E -s build/vm.py files --out "$again" --disk "$again/vtium-demo-vm-x86_64.img" --work "$again/work-vm-files"
+          for f in vtium-demo-vm-x86_64.img vtium-demo-vm-x86_64.ova vtium-demo-vm-x86_64-qemu.zip; do
+            cmp "$OUT/$f" "$again/$f"
+          done
+          rm -rf "$again"
+          EOF
+          snapshot=$(awk -F '\t' '$1 == "snapshot" { print $2 }' build/root.tsv)
+          docker run --rm -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$GITHUB_WORKSPACE" \
+            -e OUT -e IDS="$(id -u):$(id -g)" -e SNAPSHOT="${snapshot#https:}" "$VM_TOOLS" sh -euc '
+              rm -f /etc/apt/sources.list.d/debian.sources
+              echo "deb [check-valid-until=no] http:$SNAPSHOT trixie main" > /etc/apt/sources.list
+              apt-get update -qq
+              DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+                python3 curl ca-certificates e2fsprogs libarchive13t64 mtools qemu-utils > /dev/null
+              exec setpriv --reuid="${IDS%:*}" --regid="${IDS#*:}" --clear-groups sh "$OUT/vm-files.sh"'
+          mkdir -p "$RUNNER_TEMP/vm"
+          mv "$OUT/vtium-demo-vm-x86_64.ova" "$OUT/vtium-demo-vm-x86_64-qemu.zip" "$RUNNER_TEMP/vm/"
+          cd "$RUNNER_TEMP/vm"
+          sha256sum vtium-demo-vm-x86_64.ova vtium-demo-vm-x86_64-qemu.zip > SHA256SUMS-vm
+          ls -l
+          cat SHA256SUMS-vm
+          df -h /
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.vm.outputs.build == 'true'
+        with:
+          name: ${{ steps.vm.outputs.artifact }}
+          path: ${{ runner.temp }}/vm/
+          if-no-files-found: error
+          retention-days: 7
+          # The files are compressed already.
+          compression-level: 0
+
       # A passing run that restored this pin set's entry adds nothing new, so
       # it saves no copy of it.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -324,3 +447,61 @@ jobs:
             ~/.cache/vtium/cullet-mono
             out/downloads
           key: ${{ steps.inputs-key.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+
+  # The boot check of the virtual machine's two downloads (make
+  # vm-boot-files): QEMU boots the VMDK out of the OVA, and the zip's own
+  # run-qemu.sh boots the qcow2 out of the zip, and each must reach vtium's
+  # login prompt, the welcome after the login as demo, sudo, and tty2's
+  # vtium. GitHub's standard Linux runners have KVM, and the udev rule lets
+  # the runner's user open /dev/kvm, as vtium's tier 3 does; where /dev/kvm
+  # still does not open, the check runs under TCG and says so. The serial
+  # logs and screens are kept as the artifact vtium-demo-vm-boot.
+  vm-boot:
+    name: vm-boot
+    needs: ci
+    if: needs.ci.outputs.vm == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Open /dev/kvm to the runner's user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+          ls -l /dev/kvm || true
+
+      - name: Install QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86
+          qemu-system-x86_64 --version | head -n 1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.ci.outputs.vm-artifact }}
+          path: ${{ runner.temp }}/vm
+
+      - name: make vm-boot-files
+        working-directory: ${{ runner.temp }}/vm
+        run: |
+          sha256sum -c SHA256SUMS-vm
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            echo "The boot check runs under KVM."
+          else
+            echo "::warning::/dev/kvm does not open, so the boot check runs under TCG, which is many times slower."
+          fi
+          make -C "$GITHUB_WORKSPACE" vm-boot-files OUT="$RUNNER_TEMP/vm"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: vtium-demo-vm-boot
+          path: |
+            ${{ runner.temp }}/vm/vm-boot-ova/
+            ${{ runner.temp }}/vm/vm-boot-zip/
+          if-no-files-found: warn
+          retention-days: 14

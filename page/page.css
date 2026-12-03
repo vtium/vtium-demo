@@ -81,7 +81,7 @@ header p {
 .top {
   display: grid;
   gap: 16px;
-  grid-template-areas: "text" "launch" "info";
+  grid-template-areas: "text" "launch" "info" "vm";
   margin-bottom: 24px;
 }
 
@@ -120,8 +120,8 @@ header {
 @media (min-width: 760px) {
   .top {
     grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
-    grid-template-rows: auto 1fr;
-    grid-template-areas: "text launch" "info launch";
+    grid-template-rows: auto auto 1fr;
+    grid-template-areas: "text launch" "info launch" "vm launch";
     column-gap: 32px;
   }
 }
@@ -208,6 +208,66 @@ footer {
 
 #status:empty {
   display: none;
+}
+
+/* The offer of the virtual machine, and its closed section on trust. */
+.vm {
+  grid-area: vm;
+  align-self: start;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  font-size: 15px;
+}
+
+.vm[hidden] {
+  display: none;
+}
+
+#vm-offer p {
+  max-width: 70ch;
+  margin: 0;
+  padding: 14px 18px;
+}
+
+#vm-trust {
+  border-top: 1px solid var(--line);
+}
+
+#vm-proof {
+  padding: 0 18px 6px 37px;
+}
+
+#vm-proof h3 {
+  margin: 12px 0 4px;
+  font-size: 15px;
+}
+
+#vm-proof p,
+#vm-proof ul {
+  max-width: 70ch;
+  margin: 0 0 10px;
+}
+
+#vm-proof ul {
+  padding-left: 20px;
+}
+
+#vm-proof code {
+  word-break: break-all;
+}
+
+#vm-proof pre {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  overflow-x: auto;
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+#vm-proof pre code {
+  word-break: normal;
+  white-space: pre;
 }
 
 /* vtium's screen. */

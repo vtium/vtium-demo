@@ -1,6 +1,7 @@
 """Assembles the launch page's site, ready for actions/upload-pages-artifact.
 
     pages.py --image DIR --site DIR [--out DIR] [--tag TAG]
+             [--vm DIR --vm-release NAME]
 
 The site holds the page from page/, the files of the pinned unkernel
 release that build/unkernel.tsv names, the built roots with their licence
@@ -24,6 +25,20 @@ from its pin, and the release's page.json must name the pinned tag, abi and
 kernel. Any missing or mismatched file stops the assembly, and the site is
 then left as it was.
 
+--vm names a folder that holds the downloadable virtual machine's files,
+the OVA and the QEMU zip, and SHA256SUMS-vm, which must name those two and
+nothing else; --vm-release names where they are published: the vtium-demo
+release of the vtium tag --tag names, or the rolling prerelease preview
+after a run that builds a vtium commit. The site serves none of them:
+site.json gives each file's address on that release, its size and its
+SHA-256, and what the virtual machine is built from, which the page shows
+in its section "Should I trust this VM?": Debian's trixie-slim root for
+amd64 by its digest and the snapshot, from build/root.tsv, and the vtium
+and vtium-demo commits, from the zip's licence list. sources.html then
+links the source of each component of the virtual machine's licence
+lists. Without --vm, site.json names no virtual machine and the page
+offers none.
+
 The site's layout:
 
     index.html, page.css, page.js   the page, from page/
@@ -31,11 +46,13 @@ The site's layout:
                                     the site cross-origin isolated where
                                     the server sends no COOP and COEP
     site.json                       what the page loads and how much it
-                                    downloads, which the page reads
+                                    downloads, which the page reads, and
+                                    where the virtual machine's files are
     sources.html                    the licences, and the source of each
                                     GPL or LGPL component of the roots, of
-                                    each package of the copy of Debian, and
-                                    of unkernel
+                                    each package of the copy of Debian, of
+                                    unkernel, and of each component of the
+                                    virtual machine
     unkernel/                       unkernel's kernels, for one CPU and for
                                     several, page code, GL renderer and
                                     licence texts
@@ -74,6 +91,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -82,6 +100,8 @@ import fetch  # noqa: E402
 import flavours  # noqa: E402
 import mirror  # noqa: E402
 import root as rootfs  # noqa: E402
+import versions  # noqa: E402
+import vm  # noqa: E402
 
 DEBIAN_ROOT = flavours.DEBIAN.image
 DEBIAN_LICENCES = "licences-debian.tsv"
@@ -91,6 +111,18 @@ SUMS = "SHA256SUMS"
 # The files of a release beside SHA256SUMS, each root with its licence
 # list, which SHA256SUMS must name and nothing else.
 RELEASE_FILES = (DEBIAN_ROOT, DEBIAN_LICENCES, GPU_ROOT, GPU_LICENCES)
+# The downloadable virtual machine's files, which a release carries beside
+# the roots, or the rolling prerelease PREVIEW after a run by hand that
+# builds a vtium commit. They have a sums file of their own, which must name
+# VM_FILES and nothing else, because the site serves the roots and SHA256SUMS
+# and only links the virtual machine's files where they are published.
+VM_SUMS = "SHA256SUMS-vm"
+VM_FILES = (vm.OVA, vm.QEMU_ZIP)
+PREVIEW = "preview"
+# The repository whose releases hold the virtual machine's files, and the
+# address of its downloads.
+REPOSITORY = "vtium/vtium-demo"
+RELEASES = "https://github.com/{repository}/releases"
 # The name each root carries its licence list under, in
 # /usr/share/vtium-demo.
 LICENCES = "licences.tsv"
@@ -216,12 +248,12 @@ def read_package(path, release):
     return out
 
 
-def read_image(folder):
-    """The release's files, checked against SHA256SUMS: name -> bytes.
-    SHA256SUMS must name RELEASE_FILES and nothing else."""
-    sums_path = os.path.join(folder, SUMS)
+def read_sums(folder, sums_name, names):
+    """The SHA-256 of each file the sums file sums_name in folder names,
+    which must be names and nothing else: name -> hex digest."""
+    sums_path = os.path.join(folder, sums_name)
     if not os.path.isfile(sums_path):
-        raise SiteError(f"{folder} has no {SUMS}")
+        raise SiteError(f"{folder} has no {sums_name}")
     sums = {}
     with open(sums_path, encoding="utf-8") as f:
         for n, line in enumerate(f, 1):
@@ -236,20 +268,129 @@ def read_image(folder):
             if name in sums:
                 raise SiteError(f"{sums_path} names {name} twice")
             sums[name] = digest.lower()
-    if set(sums) != set(RELEASE_FILES):
+    if set(sums) != set(names):
         raise SiteError(f"{sums_path} names {', '.join(sorted(sums)) or 'nothing'}, "
-                        f"and must name {', '.join(RELEASE_FILES)} and nothing else")
+                        f"and must name {', '.join(names)} and nothing else")
+    return sums
+
+
+def file_in(folder, name):
+    """The path of the plain file name in folder."""
+    path = os.path.join(folder, name)
+    if os.path.islink(path) or not os.path.isfile(path):
+        raise SiteError(f"{folder} has no file {name}")
+    return path
+
+
+def read_image(folder):
+    """The release's files, checked against SHA256SUMS: name -> bytes.
+    SHA256SUMS must name RELEASE_FILES and nothing else."""
     out = {}
-    for name, digest in sums.items():
-        path = os.path.join(folder, name)
-        if os.path.islink(path) or not os.path.isfile(path):
-            raise SiteError(f"{folder} has no file {name}")
+    for name, digest in read_sums(folder, SUMS, RELEASE_FILES).items():
+        path = file_in(folder, name)
         with open(path, "rb") as f:
             data = f.read()
         if sha256_bytes(data) != digest:
             raise SiteError(f"{path} has the SHA-256 {sha256_bytes(data)}, and {SUMS} names {digest}")
         out[name] = data
     return out
+
+
+def read_vm(folder):
+    """The virtual machine's files in folder, checked against VM_SUMS, which
+    must name VM_FILES and nothing else: name -> (bytes, SHA-256), and the
+    two licence lists in the QEMU zip, the root's and the boot
+    partition's, as text. The files are read in blocks, not held."""
+    files = {}
+    for name, digest in read_sums(folder, VM_SUMS, VM_FILES).items():
+        path = file_in(folder, name)
+        got = vm.sha256(path)
+        if got != digest:
+            raise SiteError(f"{path} has the SHA-256 {got}, and {VM_SUMS} names {digest}")
+        files[name] = (os.path.getsize(path), digest)
+    lists = []
+    try:
+        with zipfile.ZipFile(os.path.join(folder, vm.QEMU_ZIP)) as z:
+            for name in (vm.ROOT_LIST, vm.BOOT_LIST):
+                lists.append(z.read(f"{vm.BASE}/{name}").decode("utf-8"))
+    except (zipfile.BadZipFile, KeyError) as err:
+        raise SiteError(f"{vm.QEMU_ZIP} has no licence lists: {err}") from None
+    return files, lists
+
+
+def vm_inputs(rows, pins_path=None):
+    """What the virtual machine is built from, from rows, the rows of its
+    root's licence list, and from build/root.tsv, the pins it was built
+    with: Debian's trixie-slim root for amd64 by its digest, the dated
+    snapshot of Debian, and the vtium and vtium-demo commits. The snapshot
+    must be the one the root's apt lists come from."""
+    pins_path = pins_path or rootfs.PINS
+    settings = fetch.read_settings(pins_path)
+    snapshot = settings.get("snapshot", "")
+    if not snapshot.startswith("https://snapshot.debian.org/archive/debian/"):
+        raise SiteError(f"{pins_path} names no snapshot of Debian")
+    base = rootfs.pins_for(fetch.read_pins(pins_path), flavours.VM.arch.debian).get(rootfs.TARBALL)
+    if base is None:
+        raise SiteError(f"{pins_path} pins no {rootfs.TARBALL} for {flavours.VM.arch.debian}")
+    lists = {source for _, comp, _, _, source in rows if comp == mirror.INRELEASE}
+    if not lists or any(not s.startswith(snapshot.rstrip("/") + "/") for s in lists):
+        raise SiteError(f"the virtual machine's apt lists come from {', '.join(sorted(lists)) or 'nowhere'}, "
+                        f"and {pins_path} names the snapshot {snapshot}")
+    vtium_commit, vtium_source = component(rows, "vtium")
+    demo_commit, demo_source = component(rows, "vtium-demo")
+    return {
+        "base": {"name": base.name, "version": base.version, "sha256": base.sha256, "url": base.url,
+                 "source": base.source},
+        "snapshot": snapshot,
+        "vtium": {"commit": vtium_commit, "source": vtium_source},
+        "demo": {"commit": demo_commit, "source": demo_source},
+    }
+
+
+def check_vm_release(release, tag):
+    """Stops unless release, where the virtual machine's files are
+    published, is PREVIEW or the vtium release tag tag that the site names:
+    a release of vtium-demo is named for vtium's tag."""
+    if release == PREVIEW:
+        return release
+    try:
+        _, describe = versions.parse(release)
+    except ValueError:
+        describe = True
+    if describe or release != tag:
+        raise SiteError(f"the virtual machine's files are published as {release!r}, which is neither "
+                        f"{PREVIEW} nor the vtium release {tag!r} that the site names")
+    return release
+
+
+def vm_manifest(folder, release, tag, vtium_commit, repository=REPOSITORY, pins_path=None):
+    """site.json's vm: where the virtual machine's files are published, the
+    release named release or the prerelease PREVIEW, each file's name,
+    address, size and SHA-256, the sums file, and what the files are built
+    from. Also returns the rows of the virtual machine's two licence lists
+    for sources.html."""
+    check_vm_release(release, tag)
+    files, lists = read_vm(folder)
+    root_rows = read_licences(vm.ROOT_LIST, lists[0].encode("utf-8"))
+    boot_rows = read_licences(vm.BOOT_LIST, lists[1].encode("utf-8"))
+    inputs = vm_inputs(root_rows, pins_path)
+    if inputs["vtium"]["commit"] != vtium_commit:
+        raise SiteError(f"the virtual machine holds vtium {inputs['vtium']['commit']}, "
+                        f"and the roots vtium {vtium_commit}")
+    base = RELEASES.format(repository=repository)
+    def entry(name):
+        size, digest = files[name]
+        return {"name": name, "url": f"{base}/download/{release}/{name}", "bytes": size, "sha256": digest}
+    manifest = {
+        "release": release,
+        "page": f"{base}/tag/{release}",
+        "repository": repository,
+        "ova": entry(vm.OVA),
+        "qemu": entry(vm.QEMU_ZIP),
+        "sums": {"name": VM_SUMS, "url": f"{base}/download/{release}/{VM_SUMS}"},
+        "inputs": inputs,
+    }
+    return manifest, [(vm.ROOT_LIST, root_rows), (vm.BOOT_LIST, boot_rows)]
 
 
 def read_boot_reads(path, prefix=""):
@@ -373,11 +514,51 @@ def copy_rows(copy):
     return out
 
 
-def sources_page(lists, settings, pins, tag, copy):
+def vm_rows(lists):
+    """The rows of sources.html's table of the virtual machine: (component,
+    version, licence, source), one for each component and version that its
+    licence lists, lists, (name, rows), name: the kernel, syslinux, busybox,
+    each Debian package for amd64, vtium and vtium-demo. A row whose source
+    is not an https link raises SiteError."""
+    out = set()
+    for name, rows in lists:
+        for _, comp, version, licence, source in rows:
+            if not source.startswith("https://"):
+                raise SiteError(f"{name}: {comp} {version} names no link to its source but {source!r}")
+            out.add((comp, version, licence, source))
+    return sorted(out)
+
+
+def vm_section(vm_lists):
+    """sources.html's section on the virtual machine, from its two licence
+    lists, or "" when the site links no virtual machine."""
+    if not vm_lists:
+        return ""
+    e = html.escape
+    body = "\n".join(f"<tr><td>{e(c)}</td><td>{e(v)}</td><td>{e(lic)}</td>"
+                     f'<td><a href="{e(s)}">{e(s)}</a></td></tr>'
+                     for c, v, lic, s in vm_rows(vm_lists))
+    return f"""
+<h2 id="vm">The virtual machine</h2>
+<p>The virtual machine that the page links runs Debian 13 for amd64 with vtium, Debian's generic amd64 kernel, and syslinux, which boots it. Its QEMU zip holds its two licence lists: <code>{vm.ROOT_LIST}</code>, the root's, which the root also carries as <code>/usr/share/vtium-demo/{LICENCES}</code>, and <code>{vm.BOOT_LIST}</code>, the boot partition's. Each row names a component of those lists and the source of the exact version the virtual machine carries.</p>
+<div class="scroll">
+<table>
+<thead><tr><th>Component</th><th>Version</th><th>Licence</th><th>Source</th></tr></thead>
+<tbody>
+{body}
+</tbody>
+</table>
+</div>
+"""
+
+
+def sources_page(lists, settings, pins, tag, copy, vm_lists=()):
     """sources.html: where the licences are, and the source of each GPL or
     LGPL component the site serves and of each package of its copy of
     Debian. lists gives each root's licence list, (name, rows), and copy
-    gives copy_rows of the copy of Debian."""
+    gives copy_rows of the copy of Debian. vm_lists gives the virtual
+    machine's licence lists, (name, rows), when the page links it, and
+    sources.html then links the source of each of its components."""
     e = html.escape
     rows = [r for _, list_rows in lists for r in list_rows]
     # Each GPL or LGPL row, with the licence lists that name it: a component
@@ -442,7 +623,7 @@ def sources_page(lists, settings, pins, tag, copy):
 
 <h2>unkernel</h2>
 <p>The page runs the roots on <a href="https://github.com/pithings/unkernel">unkernel</a> {e(release)}. Its kernels, <code>{e(KERNEL)}</code> for one CPU and <code>{e(KERNEL_SMP)}</code> for several, hold Linux, unkernel's emulator and a small base system, under {e(kernel.licence)}. Its page code and its GL renderer, <code>virgl.mjs</code> and <code>virgl.wasm</code>, are under the MIT License, and THIRD-PARTY.md names what the renderer takes from virglrenderer. The source of that release is <a href="{e(kernel.source)}">unkernel at {e(release)}</a>. The licence texts and the notices of what unkernel takes from others: <a href="unkernel/LICENSE">LICENSE</a>, <a href="unkernel/LICENSE-MIT">LICENSE-MIT</a> and <a href="unkernel/THIRD-PARTY.md">THIRD-PARTY.md</a>.</p>
-</main>
+{vm_section(vm_lists)}</main>
 </body>
 </html>
 """
@@ -456,14 +637,20 @@ def first_visit(files, text, raw):
 
 
 def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None, boot_path=None,
-             large_files=LARGE_FILES, mirror_pins=None, gnupghome=None):
+             large_files=LARGE_FILES, mirror_pins=None, gnupghome=None, vm_dir=None, vm_release="",
+             root_pins=None):
     """Writes the site into the folder site, replacing a site this script
     wrote before. Every input is checked first; on any error the folder is
     left as it was. large_files is the address of the large files, and
     mirror_pins and gnupghome the pin file and the keyring build/mirror.py
     checks the copy of Debian with (by default build/root.tsv and
-    OUT/downloads/gnupg)."""
+    OUT/downloads/gnupg). vm_dir, when given, holds the virtual machine's
+    files and VM_SUMS, published as the release or prerelease vm_release,
+    and site.json then names them (vm_manifest, which reads root_pins, by
+    default build/root.tsv)."""
     check_large_files(large_files)
+    if bool(vm_dir) != bool(vm_release):
+        raise SiteError("the virtual machine's files need both their folder and the release they are published as")
     pins_path = pins_path or os.path.join(HERE, "unkernel.tsv")
     page_dir = page_dir or os.path.join(REPO, "page")
     if os.path.lexists(site) and not os.path.isfile(os.path.join(site, MARKER)):
@@ -496,9 +683,11 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None, boot_p
     copy = mirror.gather(downloads, mirror_pins or mirror.PINS, gnupghome)
     copies = copy.site_files()
     files[f"{mirror.FOLDER}/{mirror.LICENCES}"] = copy.licences()
-    files["sources.html"] = sources_page(lists, settings, pins, tag, copy_rows(copy)).encode("utf-8")
-
     vtium_version, _ = component(rows, "vtium")
+    vm_site, vm_lists = (vm_manifest(vm_dir, vm_release, tag, vtium_version, pins_path=root_pins)
+                         if vm_dir else (None, ()))
+    files["sources.html"] = sources_page(lists, settings, pins, tag, copy_rows(copy), vm_lists).encode("utf-8")
+
     manifest = {
         "vtium": {"tag": tag or None, "commit": vtium_version},
         # Where the page fetches the roots and the copy of Debian from,
@@ -546,6 +735,10 @@ def assemble(image_dir, site, out, tag="", pins_path=None, page_dir=None, boot_p
         }
     manifest["debian"] = root_manifest(DEBIAN_ROOT, boot)
     manifest["gpu"] = dict(root_manifest(GPU_ROOT, gpu_boot), memoryMiB=GPU_MEMORY_MIB)
+    # The downloadable virtual machine, which the page links where it is
+    # published.
+    if vm_site:
+        manifest["vm"] = vm_site
     for _ in range(2):
         files["site.json"] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
         manifest["debian"]["download"]["bytes"] = (first_visit(files, FIRST_VISIT_TEXT, FIRST_VISIT_RAW)
@@ -579,9 +772,13 @@ def main():
     p.add_argument("--tag", default="", help="the vtium the images were built from: a release tag, or a commit's git describe")
     p.add_argument("--large-files", default=LARGE_FILES,
                    help="the address the page fetches the roots and the copy of Debian from (default ./, the site)")
+    p.add_argument("--vm", default="", help="the folder that holds the virtual machine's files and " + VM_SUMS)
+    p.add_argument("--vm-release", default="",
+                   help=f"the vtium-demo release the virtual machine's files are published as: vtium's tag, or {PREVIEW}")
     args = p.parse_args()
     try:
-        m = assemble(args.image, args.site, args.out, args.tag, large_files=args.large_files)
+        m = assemble(args.image, args.site, args.out, args.tag, large_files=args.large_files,
+                     vm_dir=args.vm or None, vm_release=args.vm_release)
     except (SiteError, mirror.MirrorError, fetch.PinError, OSError, ValueError, tarfile.TarError,
             subprocess.CalledProcessError) as err:
         print(f"site: {err}", file=sys.stderr)
@@ -595,6 +792,12 @@ def main():
     apt = m["debian"]["apt"]
     print(f"site: the copy of Debian serves {len(apt['packages'])} packages, "
           f"{apt['bytes']} bytes, from {m['largeFiles']}")
+    if "vm" in m:
+        for key in ("ova", "qemu"):
+            f = m["vm"][key]
+            print(f"site: the page links {f['url']}, {f['bytes']} bytes, sha256 {f['sha256']}")
+    else:
+        print("site: the page links no virtual machine")
 
 
 if __name__ == "__main__":

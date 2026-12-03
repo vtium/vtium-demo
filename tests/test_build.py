@@ -20,9 +20,20 @@ vtium build.
                initramfs: make check builds both by default, make
                release-files copies each root with its licence list,
                ci.yml's release step builds each flavour and compares it
-               with make check's, release.yml publishes exactly those files,
+               with make check's, release.yml publishes exactly those files
+               and the virtual machine's,
                and no build or release step, page or document names the
                Debian 12 initramfs, its pins or its builder
+    vmci       ci.yml builds the virtual machine for a release, a run by
+               hand, and a change that reaches its files, writes its disk
+               and downloads twice in Debian's pinned image with tools from
+               the root's snapshot and compares them, and hands on the two
+               files with SHA256SUMS-vm; vm-boot boots both; release.yml
+               attests each file in a job of its own, pinned by SHA, with
+               the id-token and attestations permissions on that job
+               alone; a commit's run publishes exactly the two files and
+               their sums as the prerelease preview; the find step never
+               takes preview for a vtium release
     tag        a clone of vtium's tag is used only at the tag's commit,
                with no change, and with a tag the pinned key signed
     commit     a clone of a vtium commit is used only at that commit, with
@@ -35,7 +46,7 @@ vtium build.
                program for another machine; for the VM flavour it builds
                for x86_64, with the GPU flavour's features and HWACCEL=on
     vm         the VM flavour is the GPU flavour's root for x86_64, as a tar
-               archive, which no release carries yet; check_image.py's
+               archive; check_image.py's
                checks of it expect x86-64 programs, Mesa's x86_64 folders
                and no framebuffer rule, unkernel's base nowhere, and the
                root's own vtium in the config check
@@ -65,6 +76,7 @@ import flavours  # noqa: E402
 import gpu  # noqa: E402
 import erofs  # noqa: E402
 import pages  # noqa: E402
+import vm  # noqa: E402
 
 
 def quiet(fn, *args, **kwargs):
@@ -565,13 +577,140 @@ class ReleaseFlavoursTest(unittest.TestCase):
             self.assertIn("debian | gpu | vm) dir=$out/check/$flavour ;;", f.read())
         self.assertIn("\nmake release-files\n", run)
 
+    def published(self, step):
+        """The files the gh release create of release.yml's step step
+        publishes: the words after its last option's value."""
+        run = self.run_block("release.yml", step)
+        create = run[run.index("gh release create"):].replace("\\\n", " ").split("\n")[0].split()
+        files = []
+        for word in reversed(create):
+            if word.startswith(("-", '"')) or word.endswith('"'):
+                break
+            files.append(word)
+        return run, sorted(files)
+
     def test_release_yml_publishes_exactly_the_release_files(self):
-        run = self.run_block("release.yml", "Publish the release")
-        create = run[run.index("gh release create"):].replace("\\\n", " ")
-        files = create.split("\n")[0].split()[-len(pages.RELEASE_FILES) - 1:]
-        self.assertEqual(sorted(files), sorted(pages.RELEASE_FILES + (pages.SUMS,)))
-        for name in pages.RELEASE_FILES:
+        run, files = self.published("Publish the release")
+        self.assertEqual(files, sorted(pages.RELEASE_FILES + (pages.SUMS,) + pages.VM_FILES + (pages.VM_SUMS,)))
+        for name in pages.RELEASE_FILES + pages.VM_FILES + (pages.VM_SUMS,):
             self.assertIn(f"- \\`{name}\\`", run)
+
+
+class VmCiTest(unittest.TestCase):
+    """How ci.yml builds and boots the virtual machine, and how release.yml
+    attests and publishes its files."""
+
+    def workflow(self, name):
+        with open(os.path.join(REPO, ".github/workflows", name), encoding="utf-8") as f:
+            return f.read()
+
+    run_block = ReleaseFlavoursTest.run_block
+    published = ReleaseFlavoursTest.published
+
+    def jobs(self, name):
+        """The workflow's jobs: name -> the text of the job."""
+        text = self.workflow(name)
+        body = text[text.index("\njobs:\n"):]
+        parts = re.split(r"\n  (?=[a-z][\w-]*:\n)", body)
+        return {p.split(":", 1)[0]: p for p in parts[1:]}
+
+    def test_the_vm_paths_name_the_virtual_machines_files_alone(self):
+        found = re.search(r"^  VM_PATHS: '(.*)'$", self.workflow("ci.yml"), re.M)
+        self.assertIsNotNone(found)
+        paths = re.compile(found.group(1))
+        for name in ("build/vm.py", "build/vm.ovf.in", "build/vm-init", "build/flavours.py", "vm/run-qemu.sh",
+                     "guest-vm/etc/inittab", "tests/boot_vm.py", ".github/workflows/ci.yml"):
+            self.assertTrue(paths.search(name), name)
+        for name in ("page/index.html", "build/pages.py", "tests/test_vm.py", "README.md", "build/vmx.py",
+                     "guest/etc/inittab", ".github/workflows/release.yml"):
+            self.assertFalse(paths.search(name), name)
+
+    def test_ci_builds_the_vm_for_a_release_a_run_by_hand_and_a_change_to_it(self):
+        run = self.run_block("ci.yml", "Decide whether to build the virtual machine")
+        self.assertIn('if [ "$RELEASE" = true ] || [ "$EVENT" = workflow_dispatch ]; then', run)
+        self.assertIn('git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"', run)
+        self.assertIn('if grep -E "$VM_PATHS" "$RUNNER_TEMP/changed"; then', run)
+        self.assertIn("fetch-depth: 2", self.jobs("ci.yml")["ci"])
+
+    def test_ci_checks_the_root_and_writes_the_files_twice_in_debians_image(self):
+        run = self.run_block("ci.yml", "make check of the virtual machine's root")
+        self.assertIn('make check TAG="$VTIUM_TAG" COMMIT="$VTIUM_COMMIT" FLAVOURS=vm', run)
+        self.assertIn(f'cmp "$OUT/{flavours.VM.image}" "$OUT/check/vm/a/{flavours.VM.image}"', run)
+        run = self.run_block("ci.yml", "Write the virtual machine's disk and downloads")
+        self.assertRegex(self.workflow("ci.yml"), r"\n  VM_TOOLS: debian:trixie-slim@sha256:[0-9a-f]{64}\n")
+        self.assertIn("awk -F '\\t' '$1 == \"snapshot\" { print $2 }' build/root.tsv", run)
+        self.assertIn('echo "deb [check-valid-until=no] http:$SNAPSHOT trixie main" > /etc/apt/sources.list', run)
+        for line in ('python3 -E -s build/vm.py --out "$OUT"', 'python3 -E -s build/vm.py files --out "$OUT"',
+                     'cmp "$OUT/$f" "$again/$f"'):
+            self.assertIn(line, run)
+        self.assertIn(f"for f in {vm.DISK} {vm.OVA} {vm.QEMU_ZIP}; do", run)
+        self.assertIn(f"sha256sum {' '.join(pages.VM_FILES)} > {pages.VM_SUMS}", run)
+        self.assertIn('exec setpriv --reuid="${IDS%:*}" --regid="${IDS#*:}" --clear-groups', run)
+
+    def test_vm_boot_boots_both_files_from_the_artifact(self):
+        job = self.jobs("ci.yml")["vm-boot"]
+        self.assertIn("needs: ci", job)
+        self.assertIn("if: needs.ci.outputs.vm == 'true'", job)
+        self.assertIn("name: ${{ needs.ci.outputs.vm-artifact }}", job)
+        self.assertIn('KERNEL=="kvm", GROUP="kvm", MODE="0666"', job)
+        self.assertIn('make -C "$GITHUB_WORKSPACE" vm-boot-files OUT="$RUNNER_TEMP/vm"', job)
+        self.assertIn("runs under TCG", job)
+
+    def test_the_attestation_job_alone_may_write_attestations(self):
+        jobs = self.jobs("release.yml")
+        attest = jobs["attest"]
+        self.assertRegex(attest, r"uses: actions/attest-build-provenance@[0-9a-f]{40} # v\d")
+        self.assertIn("id-token: write", attest)
+        self.assertIn("attestations: write", attest)
+        self.assertNotIn("contents: write", attest)
+        for name in pages.VM_FILES:
+            self.assertIn(f"vm/{name}\n", attest)
+        for name, job in jobs.items():
+            if name != "attest":
+                self.assertNotIn("attestations:", job, name)
+        self.assertNotIn("attestations:", self.workflow("ci.yml"))
+        # Publishing needs the attestation.
+        for name in ("release", "preview"):
+            self.assertIn("needs: [find, build, attest]", jobs[name], name)
+
+    def test_a_commits_run_publishes_the_files_as_the_preview(self):
+        jobs = self.jobs("release.yml")
+        self.assertIn("if: needs.find.outputs.commit != ''", jobs["preview"])
+        run, files = self.published("Publish the preview")
+        self.assertEqual(files, sorted(pages.VM_FILES + (pages.VM_SUMS,)))
+        self.assertIn(f"gh release create {pages.PREVIEW} ", run)
+        self.assertIn("--prerelease", run)
+        self.assertIn(f"gh release delete {pages.PREVIEW} -R", run)
+        self.assertIn("vtium $DESCRIBE", run)
+        # The page links the preview after a commit's run, and the release
+        # of the tag after a tag's.
+        self.assertIn("VM_RELEASE: ${{ needs.find.outputs.tag || 'preview' }}", jobs["pages"])
+        self.assertIn('VM="$RUNNER_TEMP/vm" VM_RELEASE="$VM_RELEASE"', jobs["pages"])
+        self.assertIn("needs.preview.result == 'success'", jobs["pages"])
+
+    def find_step(self, env):
+        """Runs release.yml's find step up to its check of the tag, with a gh
+        that fails if it is called: (exit status, output)."""
+        run = self.run_block("release.yml", "Find the vtium to build")
+        head = run[:run.index("esac") + len("esac")]
+        with tempfile.TemporaryDirectory() as tmp:
+            gh = os.path.join(tmp, "gh")
+            with open(gh, "w") as f:
+                f.write("#!/bin/sh\necho gh was called >&2\nexit 99\n")
+            os.chmod(gh, 0o755)
+            out = os.path.join(tmp, "out")
+            done = subprocess.run(["bash", "-euc", head + "\necho tag=$tag"], capture_output=True, text=True,
+                                  env={"PATH": f"{tmp}:{os.environ['PATH']}", "GITHUB_OUTPUT": out,
+                                       "COMMIT": "", **env})
+        return done.returncode, done.stdout + done.stderr
+
+    def test_the_find_step_never_takes_the_preview_for_a_vtium_release(self):
+        for want in (pages.PREVIEW, "Preview", "preview-1"):
+            code, out = self.find_step({"WANT": want})
+            self.assertEqual(code, 1, out)
+            self.assertIn("is not a vtium release tag", out)
+            self.assertNotIn("gh was called", out)
+        self.assertEqual(self.find_step({"WANT": "v0.1.0-alpha.14"}), (0, "tag=v0.1.0-alpha.14\n"))
 
 
 class TagTest(unittest.TestCase):
@@ -934,7 +1073,8 @@ class TreeTest(unittest.TestCase):
 class VmFlavourTest(unittest.TestCase):
     """The VM flavour: the GPU flavour's root for x86_64, as a tar archive,
     which the downloadable virtual machine boots (ADR-1511 D5's note of
-    2026-12-02); no release carries it before VM4."""
+    2026-12-02). A release carries the virtual machine's files, which
+    build/vm.py writes from it, and not the root itself."""
 
     def test_the_vm_flavour_is_the_gpu_root_for_x86_64_as_a_tar_archive(self):
         vm = flavours.named("vm")
