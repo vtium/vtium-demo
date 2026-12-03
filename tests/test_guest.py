@@ -55,6 +55,15 @@ vtium build.
                systems that are not mounted yet, names the machine, brings up
                the loopback and eth0 by DHCP in the background with its DHCP
                script, then runs set-lang
+    shells     each guest script whose read takes -t, -d or -n names
+               busybox's sh, /usr/bin/busybox, where every root has it, in
+               its #! line; check_image.py's scripts check passes on the
+               guest's scripts in a root whose /bin/sh is dash, as Debian's
+               is, and fails on such a script under /bin/sh and on a #! line
+               that names a program the root lacks; with dash and busybox on
+               this machine, vtium-demo-video plays a loop under the shell
+               its #! line names, as a root runs it, and dash stops it at its
+               first read with "Illegal option -t"
     vm         the VM's table, guest-vm/etc/inittab, starts vtium on tty1 and
                on tty2 without switching VTs, and the font service, after the
                start script and before the stop script; check_image.py's vm
@@ -92,6 +101,7 @@ vtium build.
 """
 
 import base64
+import fcntl
 import os
 import posixpath
 import pty
@@ -104,6 +114,7 @@ import subprocess
 import sys
 import struct
 import tempfile
+import termios
 import time
 import tty
 import unicodedata
@@ -1523,6 +1534,138 @@ class InitCheckTest(unittest.TestCase):
         entries.append(erofs.Entry("etc/hostname", "file", 0o644, data=b"vtium\n"))
         self.assertEqual(check_image.check_init(entries, None),
                          ["/etc/inittab:2 starts /etc/hostname, which is no program in the image"])
+
+
+VIDEO = os.path.join(GUEST, "usr/bin/vtium-demo-video")
+# Where every root has busybox: busybox-static's /usr/bin/busybox, to which
+# the root's init leads.
+BUSYBOX = "/usr/bin/busybox"
+VIDEO_FRAME = re.compile(rb"\x1b_Ga=T[^;]*;[A-Za-z0-9+/=]+\x1b\\")
+
+
+def guest_scripts():
+    """The path in a root and the text of each guest file with a #! line."""
+    scripts = {}
+    for top in check_image.GUEST_FOLDERS:
+        for dirpath, _, filenames in os.walk(top):
+            for name in filenames:
+                path = os.path.join(dirpath, name)
+                with open(path, "rb") as f:
+                    text = f.read()
+                if text.startswith(b"#!"):
+                    scripts[os.path.relpath(path, top)] = text
+    return scripts
+
+
+def debian_root(scripts, busybox=True):
+    """The entries of a root with Debian's shells, /bin/sh leading to dash
+    through the link /bin to usr/bin, and the scripts (path -> bytes)."""
+    parts = [p.split("/")[:-1] for p in scripts] + [["usr", "bin"]]
+    folders = {"/".join(p[:n]) for p in parts for n in range(1, len(p) + 1)}
+    entries = [erofs.Entry(f, "dir", 0o755) for f in sorted(folders)]
+    entries += [erofs.Entry("bin", "link", 0o777, target="usr/bin"),
+               erofs.Entry("usr/bin/sh", "link", 0o777, target="dash"),
+               erofs.Entry("usr/bin/dash", "file", 0o755, data=b"\x7fELF"),
+               erofs.Entry("usr/bin/bash", "file", 0o755, data=b"\x7fELF")]
+    if busybox:
+        entries.append(erofs.Entry(BUSYBOX.lstrip("/"), "file", 0o755, data=b"\x7fELF"))
+    return entries + [erofs.Entry(p, "file", 0o755, data=t) for p, t in scripts.items()]
+
+
+def run_video(command, timeout=20):
+    """Runs command, a shell and its arguments, then vtium-demo-video's copy
+    with five frames at 50 a second, on a pty that answers as vtium does,
+    for one loop; its output and its exit status."""
+    with tempfile.TemporaryDirectory() as video:
+        for n in range(5):
+            open(os.path.join(video, f"{n:03d}.png"), "wb").close()
+        with open(os.path.join(video, "info"), "w") as f:
+            f.write("FPS=50\nWIDTH=384\nHEIGHT=216\nFRAMES=5\n")
+        player = os.path.join(video, "player")
+        with open(VIDEO) as f:
+            text = f.read().replace("dir=/usr/share/vtium-demo/video", f"dir={video}", 1)
+        with open(player, "w") as f:
+            f.write(text)
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execv(command[0], command + [player, "1"])
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 48, 128, 0, 0))
+        out, pending, done = b"", b"", time.monotonic() + timeout
+        while time.monotonic() < done:
+            r, _, _ = select.select([fd], [], [], 0.1)
+            if not r:
+                continue
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            out += chunk
+            pending += chunk
+            if b"\x1b[16t" in pending:
+                pending = pending.replace(b"\x1b[16t", b"")
+                os.write(fd, b"\x1b[6;16;8t")
+            pending, frames = VIDEO_FRAME.subn(b"", pending)
+            os.write(fd, b"\x1b_Gi=31337,p=1;OK\x1b\\" * frames)
+        _, status = os.waitpid(pid, 0)
+        os.close(fd)
+    return out, os.waitstatus_to_exitcode(status)
+
+
+class ShellTest(unittest.TestCase):
+    """The guest's scripts run under the shell their read needs: the roots'
+    /bin/sh is Debian's dash, whose read takes -r alone."""
+
+    def test_the_root_has_busybox_where_the_scripts_name_it(self):
+        target = posixpath.join(posixpath.dirname(rootfs.INIT[0]), rootfs.INIT[1])
+        self.assertEqual("/" + posixpath.normpath(target), BUSYBOX)
+
+    def test_each_script_whose_read_takes_more_than_r_names_busybox(self):
+        for path, text in guest_scripts().items():
+            first = text.decode().splitlines()[0]
+            if check_image.shell_reads(text.decode()) and "bash" not in first:
+                self.assertEqual(first, f"#!{BUSYBOX} sh", path)
+
+    def test_the_reads_it_finds(self):
+        text = ("read -r up _ </proc/uptime\n"
+                "if read -r -t 2 -d t cell; then\n"
+                "# read -t in a comment\n"
+                'x=1; read -r -t "$((w / 100)).$((w % 10))" -n 1 _\n'
+                "echo thread -t\n"
+                "while read -r line; do :; done\n"
+                "read -d '' -r rest\n")
+        self.assertEqual(check_image.shell_reads(text), [2, 4, 7])
+
+    def test_the_guests_scripts_pass_in_a_debian_root(self):
+        self.assertEqual(check_image.check_scripts(debian_root(guest_scripts()), None), [])
+
+    def test_fails_on_a_read_with_t_under_dash(self):
+        entries = debian_root({"usr/bin/vtium-demo-video": b"#!/bin/sh\nread -r -t 1 -d t x\n"})
+        self.assertEqual(check_image.check_scripts(entries, None),
+                         ["/usr/bin/vtium-demo-video runs under /bin/sh, which is dash, and its read on line 2 "
+                          "takes an option that only busybox's sh and bash take"])
+
+    def test_fails_on_a_shell_the_root_lacks(self):
+        entries = debian_root({"usr/bin/vtium-demo-video": read(VIDEO)}, busybox=False)
+        self.assertEqual(check_image.check_scripts(entries, None),
+                         [f"/usr/bin/vtium-demo-video runs under {BUSYBOX}, which is no program in the image"])
+
+    @unittest.skipUnless(shutil.which("dash") and shutil.which("busybox"), "the run needs dash and busybox")
+    def test_the_video_plays_under_the_shell_its_line_names(self):
+        # As a root runs it: /bin/sh is dash there, busybox is busybox.
+        words = read(VIDEO).decode().splitlines()[0][2:].split()
+        shell = {"/bin/sh": "dash", BUSYBOX: "busybox"}[words[0]]
+        out, code = run_video([shutil.which(shell), *words[1:]])
+        self.assertNotIn(b"Illegal option", out)
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, rb"\d+ frames in \d+\.\d s")
+
+    @unittest.skipUnless(shutil.which("dash"), "the run needs dash")
+    def test_dash_stops_the_video_at_its_first_read(self):
+        out, code = run_video([shutil.which("dash")])
+        self.assertIn(b"read: Illegal option -t", out)
+        self.assertNotEqual(code, 0, out)
 
 
 if __name__ == "__main__":
