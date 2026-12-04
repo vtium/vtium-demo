@@ -4,11 +4,12 @@
 # the same bytes, and then checks the image with
 # check_image.py. The builds share OUT/target, so vtium's binaries are built
 # once for each flavour. For a flavour built for another machine, such as
-# the browser's aarch64 roots, vtium and its font helper are also built for
-# this machine with the flavour's features, in OUT/target-host/FLAVOUR, for
-# check_image.py's config check, which runs vtium check-config on the image's
-# vtium.conf; a root built for this machine, such as the VM flavour's, runs
-# its own.
+# the browser's aarch64 roots, vtium, its font helper and vtium-config are
+# also built for this machine with the flavour's features, in
+# OUT/target-host/FLAVOUR, for check_image.py's config check, which runs vtium
+# check-config on the image's vtium.conf, and its defaultfont check, which
+# runs vtium config fonts; a root built for this machine, such as the VM
+# flavour's, runs its own.
 #
 #   tests/check OUT VTIUM_SRC FLAVOURS DEMO_ARGS...
 #
@@ -56,7 +57,7 @@ for flavour in $flavours; do
     [ -f "$src/crates/vtium-font-helper/src/main.rs" ] && helper="-p vtium-font-helper"
     # shellcheck disable=SC2086 # helper is empty or one -p argument
     CARGO_TARGET_DIR="$out/target-host/$flavour" cargo build --quiet --manifest-path "$src/Cargo.toml" \
-        -p vtium $helper --features "$features"
+        -p vtium $helper -p vtium-config --features "$features"
     $py "$here/check_image.py" --vtium-src "$src" --vtium-bin "$out/target-host/$flavour/debug" \
         --flavour "$flavour" "$dir/a/$image"
 done

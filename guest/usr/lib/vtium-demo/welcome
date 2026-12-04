@@ -48,10 +48,10 @@ root=${3:-}
 LC_ALL=C
 
 # Each greeting and its language's name in English. Each script here has a
-# font in the demo's first font set, noto-scripts: Noto Sans Mono draws the
-# Latin, Greek and Cyrillic lines, Noto Sans Arabic, Noto Sans Hebrew, Noto
-# Sans Devanagari and Noto Sans CJK JP the others. make test checks this
-# list.
+# font in vtium's default font set, cullet-mono, which the console draws
+# with no font named: Cullet Mono draws the Latin, Greek, Cyrillic and
+# Hebrew lines, and GNU Unifont the Arabic, Devanagari, Chinese, Japanese
+# and Korean ones. make test checks this list.
 greetings=(
 	'Bienvenido|Spanish'
 	'Bienvenue|French'
