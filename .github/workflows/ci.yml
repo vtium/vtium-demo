@@ -76,7 +76,7 @@ env:
   # in this one place. Moving the pin to a newer release is a pull request
   # of its own, which this check then builds. A run by hand that names a
   # commit builds that commit and no tag.
-  VTIUM_TAG: ${{ inputs.tag || (!inputs.commit && 'v0.1.0-alpha.13') || '' }}
+  VTIUM_TAG: ${{ inputs.tag || (!inputs.commit && 'v0.1.0-alpha.14') || '' }}
   # The vtium commit a run by hand names, by its full SHA.
   VTIUM_COMMIT: ${{ inputs.commit || '' }}
   # The builder's folder for downloads, builds and the image. The Makefile
