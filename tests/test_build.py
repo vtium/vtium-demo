@@ -773,6 +773,17 @@ class TagTest(unittest.TestCase):
     def test_a_clean_checkout_of_a_signed_tag_passes(self):
         self.check()
 
+    def test_ssh_tag_needs_the_release_signer(self):
+        key = os.path.join(self.tmp, "signer")
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+        self.run_git("-C", self.repo, "-c", "gpg.format=ssh", "-c", f"user.signingkey={key}",
+                     "tag", "-s", "-m", "ssh", "v1-ssh")
+        self.stops("v1-ssh")
+        with open(key + ".pub") as f, open(os.path.join(self.tmp, "allowed_signers"), "w") as out:
+            out.write('test@example.com namespaces="git" ' + f.read())
+        with mock.patch.object(demo, "HERE", self.tmp):
+            self.check("v1-ssh")
+
     def test_stops_on_another_commit(self):
         self.run_git("-C", self.repo, "checkout", "-q", "main")
         self.addCleanup(self.run_git, "-C", self.repo, "checkout", "-q", "v1")

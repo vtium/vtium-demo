@@ -199,9 +199,9 @@ def clone_commit(url, commit, src):
 
 def check_tag_checkout(src, tag, key):
     """Stops the build unless src is checked out at the commit of vtium's
-    tag, holds no change and no new file, and the tag carries a good
-    signature by key, the fingerprint of the key vtium's release tags are
-    signed with. gpg must hold that key."""
+    tag, is clean, and has a release signature. Git checks SSH signatures
+    against the project's allowed_signers. Older tags use the OpenPGP
+    fingerprint pinned in pins.tsv."""
     def run(*args):
         return subprocess.run(["git", "-C", src, *args], capture_output=True, text=True)
 
@@ -213,10 +213,16 @@ def check_tag_checkout(src, tag, key):
         die(f"{src} is at {head}, not at {tag}'s commit {want}; remove it to clone {tag} again")
     if run("status", "--porcelain").stdout:
         die(f"{src} has changes or new files, so it is not {tag} as published; remove it to clone {tag} again")
-    status = run("verify-tag", "--raw", tag).stderr
-    if not re.search(rf"^\[GNUPG:\] VALIDSIG .*\b{key}\b", status, re.M):
-        die(f"the tag {tag} has no good signature by vtium's key {key}; "
-            "import that key into gpg's keyring, or build from a checkout with VTIUM=DIR")
+    ref = f"refs/tags/{tag}"
+    signers = os.path.join(HERE, "allowed_signers")
+    verified = run("-c", f"gpg.ssh.allowedSignersFile={signers}", "verify-tag", "--raw", ref)
+    if verified.returncode:
+        die(f"cannot verify {tag}: {verified.stderr.strip()}")
+    signature = run("for-each-ref", "--format=%(contents:signature)", ref).stdout
+    if signature.startswith("-----BEGIN SSH SIGNATURE-----"):
+        return
+    if not re.search(rf"^\[GNUPG:\] VALIDSIG .*\b{key}\b", verified.stderr, re.M):
+        die(f"the tag {tag} has no good OpenPGP signature by vtium's key {key}")
 
 
 def check_commit_checkout(src, commit):
