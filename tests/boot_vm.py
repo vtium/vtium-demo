@@ -107,29 +107,25 @@ SUDO_OK = "sudo -n true exits 0"
 SUDO = f"(sudo -n true 2>&1 && echo {SUDO_OK}) | sudo -n tee /dev/ttyS0"
 # What the demo user types to write the console's rows and columns to the
 # serial console, and the line it writes.
-GRID = "echo grid $(stty size) | sudo -n tee /dev/ttyS0"
+# Define the command once. While the guest renders a new font it can
+# miss a burst of keystrokes, so repeat it with just g and Enter.
+GRID = "g() (echo grid $(stty size) | sudo -n tee /dev/ttyS0); g"
 GRID_LINE = re.compile(rb"^grid (\d+) (\d+)\r?$", re.M)
 # The CJK and emoji pages moved to the test card in alpha.15. Find
 # their screen numbers at a size that fits even the smallest boot check.
 # Draw each in the console's own font and wait for Space, as the earlier
 # review did with ACCEPT_NOPROMPT.
-REVIEW = """if test -f /usr/share/vtium-demo/review/card.map
-then
-    s=/usr/lib/vtium-demo/specimens
-    for id in text/cjk emoji/emoji
-    do
-        n=$($s screens 80 20 | grep $id$ | cut -f1)
-        clear && $s screen 80 20 $n 0 && read -rsn1 || break
-    done
-    clear
-else
-    ACCEPT_NOPROMPT=1 vtium-review 50-cjk 70-emoji
-fi"""
+# Type one command. During a multiline command the shell's continuation
+# prompts can look like a settled screen before the first page appears.
+REVIEW = ("if test -f /usr/share/vtium-demo/review/card.map; then s=/usr/lib/vtium-demo/specimens; "
+          "for id in text/cjk emoji/emoji; do n=$($s screens 80 20 | grep $id$ | cut -f1); "
+          "clear && $s screen 80 20 $n 0 && read -rsn1 || break; done; clear; "
+          "else ACCEPT_NOPROMPT=1 vtium-review 50-cjk 70-emoji; fi")
 REVIEW_PAGES = ("review-cjk", "review-emoji")
 # QEMU's key codes for the characters SUDO, REVIEW and the login use: a
 # letter or digit is its own code, and these others are a key with or
 # without Shift on a US keyboard, as the virtual machine's layout is.
-KEYS = {" ": ("spc",), "-": ("minus",), "/": ("slash",), ".": ("dot",), "&": ("shift", "7"),
+KEYS = {";": ("semicolon",), " ": ("spc",), "-": ("minus",), "/": ("slash",), ".": ("dot",), "&": ("shift", "7"),
         "|": ("shift", "backslash"), ">": ("shift", "dot"), "(": ("shift", "9"), ")": ("shift", "0"),
         "$": ("shift", "4"), "_": ("shift", "minus"), "=": ("equal",), "\n": ("ret",)}
 # A line sudo writes, such as its warning that it cannot resolve the
@@ -266,7 +262,10 @@ class Qmp:
 
     def keys(self, *names):
         """Presses the keys names, QEMU's key codes, together."""
+        # Limit typing to a keyboard's repeat rate. A burst of QMP key
+        # events overflows the guest's evdev queue during a font change.
         self.call("send-key", keys=[{"type": "qcode", "data": n} for n in names])
+        time.sleep(0.03)
 
     def ctrl_wheel(self, button):
         """Moves the pointer to the middle of the screen, and turns the
@@ -515,9 +514,10 @@ def zoom(qmp, out, screen, slow):
     screen."""
     def grid(screen, name):
         want = len(grids(out)) + 1
-        for keys in keys_for(GRID + "\n"):
+        command = GRID if name == "grid" else "g"
+        for keys in keys_for(command + "\n"):
             qmp.keys(*keys)
-        wait_for(f"the serial console logged no grid after {GRID!r}", lambda: len(grids(out)) >= want, 15 * slow)
+        wait_for(f"the serial console logged no grid after {command!r}", lambda: len(grids(out)) >= want, 15 * slow)
         return grids(out)[-1], settled(qmp, out, name, 30 * slow, unlike=(screen,))
 
     before, screen = grid(screen, "grid")

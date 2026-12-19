@@ -1040,6 +1040,7 @@ class BootCheckTest(unittest.TestCase):
 
     def test_review_shows_cjk_then_emoji_on_both_kinds_of_guest(self):
         with tempfile.TemporaryDirectory() as tmp:
+            self.assertNotIn("\n", boot_vm.REVIEW)
             # Run the line the check types, with a stand-in for each guest's walk.
             command = ('clear() { :; }; vtium-review() { echo "$ACCEPT_NOPROMPT $*"; }; '
                        + boot_vm.REVIEW.replace("/usr/share/vtium-demo/review", tmp)

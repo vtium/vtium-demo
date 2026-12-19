@@ -1503,13 +1503,14 @@ class SudoTest(unittest.TestCase):
         self.assertEqual(len(keys), len(boot_vm.REVIEW))
         self.assertEqual(keys[boot_vm.REVIEW.index("_")], ("shift", "minus"))
         self.assertEqual(keys[boot_vm.REVIEW.index("=")], ("equal",))
+        self.assertEqual(keys[boot_vm.REVIEW.index(";")], ("semicolon",))
         self.assertEqual(boot_vm.SUDO_SAYS.findall(
             b"[ 1.0] eth0: up\nsudo: unable to resolve host vtium-demo: Name or service not known\n"
             + boot_vm.SUDO_OK.encode() + b"\n"),
             [b"sudo: unable to resolve host vtium-demo: Name or service not known"])
         self.assertEqual(boot_vm.SUDO_SAYS.findall(boot_vm.SUDO_OK.encode() + b"\n"), [])
         with self.assertRaises(boot_vm.BootError):
-            boot_vm.keys_for("demo;")
+            boot_vm.keys_for("demo?")
 
     def test_the_boot_check_tells_a_welcome_that_reaches_the_last_rows(self):
         width, height = 16, 100
