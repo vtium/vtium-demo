@@ -109,11 +109,22 @@ SUDO = f"(sudo -n true 2>&1 && echo {SUDO_OK}) | sudo -n tee /dev/ttyS0"
 # serial console, and the line it writes.
 GRID = "echo grid $(stty size) | sudo -n tee /dev/ttyS0"
 GRID_LINE = re.compile(rb"^grid (\d+) (\d+)\r?$", re.M)
-# What the demo user types to walk the review's pages that draw CJK and
-# emoji in the console's own font, each page until a key, with no questions
-# and no record (vtium's tools/vt/accept.sh), and the name each page's
-# screen is saved under.
-REVIEW = "ACCEPT_NOPROMPT=1 vtium-review 50-cjk 70-emoji"
+# The CJK and emoji pages moved to the test card in alpha.15. Find
+# their screen numbers at a size that fits even the smallest boot check.
+# Draw each in the console's own font and wait for Space, as the earlier
+# review did with ACCEPT_NOPROMPT.
+REVIEW = """if test -f /usr/share/vtium-demo/review/card.map
+then
+    s=/usr/lib/vtium-demo/specimens
+    for id in text/cjk emoji/emoji
+    do
+        n=$($s screens 80 20 | grep $id$ | cut -f1)
+        clear && $s screen 80 20 $n 0 && read -rsn1 || break
+    done
+    clear
+else
+    ACCEPT_NOPROMPT=1 vtium-review 50-cjk 70-emoji
+fi"""
 REVIEW_PAGES = ("review-cjk", "review-emoji")
 # QEMU's key codes for the characters SUDO, REVIEW and the login use: a
 # letter or digit is its own code, and these others are a key with or
