@@ -62,12 +62,17 @@ QEMU.
 Using it
 --------
 
-vtium shows its login prompt on the first VT. Log in as demo, with no
-password, and the welcome says what to try. demo has passwordless sudo:
-sudo runs a command as root without asking for a password, such as
-"sudo apt install htop". The second VT has a vtium of its own, which
-Ctrl+Alt+F2 shows where QEMU's window passes the keys on to the machine.
-The keyboard layout is English (US).
+Log in as demo without a password. The keyboard layout is English (US).
+The demo account has passwordless sudo inside the VM. For example, you can
+run "sudo apt install htop" to install a process viewer.
+
+Run "vtium-config tui" and press Alt+L for Looks. Highlight cullet-large
+and press u to try larger text. Follow the prompt to keep the look or
+wait for the previous one to return. Press q to quit.
+
+The VM runs vtium on two virtual terminals. If QEMU passes the keys to
+the VM, Ctrl+Alt+F2 takes you to the second login prompt and Ctrl+Alt+F1
+returns you to the first session.
 
 Ctrl with the mouse wheel makes the text larger or smaller, and so do
 vtium's keys Ctrl+= and Ctrl+-. The size lasts until you log out.
