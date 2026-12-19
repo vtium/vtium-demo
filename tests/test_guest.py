@@ -169,13 +169,10 @@ def read(path):
         return f.read()
 
 
-def locale_script(lang, locale, layout):
-    """A locale mode script with the lines check_image.py reads, as vtium's
-    scripts write them."""
-    return (f"if command vtium-config use-frit noto-{lang}; then\n"
-            f"\texport LANG={locale}\n"
-            f"\techo 'For the layout, set xkb-layout = {layout} in vtium.conf and start vtium again.'\n"
-            "fi\n").encode()
+def locale_script(locale, layout):
+    """The two lines check_image.py reads from each locale mode script."""
+    return (f"export LANG={locale}\n"
+            f"echo 'For the layout, set xkb-layout = {layout} in vtium.conf and start vtium again.'\n").encode()
 
 
 def image(scripts=None, **files):
@@ -184,7 +181,7 @@ def image(scripts=None, **files):
     mode 0755, the locale mode scripts scripts (lang -> bytes), and files
     (path -> bytes) in place of or beside those."""
     if scripts is None:
-        scripts = {lang: locale_script(lang, *v) for lang, v in LOCALES.items()}
+        scripts = {lang: locale_script(*v) for lang, v in LOCALES.items()}
     data = {check_image.SET_LANG: read(SET_LANG), check_image.VTIUM_CONF: read(VTIUM_CONF),
             check_image.WELCOME: read(WELCOME), check_image.THINGS: read(THINGS),
             check_image.welcome_picture(read(WELCOME).decode()): png(4, 2)}
@@ -334,15 +331,15 @@ class LangCheckTest(unittest.TestCase):
         self.assertEqual(check_image.check_lang(image(), None), [])
 
     def test_fails_on_a_script_with_another_layout(self):
-        scripts = {lang: locale_script(lang, *v) for lang, v in LOCALES.items()}
-        scripts["de"] = locale_script("de", "de_DE.UTF-8", "ch")
+        scripts = {lang: locale_script(*v) for lang, v in LOCALES.items()}
+        scripts["de"] = locale_script("de_DE.UTF-8", "ch")
         failures = check_image.check_lang(image(scripts), None)
         self.assertEqual(len(failures), 1)
         self.assertIn("vtium.demo.lang=de", failures[0])
 
     def test_fails_on_a_script_set_lang_does_not_know(self):
-        scripts = {lang: locale_script(lang, *v) for lang, v in LOCALES.items()}
-        scripts["fr"] = locale_script("fr", "fr_FR.UTF-8", "fr")
+        scripts = {lang: locale_script(*v) for lang, v in LOCALES.items()}
+        scripts["fr"] = locale_script("fr_FR.UTF-8", "fr")
         failures = check_image.check_lang(image(scripts), None)
         self.assertEqual(len(failures), 1)
         self.assertIn("vtium.demo.lang=fr", failures[0])
@@ -710,8 +707,8 @@ class WelcomeCheckTest(unittest.TestCase):
         self.assertEqual(check_image.check_welcome(image(), None), [])
 
     def test_fails_on_a_script_it_leaves_out(self):
-        scripts = {lang: locale_script(lang, *v) for lang, v in LOCALES.items()}
-        scripts["fr"] = locale_script("fr", "fr_FR.UTF-8", "fr")
+        scripts = {lang: locale_script(*v) for lang, v in LOCALES.items()}
+        scripts["fr"] = locale_script("fr_FR.UTF-8", "fr")
         failures = check_image.check_welcome(image(scripts), None)
         self.assertEqual(len(failures), 1)
         self.assertIn("fr.sh", failures[0])

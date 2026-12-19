@@ -1,10 +1,10 @@
 # VTium demo
 
-vtium-demo builds the demo of [vtium](https://github.com/vtium/vtium), a terminal that runs on a Linux virtual terminal (VT) in place of the login prompt. The demo is a small Linux system that boots straight into vtium, so you can try vtium without installing it.
+Try [vtium](https://github.com/vtium/vtium) in [your browser](https://vtium.github.io/vtium-demo/) or [download the virtual machine](https://github.com/vtium/vtium-demo/releases). Both boot a small Linux system into vtium, a terminal for the Linux console.
 
-The demo runs in your browser on [unkernel](https://github.com/pithings/unkernel), a tool that runs Linux compiled to WebAssembly. vtium-demo uses unkernel as that tool, and vtium does not depend on it. unkernel runs programs built for 64-bit ARM (aarch64), so the demo carries vtium's aarch64 build.
+Log in as `demo` without a password. To try a larger font, run `vtium-config tui` and press Alt+L for Looks. Highlight `cullet-large` and press `u`. Follow the prompt to keep the look or wait for the previous one to return. Run `vtium-demo-help` to see the other commands again.
 
-vtium's decision record ADR-1511, in vtium's `docs/architecture/project/`, describes the demo: what the image carries, how each vtium release rebuilds it, and how the page runs it.
+The browser uses [unkernel](https://github.com/pithings/unkernel) to run a 64-bit ARM system in WebAssembly. The downloadable x86-64 VM gives you two virtual terminals, passwordless sudo inside the guest, and a disk that keeps your changes. Each release builds both demos from the same vtium tag. See ADR-1511 in vtium's `docs/architecture/project/` for the design.
 
 ## What the image holds
 
@@ -109,7 +109,7 @@ syslinux's installer is the one program from the builder's inputs that runs on t
 2. logs in as `demo` with keys sent through QEMU's machine protocol (QMP), and checks that the screen shows the welcome's picture, and that the welcome and the prompt end above the screen's last 36 pixel lines, two rows of the VM's cells, so nothing scrolled off the top.
 3. types `(sudo -n true 2>&1 && echo sudo -n true exits 0) | sudo -n tee /dev/ttyS0`, and checks that the serial console logs the line, with no message from sudo before it: sudo gives the demo user root with no password, and gives no warning.
 4. moves the pointer to the middle of the screen through the VMware mouse and turns the wheel once with Ctrl held, up and then down, and types `echo grid $(stty size) | sudo -n tee /dev/ttyS0` before and after each turn: turned up, the console has fewer rows and columns, and turned down, it has those it had.
-5. types `ACCEPT_NOPROMPT=1 vtium-review 50-cjk 70-emoji`, which walks the review's pages of CJK and of emoji with no questions, in the console's own font, vtium's default font set `cullet-mono`: the screen settles on each page, and the emoji page holds more than 256 colors, its emoji drawn in color.
+5. runs `vtium-review` in the console's default font set. The check finds the test card screens `text/cjk` and `emoji/emoji` by ID in the output of `specimens screens`. On older releases it opens the standalone pages `50-cjk` and `70-emoji`. It waits for each screen to settle and checks that the emoji screen shows more than 256 colors.
 6. presses Ctrl+Alt+F2, and checks that tty2 shows the second vtium's login prompt.
 
 It writes the serial log and a picture of each screen to `OUT/vm-boot`: `login.png`, `welcome.png`, `sudo.png`, `zoom-in.png`, `zoom-out.png`, `review-cjk.png`, `review-emoji.png` and `tty2.png`.
@@ -215,7 +215,7 @@ Each file of the root takes its licence from one of three kinds of row in `build
 
 The root has no `/dev/console`, because unkernel's base mounts `/dev`. `make check` reads the root's owners and modes with `tests/erofs.py`, and its files with `fsck.erofs`, which checks that each one decompresses. It reads the virtual machine's root, a tar archive, with Python's tar reader.
 
-For the `vtium check-config` check and the default font set's, `make check` builds vtium, its font helper and vtium-config for the build machine from the same vtium tree, and `tests/inroot` runs them in a copy of the image's root, `vtium config fonts` as the demo user, since vtium-config refuses to run as root. The virtual machine's root is built for the build machine, so `tests/inroot` runs the root's own vtium, font helper and libraries there, and nothing is built for the check. It runs them as root of a user namespace, which needs `unshare` from util-linux and subordinate ids for your user in `/etc/subuid` and `/etc/subgid`, and no root.
+To check the browser images, `make check` builds vtium, its font helper, and vtium-config for the host from the same vtium tree. For the VM, the checks use the binaries and libraries on the guest disk. In both cases, `tests/inroot` checks the configuration with `vtium check-config`. It runs `vtium config fonts` as the demo user to check the default font set. These checks use a copy of the guest filesystem in a user namespace. They need `unshare` from util-linux and subordinate IDs in `/etc/subuid` and `/etc/subgid`.
 
 ## How the images are published
 
