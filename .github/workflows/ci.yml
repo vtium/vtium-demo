@@ -279,6 +279,15 @@ jobs:
             ${{ steps.inputs-key.outputs.prefix }}
             demo-inputs-
 
+      # rust-cache can restore Cullet Mono's empty subfolders without
+      # its build marker. Clear empty folders before restoring the faces.
+      # The builder still refuses any unmarked folder that holds files.
+      - name: Clear empty Cullet Mono folders from the Rust cache
+        run: |
+          if [ -d out/target/cullet-mono ]; then
+            find out/target/cullet-mono -depth -type d -empty -delete
+          fi
+
       # Cullet Mono's two faces, which tools/cullet-mono/pins.tsv pins as
       # the bytes FontForge 20251009 writes. The faces are kept under a key
       # that follows those pins; vtium's make font-files-check below checks
