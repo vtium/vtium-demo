@@ -316,6 +316,7 @@ accept() {
 	work=$(mktemp -d "${XDG_RUNTIME_DIR:-$HOME}/vtium-review.XXXXXX") || die "cannot make a folder for the pages"
 	# shellcheck disable=SC2064 # the folder's name is fixed now
 	trap "rm -rf -- $(printf %q "$work")" EXIT
+	export ACCEPT_SPECIMENS="$root/usr/lib/vtium-demo/specimens"
 	[ "$mode" = --check ] || offer "$work" "$@"
 	stage_pages "$work"
 	version=$(vtium --version 2>/dev/null | sed -n '1s/^vtium //p')
