@@ -135,7 +135,7 @@ GUEST_VM = "guest-vm"
 # guided checks with their guides. The Python probes stay out, because the
 # image has no Python.
 REVIEW_FILES = [
-    "accept.sh", "blink.inc", "mode.inc", "common.sh", "feedback.sh",
+    "accept.sh", "blink.inc", "mode.inc", "common.sh", "feedback.sh", "card.map",
     "sections/*.sh", "sections/common.inc", "sections/frits/*.vtfrit", "sections/text/*",
     "checks/guide.sh", "checks/guide-wait", "checks/*.guide",
 ]
@@ -368,8 +368,9 @@ def build_tree(src, out, tree, flavour=flavours.DEBIAN):
     env.update(build.env)
     shutil.rmtree(tree, ignore_errors=True)
     settings = [f"HWACCEL={flavour.hwaccel}"] if flavour.hwaccel else []
-    subprocess.run(make + ["install-tree", *build.args, f"FEATURES={flavour.features}", *settings,
-                           f"FRITS={FRITS}", f"FRIT_LAYERS={FRIT_LAYERS}", f"DESTDIR={tree}"],
+    review = ["-f", "Makefile", "-f", os.path.join(HERE, "review.mk")]
+    subprocess.run(make + review + ["install-tree", *build.args, f"FEATURES={flavour.features}", *settings,
+                                    f"FRITS={FRITS}", f"FRIT_LAYERS={FRIT_LAYERS}", f"DESTDIR={tree}"],
                    env=env, check=True)
     check_machine(tree, flavour.arch)
 

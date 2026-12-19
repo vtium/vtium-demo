@@ -93,6 +93,7 @@ IMAGE_FONTS = (TER16, TER12, "/usr/share/kbd/consolefonts/ter-v32n.psf.gz", MONO
 # the pages named (each a prefix of a page's file name), or of all; a walk
 # prints the pages' font set lines, then each staged font set.
 ACCEPT = r'''#!/bin/bash
+[[ $ACCEPT_SPECIMENS = "$TEST_ROOT/usr/lib/vtium-demo/specimens" ]] || exit 2
 mode=
 case ${1:-} in --frits|--check) mode=$1; shift ;; esac
 files=()
