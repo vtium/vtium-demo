@@ -47,6 +47,7 @@ path	usr/share/licenses/vtium/palettes/tokyo-night-*	tokyo-night
 path	usr/share/vtium-demo/pictures/earthrise.png	earthrise
 path	usr/share/vtium-demo/pictures/whole-earth.png	whole-earth
 path	usr/share/vtium-demo/video/*	vtium-demo-video
+path	usr/lib/vtium-demo/specimens	vtium
 path	usr/lib/vtium-demo/boing	vtium-demo-boing
 path	usr/share/licenses/vtium-demo-boing/LICENSE	vtium-demo-boing
 path	usr/share/licenses/vtium/tiny-skia-LICENSE	tiny-skia
@@ -60,6 +61,11 @@ path	usr/lib/sysusers.d/vtium-*.conf	vtium
 path	usr/share/doc/vtium/*	vtium
 path	usr/share/man/*	vtium
 path	usr/share/terminfo/*	vtium
+path	usr/share/zsh/site-functions/_vtium-config	vtium
+path	usr/share/bash-completion/completions/vtium-config	vtium
+path	usr/share/bash-completion/completions/vtcfg	vtium
+path	usr/share/fish/vendor_completions.d/vtium-config.fish	vtium
+path	usr/share/fish/vendor_completions.d/vtcfg.fish	vtium
 path	usr/share/vtium/looks/*	vtium
 path	usr/share/vtium/shaders/*	vtium
 path	usr/share/vtium/palettes/*	vtium

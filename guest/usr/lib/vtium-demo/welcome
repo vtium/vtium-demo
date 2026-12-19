@@ -180,7 +180,7 @@ printf '\n%s\n%s\n' \
 feature() { printf '  • %s\e[50G\e[2m→ %s\e[0m\n' "$1" "$2"; }
 feature 'pictures, like the Earth above' 'vtium-gallery'
 feature 'text in many scripts, right to left too' 'the locale scripts'
-feature 'font sets and looks' 'vtium-config'
+feature 'font sets and looks' 'vtium-config tui'
 printf '  • %s\n' $'24-bit \e[38;2;255;120;90mc\e[38;2;255;190;70mo\e[38;2;200;220;80ml\e[38;2;90;200;160mo\e[38;2;90;170;255mr\e[0m, emoji 🌍, \e[1mbold\e[0m, \e[3mitalic\e[0m, \e[4munderlined\e[0m, \e[4:3;58;2;255;90;90mcurly\e[0m and \e[5mblinking\e[0m text'
 # The system, its keyboard layout, and where the review's fonts come from:
 # the virtual machine's, whose root alone holds that file, or the browser's.

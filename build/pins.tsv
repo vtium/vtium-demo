@@ -6,8 +6,8 @@
 # its row. The roots' Debian packages are pinned in
 # build/root.tsv.
 #
-# `vtium-key` is the fingerprint of the OpenPGP key that signs vtium's
-# release tags, which a build from a tag, TAG=, checks.
+# `vtium-key` is the fingerprint of the OpenPGP key for releases before
+# alpha.15. Later releases use the SSH key in allowed_signers.
 #
 # The input rows have seven columns:
 #   kind     file: a file fetched as it is, a release archive or a font

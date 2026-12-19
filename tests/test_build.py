@@ -213,10 +213,16 @@ class ClassifyTest(unittest.TestCase):
             self.assertEqual(self.classify(rel), component, rel)
 
     def test_vtium_own_files(self):
-        for rel in ["usr/bin/vtium", "usr/bin/vtium-config", "etc/vtium/vtium.conf.example",
+        for rel in ["usr/bin/vtium", "usr/bin/vtium-config", "usr/lib/vtium-demo/specimens",
+                    "etc/vtium/vtium.conf.example",
                     "etc/vtium/fonts/console/terminus.vtfrit", "usr/share/man/man1/vticlip.1",
                     "usr/share/vtium/looks/ink.vtlook", "usr/share/vtium/palettes/ink.palette",
                     "usr/share/vtium/pointers.svg", "usr/lib/systemd/system/vtium@.service",
+                    "usr/share/zsh/site-functions/_vtium-config",
+                    "usr/share/bash-completion/completions/vtium-config",
+                    "usr/share/bash-completion/completions/vtcfg",
+                    "usr/share/fish/vendor_completions.d/vtium-config.fish",
+                    "usr/share/fish/vendor_completions.d/vtcfg.fish",
                     "usr/share/terminfo/x/xterm-vtium"]:
             self.assertEqual(self.classify(rel), "vtium", rel)
 
@@ -773,6 +779,17 @@ class TagTest(unittest.TestCase):
     def test_a_clean_checkout_of_a_signed_tag_passes(self):
         self.check()
 
+    def test_ssh_tag_needs_the_release_signer(self):
+        key = os.path.join(self.tmp, "signer")
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+        self.run_git("-C", self.repo, "-c", "gpg.format=ssh", "-c", f"user.signingkey={key}",
+                     "tag", "-s", "-m", "ssh", "v1-ssh")
+        self.stops("v1-ssh")
+        with open(key + ".pub") as f, open(os.path.join(self.tmp, "allowed_signers"), "w") as out:
+            out.write('test@example.com namespaces="git" ' + f.read())
+        with mock.patch.object(demo, "HERE", self.tmp):
+            self.check("v1-ssh")
+
     def test_stops_on_another_commit(self):
         self.run_git("-C", self.repo, "checkout", "-q", "main")
         self.addCleanup(self.run_git, "-C", self.repo, "checkout", "-q", "v1")
@@ -984,6 +1001,35 @@ class TreeTest(unittest.TestCase):
         for want in (f"FEATURES={flavours.DEBIAN.features}", f"FRITS={demo.FRITS}",
                      f"FRIT_LAYERS={demo.FRIT_LAYERS}", f"DESTDIR={self.tree}"):
             self.assertIn(want, args)
+
+    def test_the_review_builds_specimens_for_the_guest_only_with_the_card(self):
+        def plan(flavour):
+            makefile = "INSTALL_TARGET := x\ninstall-tree: config-release\nconfig-release: ; @:\n"
+            calls = self.build(makefile, flavour)
+            [(argv, env)] = [(a, e) for a, e in calls if "install-tree" in a]
+            return subprocess.check_output(argv + ["-n"], env=env, text=True)
+
+        self.assertNotIn("specimens", plan(flavours.VM))
+        os.makedirs(os.path.join(self.src, "tools/vt"))
+        open(os.path.join(self.src, "tools/vt/card.map"), "w").close()
+        for flavour in (flavours.VM, flavours.DEBIAN):
+            commands = plan(flavour)
+            self.assertIn(f"--target {flavour.arch.triple}", commands)
+            self.assertIn(f"/{flavour.arch.triple}/release/specimens {self.tree}/usr/lib/vtium-demo/specimens",
+                          commands)
+
+    def test_the_image_with_the_card_needs_its_map_and_executable(self):
+        os.makedirs(os.path.join(self.src, "tools/vt"))
+        open(os.path.join(self.src, "tools/vt/card.map"), "w").close()
+        self.assertIn("card.map", demo.review_files(self.src))
+        entries = [erofs.Entry(f"{demo.REVIEW}/card.map", "file", 0o644, data=b""),
+                   erofs.Entry(check_image.REVIEW_PROGRAM, "file", 0o755)]
+        path = "usr/lib/vtium-demo/specimens"
+        self.assertIn(path, " ".join(check_image.check_review(entries, self.src)))
+        entries.append(erofs.Entry(path, "file", 0o644))
+        self.assertIn(path, " ".join(check_image.check_review(entries, self.src)))
+        entries[-1].mode = 0o755
+        self.assertEqual(check_image.check_review(entries, self.src), [])
 
     def test_the_cpu_path_flavour_builds_scroll_pan_and_the_gpu_flavour_does_not(self):
         # The maintainer chose scroll-pan for the demo's CPU path on

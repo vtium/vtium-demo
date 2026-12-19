@@ -315,18 +315,19 @@ jobs:
             make --no-print-directory -C "$SRC" font-files-check
           fi
 
-      # A build from a tag checks that the tag carries a good signature by
-      # the key build/pins.tsv pins as vtium-key, so gpg must hold that key.
-      # A build from a commit has no signature to check.
-      # vtium-arch ships its public half, named for its fingerprint, as every
-      # vtium recipe does. The fingerprint in pins.tsv is what the build
-      # trusts: the step fails unless the keyring then holds a key with that
-      # fingerprint, wherever the file came from.
-      - name: Import vtium's tag-signing key
+      # New tags use build/allowed_signers. For older tags use the
+      # Arch recipe that still carries the pinned OpenPGP public key.
+      - name: Import the legacy release key for OpenPGP tags
+        env:
+          SRC: ${{ steps.src.outputs.dir }}
         if: env.VTIUM_TAG != ''
         run: |
+          if ! git -C "$SRC" for-each-ref --format='%(contents:signature)' "refs/tags/$VTIUM_TAG" | grep -q '^-----BEGIN PGP SIGNATURE-----'; then
+            exit 0
+          fi
           key=$(awk -F '\t' '$1 == "vtium-key" { print $2 }' build/pins.tsv)
-          curl -fsSL -o "$RUNNER_TEMP/vtium-key.asc" "https://raw.githubusercontent.com/vtium/vtium-arch/main/vtium/keys/pgp/$key.asc"
+          arch=94a627ea49605fc23f5fb6dc5855b77e83082839
+          curl -fsSL -o "$RUNNER_TEMP/vtium-key.asc" "https://raw.githubusercontent.com/vtium/vtium-arch/$arch/vtium/keys/pgp/$key.asc"
           gpg --batch --import "$RUNNER_TEMP/vtium-key.asc"
           gpg --batch --with-colons --fingerprint "$key" | grep -q "^fpr:::::::::$key:"
 

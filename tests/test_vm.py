@@ -1038,6 +1038,25 @@ class BootCheckTest(unittest.TestCase):
         # GRID types with the keys the check knows.
         self.assertTrue(boot_vm.keys_for(boot_vm.GRID))
 
+    def test_review_shows_cjk_then_emoji_on_both_kinds_of_guest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertNotIn("\n", boot_vm.REVIEW)
+            # Run the line the check types, with a stand-in for each guest's walk.
+            command = ('clear() { :; }; vtium-review() { echo "$ACCEPT_NOPROMPT $*"; }; '
+                       + boot_vm.REVIEW.replace("/usr/share/vtium-demo/review", tmp)
+                       .replace("/usr/lib/vtium-demo", tmp))
+
+            def walk():
+                return subprocess.run(["bash", "-c", command], input="  ", capture_output=True,
+                                      text=True, check=True).stdout.splitlines()
+
+            self.assertEqual(walk(), ["1 50-cjk 70-emoji"])
+            write(os.path.join(tmp, "card.map"), b"")
+            write(os.path.join(tmp, "specimens"),
+                  b'#!/bin/sh\nif [ "$1" = screens ]; then printf "8\\temoji/emoji\\n4\\ttext/cjk\\n"; '
+                  b'else echo "$@"; fi\n', 0o755)
+            self.assertEqual(walk(), ["screen 80 20 4 0", "screen 80 20 8 0"])
+
     def test_a_screen_dump_loses_the_end_of_each_row(self):
         # Two rows of 2 pixels, 6 bytes, which QEMU writes 8 bytes apart, as
         # it writes a screen 1366 pixels wide 4100 bytes apart; the pixels

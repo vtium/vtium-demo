@@ -341,9 +341,15 @@ def check_review(entries, src):
             failures.append(f"/{prefix}{rel} is not one of the VT review's files in vtium's tools/vt")
         elif ours[rel] != theirs[rel]:
             failures.append(f"/{prefix}{rel} differs from vtium's tools/vt/{rel}")
-    program = next((e for e in entries if e.path == REVIEW_PROGRAM and e.kind == "file"), None)
-    if not any(e.path == REVIEW_PROGRAM and e.kind == "file" for e in entries):
-        failures.append(f"the image has no /{REVIEW_PROGRAM}")
+    programs = [REVIEW_PROGRAM]
+    if "card.map" in theirs:
+        programs.append("usr/lib/vtium-demo/specimens")
+    for path in programs:
+        program = next((e for e in entries if e.path == path and e.kind == "file"), None)
+        if not program:
+            failures.append(f"the image has no /{path}")
+        elif not program.mode & 0o001:
+            failures.append(f"the demo user cannot run /{path}")
     return failures
 
 
