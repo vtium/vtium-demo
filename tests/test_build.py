@@ -218,6 +218,11 @@ class ClassifyTest(unittest.TestCase):
                     "etc/vtium/fonts/console/terminus.vtfrit", "usr/share/man/man1/vticlip.1",
                     "usr/share/vtium/looks/ink.vtlook", "usr/share/vtium/palettes/ink.palette",
                     "usr/share/vtium/pointers.svg", "usr/lib/systemd/system/vtium@.service",
+                    "usr/share/zsh/site-functions/_vtium-config",
+                    "usr/share/bash-completion/completions/vtium-config",
+                    "usr/share/bash-completion/completions/vtcfg",
+                    "usr/share/fish/vendor_completions.d/vtium-config.fish",
+                    "usr/share/fish/vendor_completions.d/vtcfg.fish",
                     "usr/share/terminfo/x/xterm-vtium"]:
             self.assertEqual(self.classify(rel), "vtium", rel)
 
