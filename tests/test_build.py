@@ -30,8 +30,8 @@ vtium build.
                the root's snapshot and compares them, and hands on the two
                files with SHA256SUMS-vm; vm-boot boots both; release.yml
                attests each file in a job of its own, pinned by SHA, with
-               the id-token and attestations permissions on that job
-               alone; a commit's run publishes exactly the two files and
+               only that job allowed to write attestations. Pages can
+               read them. A commit run publishes the two files and
                their sums as the prerelease preview; the find step never
                takes preview for a vtium release
     tag        a clone of vtium's tag is used only at the tag's commit,
@@ -672,7 +672,9 @@ class VmCiTest(unittest.TestCase):
         for name in pages.VM_FILES:
             self.assertIn(f"vm/{name}\n", attest)
         for name, job in jobs.items():
-            if name != "attest":
+            if name == "pages":
+                self.assertEqual(re.findall(r"attestations:\s*(\w+)", job), ["read"])
+            elif name != "attest":
                 self.assertNotIn("attestations:", job, name)
         self.assertNotIn("attestations:", self.workflow("ci.yml"))
         # Publishing needs the attestation.

@@ -262,6 +262,8 @@ To refresh the launch page after a documentation or browser change, name a publi
 gh workflow run release.yml -R vtium/vtium-demo --ref main -f tag=v0.1.0-alpha.17
 ```
 
+If a maintainer published the downloads after an Actions upload failed, that maintainer runs the refresh. The demo tag must have a verified signature. The workflow checks both VM attestations against the commit that the tag names. In either case, the original publisher must have uploaded both checksum files before publication.
+
 To publish a preview, a maintainer can run the following command with a full vtium commit ID in `SHA`. This replaces the live demo and the rolling `preview` prerelease, including its VM downloads.
 
 ```sh
