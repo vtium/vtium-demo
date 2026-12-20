@@ -10,7 +10,7 @@
 // tests run it under Node with a document of their own.
 
 const DEMO_REPOSITORY = "https://github.com/vtium/vtium-demo";
-const README = `${DEMO_REPOSITORY}#the-virtual-machines-downloads`;
+const GUIDE = `${DEMO_REPOSITORY}/blob/main/BUILDING.md#reproduce-the-downloads`;
 
 const megabytes = (bytes) => `${Math.round(bytes / 1e6)} MB`;
 
@@ -75,43 +75,33 @@ export function renderVm(doc, site) {
   const { base, snapshot, vtium, demo } = vm.inputs;
 
   const offer = h(doc, "p", {},
-    "You can also try the demo offline, as a virtual machine on your own computer. "
-    + "It runs far faster than in the browser, because it runs on your computer's own processor. "
-    + "It is more like a typical Linux distribution, where you can install other packages and applications with apt. "
-    + "Download the ",
+    "For offline use, download the x86-64 virtual machine. Choose the ",
     link(doc, vm.ova.url, "OVA for VirtualBox and VMware"), ` (${megabytes(vm.ova.bytes)}) or the `,
-    link(doc, vm.qemu.url, "zip for QEMU"), ` (${megabytes(vm.qemu.bytes)}).`);
+    link(doc, vm.qemu.url, "zip for QEMU"), ` (${megabytes(vm.qemu.bytes)}). `,
+    "Log in as ", code(doc, "demo"), " without a password. The account has passwordless sudo inside the VM.");
 
   const vtiumName = site.vtium?.tag ? `vtium ${site.vtium.tag}` : "vtium";
   const proof = [
-    h(doc, "p", {}, "Every input of the virtual machine is pinned, so anyone can build it again and compare the result. "
-      + "The files are published as the vtium-demo release ", link(doc, vm.page, vm.release), "."),
-    h(doc, "h3", {}, "What it is built from"),
+    h(doc, "p", {}, "You can verify the downloads for ", link(doc, vm.page, vm.release),
+      " with GitHub or rebuild them from the same sources."),
+    h(doc, "h3", {}, "What’s in the VM"),
     h(doc, "ul", {},
-      h(doc, "li", {}, "Debian's own trixie-slim root for amd64, version ", base.version,
-        ", which Debian builds for its official ", code(doc, "debian:trixie-slim"), " image. Its SHA-256 is ",
-        code(doc, base.sha256), ". ", link(doc, base.source, "Debian's build of it"), " is on GitHub."),
-      h(doc, "li", {}, "Debian 13's packages from ", link(doc, snapshot, `Debian's snapshot of ${snapshotDate(snapshot)}`),
-        ", each pinned by its SHA-256."),
+      h(doc, "li", {}, link(doc, base.source, "Debian’s amd64 base image"), " ",
+        code(doc, "debian:trixie-slim"), " version ", base.version, ". SHA-256 ", code(doc, base.sha256), "."),
+      h(doc, "li", {}, "Packages from ", link(doc, snapshot, `Debian’s snapshot of ${snapshotDate(snapshot)}`), "."),
       h(doc, "li", {}, `${vtiumName}, built from `, link(doc, vtium.source, `vtium's commit ${vtium.commit.slice(0, 12)}`), "."),
-      h(doc, "li", {}, "vtium-demo's builder at ", link(doc, demo.source, `commit ${demo.commit.slice(0, 12)}`), ".")),
-    h(doc, "h3", {}, "Build it again"),
-    h(doc, "p", {}, "The build fixes every time and every random value, so two builds from these inputs with the same tools "
-      + "give the same bytes. The release's run built the disk and both files twice and compared them. "
-      + "These commands build the files again and print their SHA-256:"),
+      h(doc, "li", {}, "The demo builder at ", link(doc, demo.source, `commit ${demo.commit.slice(0, 12)}`), ".")),
+    h(doc, "h3", {}, "Rebuild the VM"),
+    h(doc, "p", {}, "The release workflow builds the disk and both downloads twice and compares the results. ",
+      "Use the same versions of mtools, qemu-img and zlib to reproduce the exact bytes. See the ",
+      link(doc, GUIDE, "build instructions"), " for the Debian 13 environment and tools."),
     h(doc, "pre", {}, code(doc, rebuildCommands(site).join("\n"))),
-    h(doc, "p", {}, "Compare them with the files' own: ",
-      code(doc, vm.ova.sha256), " for the OVA, and ", code(doc, vm.qemu.sha256), " for the zip, as ",
-      link(doc, vm.sums.url, vm.sums.name), " lists them. "
-      + "Other versions of mtools, qemu-img or zlib write other bytes for the same disk, "
-      + "so the release's run writes the disk and the files in Debian 13's container image, with tools from the same snapshot. ",
-      link(doc, README, "vtium-demo's README"), " says how, and lists the tools the build needs."),
-    h(doc, "h3", {}, "Check GitHub's attestation"),
-    h(doc, "p", {}, "When vtium-demo's workflow on GitHub built the files, GitHub signed a build provenance attestation of each. "
-      + "It records the file's SHA-256 and the repository, commit and workflow run that built it. "
-      + "Check a downloaded file with GitHub's command-line tool:"),
+    h(doc, "p", {}, "Compare your SHA-256 hashes with ", link(doc, vm.sums.url, vm.sums.name), "."),
+    h(doc, "ul", {}, h(doc, "li", {}, "OVA ", code(doc, vm.ova.sha256)), h(doc, "li", {}, "QEMU zip ", code(doc, vm.qemu.sha256))),
+    h(doc, "h3", {}, "Check GitHub’s attestation"),
+    h(doc, "p", {}, "Run the command for your file with the GitHub CLI. It checks the file against a signed build record ",
+      "that identifies the repository, commit and workflow run."),
     h(doc, "pre", {}, code(doc, [vm.ova, vm.qemu].map((f) => verifyCommand(site, f)).join("\n"))),
-    h(doc, "p", {}, "The check passes only for a file with exactly the bytes that vtium-demo's own workflow built."),
   ];
   return { offer, proof };
 }

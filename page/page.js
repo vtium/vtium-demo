@@ -278,26 +278,20 @@ function hasWebGL2() {
 function describe(choice, files) {
   const p = $("flavour");
   if (choice.flavour === "gpu") {
-    p.append("This page boots Debian 13 with Mesa and vtium as its console: vtium renders with its GPU path, "
-      + "through Mesa's virgl driver on your browser's WebGL2. ",
-      linkWith("Boot it without Mesa instead, where vtium renders with its CPU path.", { gpu: "0" }));
+    p.append("GPU rendering uses Mesa and WebGL2. ", linkWith("Switch to CPU rendering", { gpu: "0" }));
   } else if (choice.why === "no-webgl2") {
-    p.append("This page boots Debian 13 with vtium as its console: vtium renders with its CPU path, "
-      + "because this browser gives no WebGL2 context for its GPU path.");
+    p.append("This browser has no WebGL2 context, so vtium uses the CPU to draw the console.");
   } else {
-    p.append("This page boots Debian 13 with vtium as its console: vtium renders with its CPU path. ",
-      linkWith("Boot it with Mesa instead, where vtium renders with its GPU path.", { gpu: null }));
+    p.append("vtium draws the console with the CPU. ", linkWith("Try GPU rendering", { gpu: null }));
   }
   describeSize(files);
 }
 
-// Says how much a first visit downloads.
+// Estimate the download through the welcome screen, including the page and kernel.
 function describeSize(files) {
-  $("size").textContent = `A first visit downloads about ${megabytes(files.download)}: the kernel, `
-    + `the page code${files.gpu ? ", unkernel's GL renderer" : ""}, and the parts of the `
-    + `${megabytes(files.rootBytes)} ${files.gpu ? "root with Mesa" : "Debian root"} that the boot reads. `
-    + `The boot read ${megabytes(files.boot.welcome)} of the root by the welcome when measured on `
-    + `${files.boot.measured}. A later visit takes the kernel and the page code from the browser's cache.`;
+  $("size").textContent = `Expect about ${megabytes(files.download)} on your first visit. `
+    + `The browser reads the ${megabytes(files.rootBytes)} disk image on demand. `
+    + `On ${files.boot.measured}, reaching the welcome screen took ${megabytes(files.boot.welcome)} of disk reads.`;
 }
 
 // Boots the image on plan, and on a failure falls back as unkernel.dev
@@ -381,8 +375,7 @@ function keepDisk(vm) {
     return;
   }
   state.disk.backend = vm.disks?.[0]?.backend ?? null;
-  describeDisk("Your changes, such as the files in your home folder, stay in this browser "
-    + "for this version of the demo. A new version starts afresh.");
+  describeDisk("This browser saves your files for this disk image. Other images start with a fresh home folder.");
   const sync = () => { vm.sync({ timeout: 5000 }).catch(() => {}); };
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") sync();
