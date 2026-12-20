@@ -256,6 +256,12 @@ The page routes HTTP requests for `deb.debian.org` to that local copy. The index
 2. GitHub signs build provenance attestations for the VM downloads. The release uses the vtium tag and prerelease status and includes the browser and VM files with separate checksums.
 3. The Pages job assembles and deploys the [launch page](https://vtium.github.io/vtium-demo/). Scheduled and event runs deploy only if the release is newer than the live version or no version is present. A manual build of a new tag deploys that tag.
 
+To refresh the launch page after a documentation or browser change, name a published demo tag. The workflow checks the release files and reuses them. The VM downloads and browser disk images stay unchanged. Choose the tag carefully because a manual run can replace a newer page.
+
+```sh
+gh workflow run release.yml -R vtium/vtium-demo --ref main -f tag=v0.1.0-alpha.17
+```
+
 To publish a preview, a maintainer can run the following command with a full vtium commit ID in `SHA`. This replaces the live demo and the rolling `preview` prerelease, including its VM downloads.
 
 ```sh
