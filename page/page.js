@@ -482,6 +482,32 @@ function show(vm, sdk) {
     canvas.focus();
   };
 
+  let paintedMode, paintedSeq;
+  const drawDisplay = (mode) => {
+    // A worker counts frames with new pixels. Keep requesting the next
+    // frame even when we can skip converting and copying this one.
+    const seq = vm.frameSeq;
+    if (seq !== undefined && seq === paintedSeq && mode === paintedMode) {
+      vm.requestFrame();
+      return;
+    }
+    if (!buffer || buffer.length !== mode.width * mode.height * 4) {
+      buffer = new Uint8ClampedArray(mode.width * mode.height * 4);
+    }
+    const frame = vm.frame(buffer);
+    if (frame) {
+      if (canvas.width !== frame.width || canvas.height !== frame.height) {
+        canvas.width = frame.width;
+        canvas.height = frame.height;
+      }
+      ctx.putImageData(new ImageData(frame.data, frame.width, frame.height), 0, 0);
+      paintedMode = mode;
+      paintedSeq = seq;
+      state.drawn = "display";
+      firstFrame();
+    }
+  };
+
   let counted = 0;
   const draw = (now) => {
     if (state.phase !== "running") return;
@@ -498,27 +524,16 @@ function show(vm, sdk) {
       canvas.width = scanout.width;
       canvas.height = scanout.height;
       resized = true;
+      paintedMode = null;
     }
     // A resize clears the canvas, so the frame is drawn again.
     const drew = vm.gl?.gpu ? vm.gl.gpu.drawFrame(ctx, resized) : null;
     if (drew !== null) {
+      paintedMode = null;
       state.drawn = "gpu";
       if (drew) firstFrame();
     } else if (vm.display?.mode) {
-      const mode = vm.display.mode;
-      if (!buffer || buffer.length !== mode.width * mode.height * 4) {
-        buffer = new Uint8ClampedArray(mode.width * mode.height * 4);
-      }
-      const frame = vm.frame(buffer);
-      if (frame) {
-        if (canvas.width !== frame.width || canvas.height !== frame.height) {
-          canvas.width = frame.width;
-          canvas.height = frame.height;
-        }
-        ctx.putImageData(new ImageData(frame.data, frame.width, frame.height), 0, 0);
-        state.drawn = "display";
-        firstFrame();
-      }
+      drawDisplay(vm.display.mode);
     }
     requestAnimationFrame(draw);
   };
