@@ -364,6 +364,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      attestations: read
       pages: write
       id-token: write
     environment:
@@ -387,7 +388,7 @@ jobs:
 
       # Only a run by hand naming a published tag can reuse a release.
       # Releases can change. Check both sums files against GitHub's digests
-      # and require that Actions uploaded them before publication.
+      # and require that the publisher uploaded them before publication.
       - name: Download the published demo
         if: needs.find.outputs.redeploy == 'true'
         env:
@@ -396,8 +397,9 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           info=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG")
-          jq -e --arg tag "$TAG" '
-            .tag_name == $tag and .draft == false and .published_at != null and .author.login == "github-actions[bot]"
+          jq -e --arg tag "$TAG" --arg actor "$GITHUB_ACTOR" '
+            .tag_name == $tag and .draft == false and .published_at != null and
+            (.author.login == "github-actions[bot]" or .author.login == $actor)
           ' <<<"$info"
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D release \
             -p SHA256SUMS -p licences-debian.tsv -p licences-gpu.tsv \
@@ -407,11 +409,22 @@ jobs:
           for file in release/SHA256SUMS vm/SHA256SUMS-vm; do
             digest=$(sha256sum "$file")
             jq -e --arg name "${file##*/}" --arg digest "sha256:${digest%% *}" '
-              .published_at as $published | any(.assets[];
+              .author.id as $publisher | .published_at as $published | any(.assets[];
                 .name == $name and .digest == $digest and
-                .uploader.login == "github-actions[bot]" and .updated_at != null and .updated_at <= $published)
+                .uploader.id == $publisher and .updated_at != null and .updated_at <= $published)
             ' <<<"$info"
           done
+          # A maintainer can publish a verified build after an upload failure.
+          # Tie both downloads to the commit named by the signed demo tag.
+          if [ "$(jq -r .author.login <<<"$info")" != 'github-actions[bot]' ]; then
+            ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
+            tag=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$ref")
+            commit=$(jq -er --arg name "$TAG" 'select(.tag == $name and .verification.verified and .object.type == "commit") | .object.sha' <<<"$tag")
+            for file in vm/*.ova vm/*.zip; do
+              gh attestation verify "$file" -R "$GITHUB_REPOSITORY" --source-digest "$commit" \
+                --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+            done
+          fi
 
       # make site checks the files against SHA256SUMS and unkernel's files
       # against build/unkernel.tsv, and stops on any that differ. The page
