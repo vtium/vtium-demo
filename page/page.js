@@ -290,8 +290,7 @@ function describe(choice, files) {
 // Estimate the download through the welcome screen, including the page and kernel.
 function describeSize(files) {
   $("size").textContent = `Expect about ${megabytes(files.download)} on your first visit. `
-    + `The browser reads the ${megabytes(files.rootBytes)} disk image on demand. `
-    + `On ${files.boot.measured}, reaching the welcome screen took ${megabytes(files.boot.welcome)} of disk reads.`;
+    + `In our test, Linux read ${megabytes(files.boot.welcome)} of the ${megabytes(files.rootBytes)} disk image to reach the welcome screen.`;
 }
 
 // Boots the image on plan, and on a failure falls back as unkernel.dev
