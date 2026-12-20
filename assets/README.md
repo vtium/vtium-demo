@@ -1,22 +1,35 @@
-# assets
+# Demo video
 
-## scene.mp4
+Run `vtium-demo-video` in the [demo](../README.md) to play [scene.mp4](scene.mp4). Press any key to stop, or run `vtium-demo-video 1` to play the six-second loop once.
 
-A six-second loop of ray-traced spheres on a checkered floor. A mirror sphere stands in the middle, three coloured spheres circle it and bounce twice a loop, and six small spheres stand further out. The camera circles the scene once a loop, so the last frame leads back into the first. The image's `vtium-demo-video` plays it in the terminal.
+Three colored spheres bounce around a mirrored sphere on a checkered floor. Six smaller spheres stand farther out. The camera circles the scene once per loop, so the last frame leads back into the first.
 
-The video is vtium-demo's own work, under this repository's MIT licence (`LICENSE`). The image's licence list names its frames as the component `vtium-demo-video`, with this folder as their source.
+## Playback in the terminal
 
-| | |
+[build/frames.py](../build/frames.py) uses FFmpeg on the build machine to convert the video into 72 PNG files at 384×216 pixels. The guest stores the frames and an `info` file with the dimensions, count, and frame rate in `/usr/share/vtium-demo/video`.
+
+[The player](../guest/usr/bin/vtium-demo-video) sends each file path through the kitty graphics protocol. vtium’s image helper decodes the PNG. The player aims for 12 frames per second and skips late frames to keep time.
+
+The frames add about 5.8 MB to the compressed image. In an earlier comparison on Debian bookworm for ARM64, even the smallest player and its required libraries added about 94 MB. The last column counts the executable and its dependencies missing from the guest, compressed with `gzip -9`.
+
+| Player | Packages including dependencies | Download | Compressed files |
+|---|---|---|---|
+| FFmpeg 5.1.9 | 223 | 124.3 MB | 93.6 MB |
+| mpv 0.35.1 with `--vo=kitty` | 239 | 125.6 MB | 95.8 MB |
+| timg 1.4.5 | 232 | 126.6 MB | 97.0 MB |
+
+## Source video
+
+| Property | Value |
 |---|---|
-| Size | 640x360 pixels, 144 frames at 24 frames a second, 965,546 bytes |
-| Video | H.264 High profile, yuv420p, no sound |
+| Resolution and duration | 640×360 pixels, 144 frames at 24 frames per second |
+| Encoding | H.264 High profile, yuv420p, no sound |
+| Size | 965,546 bytes |
 | SHA-256 | `9c86706ebeb7b10fd8cf1d85223f9f4d3e4a8f2a1052e36cbcca4d4b7e85fea5` |
 
-### How it was made
+A custom ray tracer rendered the frames using Python 3.14 and NumPy 2.5.5. The repository includes the video only. The renderer sampled each pixel on a 3×3 grid, followed reflections for four bounces, and sampled the sun six times for soft shadows. A slightly reflective floor fades into haze at the horizon. Frame `i` corresponds to time `i/144`, and every motion completes a whole number of cycles.
 
-A small ray tracer written for this video renders each frame: about 200 lines of Python 3.14 and numpy 2.5.5, which this repository does not carry. It traces 9 rays a pixel on a 3x3 grid, follows reflections 4 bounces deep, and softens shadows with 6 rays spread over the sun's disc. The floor is a plane of alternating squares with a little reflection, the sky a gradient with a sun glow, and haze fades the floor toward the horizon. Frame `i` shows the loop at time `i/144`, and every motion repeats a whole number of times a loop.
-
-ffmpeg 9.0.2 with x264 core 165 encoded the 144 frames:
+The original encode used FFmpeg 9.0.2 with x264 core 165 and the following command.
 
 ```sh
 ffmpeg -framerate 24 -i frame-%04d.ppm -c:v libx264 -preset veryslow -crf 20 \
@@ -24,16 +37,4 @@ ffmpeg -framerate 24 -i frame-%04d.ppm -c:v libx264 -preset veryslow -crf 20 \
   -map_metadata -1 scene.mp4
 ```
 
-### How the image plays it
-
-`build/frames.py` decodes the video with ffmpeg on the build machine, at 12 frames a second and 384x216 pixels, into 72 PNG files under `/usr/share/vtium-demo/video`, with an `info` file that gives the player the rate, size and count. The frames add about 5.8 MB to the compressed image. `vtium-demo-video` sends vtium each frame's path through the kitty graphics protocol, and vtium's image helper reads and decodes the file.
-
-The image carries frames because a video player from Debian's packages costs too much. Each candidate below needs the libraries that ffmpeg's codecs load, and the smallest set of files that lets one start, the program and every library its ELF headers name and the image lacks, compresses to about 94 MB with gzip -9:
-
-| Player | Packages its dependencies pull in | Their .deb files | The program and its libraries, gzip -9 |
-|---|---|---|---|
-| ffmpeg 5.1.9 | 223 | 124.3 MB | 93.6 MB |
-| mpv 0.35.1 with `--vo=kitty` | 239 | 125.6 MB | 95.8 MB |
-| timg 1.4.5 | 232 | 126.6 MB | 97.0 MB |
-
-The figures come from Debian bookworm's arm64 packages in the snapshot that `build/pins.tsv` names.
+The original video is part of vtium-demo and uses the repository’s [MIT License](../LICENSE). The guest’s license list identifies the frames as `vtium-demo-video` and points to this directory.
