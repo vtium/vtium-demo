@@ -121,7 +121,7 @@ header {
   .top {
     grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
     grid-template-rows: auto auto 1fr;
-    grid-template-areas: "text launch" "info launch" "vm launch";
+    grid-template-areas: "text launch" "info info" "vm vm";
     column-gap: 32px;
   }
 }
@@ -225,7 +225,6 @@ footer {
 }
 
 #vm-offer p {
-  max-width: 70ch;
   margin: 0;
   padding: 14px 18px;
 }

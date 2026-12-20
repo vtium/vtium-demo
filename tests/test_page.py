@@ -517,9 +517,8 @@ class VmTest(unittest.TestCase):
         text = text_of(offer)
         self.assertIn("(201 MB)", text)
         self.assertIn("(210 MB)", text)
-        for words in ("offline", "virtual machine", "far faster", "typical Linux distribution",
-                      "install other packages and applications"):
-            self.assertIn(words, text)
+        self.assertIn("demo", [text_of(e) for e in nodes(offer, "code")])
+        self.assertIn("passwordless sudo", text)
 
     def test_the_trust_section_names_the_pinned_inputs(self):
         proof = {"tag": "div", "attrs": {}, "children": render_vm(self.site())["proof"]}
@@ -665,10 +664,8 @@ class LayoutTest(unittest.TestCase):
                if any(c.tag == "summary" and c.all_text() == "How does this demo work?" for c in d.children)]
         self.assertEqual(len(how), 1, "no closed section headed How does this demo work?")
         self.assertNotIn("open", how[0].attrs)
-        text = " ".join(d.all_text() for d in details if d.attrs.get("id") != "log-box")
-        for words in ("Linux kernel", "WebAssembly", "Debian 13", "every pixel", "like a video", "unkernel",
-                      "real hardware", "vtium-review", "52 MB", "94 MB"):
-            self.assertIn(words, text)
+        commands = {e.all_text() for d in details for e in d.walk() if e.tag == "code"}
+        self.assertTrue({"vtium-config tui", "vtium-review", "vtium-demo-help"} <= commands)
         for d in details:
             self.assertNotIn("open", d.attrs, d.attrs.get("id"))
 

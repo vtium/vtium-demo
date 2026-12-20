@@ -12,7 +12,10 @@ name: release
 # names that vtium by its git describe, such as
 # v0.1.0-alpha.13-322-g9318fef4b.
 #
-# Each run also builds the downloadable virtual machine, an OVA and a QEMU
+# A run by hand that names a tag already published here deploys this
+# commit's launch page with the files of that release. It builds nothing.
+#
+# Each build also produces the downloadable virtual machine, an OVA and a QEMU
 # zip, boots both on the runner's KVM, and has GitHub attest each file's
 # build provenance. A release carries the two files and SHA256SUMS-vm beside
 # the roots. A run that builds a commit publishes them instead as the
@@ -21,12 +24,11 @@ name: release
 on:
   schedule:
     - cron: '41 5 * * *'
-  # A run by hand builds the newest vtium release, the one tag names, or the
-  # commit that commit names.
+  # A run by hand can also deploy a tag already published here.
   workflow_dispatch:
     inputs:
       tag:
-        description: The vtium release tag to build, such as v0.1.0-alpha.14. Empty builds the newest release, unless commit names a commit.
+        description: The vtium tag to deploy. An existing demo release refreshes only the page. Empty builds the newest release unless commit is set.
         type: string
         required: false
         default: ''
@@ -46,7 +48,7 @@ on:
 
 # One run at a time, so two runs never build and publish the same release,
 # or deploy the launch page at once. A run that waits is kept, not
-# cancelled: it finds the release already published and stops.
+# cancelled. The watcher never builds the same release twice.
 concurrency:
   group: vtium-demo-release
   cancel-in-progress: false
@@ -66,6 +68,7 @@ jobs:
       url: ${{ steps.find.outputs.url }}
       build: ${{ steps.find.outputs.build }}
       deploy: ${{ steps.find.outputs.deploy }}
+      redeploy: ${{ steps.find.outputs.redeploy }}
     steps:
       # build/versions.py checks the commit and compares versions.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -139,7 +142,13 @@ jobs:
             echo "url=$(jq -r .url <<<"$info")"
           } >> "$GITHUB_OUTPUT"
           if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::notice::vtium-demo already has a release for vtium $tag, so the watcher builds nothing."
+            if [ "$EVENT" = workflow_dispatch ] && [ -n "$WANT" ]; then
+              echo "deploy=true" >> "$GITHUB_OUTPUT"
+              echo "redeploy=true" >> "$GITHUB_OUTPUT"
+              echo "The watcher deploys this launch page with the published files of vtium-demo $tag."
+            else
+              echo "::notice::vtium-demo already has a release for vtium $tag, so the watcher builds nothing."
+            fi
             exit 0
           fi
           echo "build=true" >> "$GITHUB_OUTPUT"
@@ -337,21 +346,21 @@ jobs:
 
   # The launch page on GitHub Pages (ADR-1511 D4, D5, D6, D7): make site
   # assembles page/ at this commit, unkernel's pinned kernels and page code,
-  # the roots, licence lists and SHA256SUMS of the build's artifact, and the
-  # site's copy of Debian, and the job deploys the site. It deploys in this run, because a release that
-  # a workflow's own token publishes starts no other workflow. After a tag's
-  # build it needs the release, so the boot check that release will need
-  # also comes before the deploy; after a commit's build, which publishes no
-  # release, it needs the preview. Either way the page links the virtual
-  # machine's files only once they are published. It deploys only when find
-  # says to. It runs vtium-demo's site assembly and none of the image
-  # build's code.
+  # the roots, licence lists and SHA256SUMS of the build or of a release
+  # named by hand, and the site's copy of Debian. It deploys in this run,
+  # because a release published by a workflow's own token starts no other
+  # workflow. After a build, pages waits for release or preview to publish
+  # the virtual machine's files before the page links them. A run by hand
+  # for an existing release skips the build and reads the published files.
+  # This job runs the site assembly and none of the image build's code.
   pages:
     needs: [find, build, release, preview]
     if: >-
-      !cancelled() && needs.build.result == 'success' && needs.find.outputs.deploy == 'true' &&
-      ((needs.find.outputs.tag != '' && needs.release.result == 'success') ||
-       (needs.find.outputs.commit != '' && needs.preview.result == 'success'))
+      !cancelled() && needs.find.result == 'success' && needs.find.outputs.deploy == 'true' &&
+      ((needs.find.outputs.redeploy == 'true' && needs.build.result == 'skipped') ||
+       (needs.build.result == 'success' &&
+        ((needs.find.outputs.tag != '' && needs.release.result == 'success') ||
+         (needs.find.outputs.commit != '' && needs.preview.result == 'success'))))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -366,13 +375,43 @@ jobs:
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.find.outputs.redeploy != 'true'
         with:
           name: vtium-demo-${{ needs.find.outputs.tag || needs.find.outputs.commit }}
           path: ${{ runner.temp }}/release
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.find.outputs.redeploy != 'true'
         with:
           name: ${{ needs.build.outputs.vm-artifact }}
           path: ${{ runner.temp }}/vm
+
+      # Only a run by hand naming a published tag can reuse a release.
+      # Releases can change. Check both sums files against GitHub's digests
+      # and require that Actions uploaded them before publication.
+      - name: Download the published demo
+        if: needs.find.outputs.redeploy == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.find.outputs.tag }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          info=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG")
+          jq -e --arg tag "$TAG" '
+            .tag_name == $tag and .draft == false and .published_at != null and .author.login == "github-actions[bot]"
+          ' <<<"$info"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D release \
+            -p SHA256SUMS -p licences-debian.tsv -p licences-gpu.tsv \
+            -p vtium-demo-debian-aarch64.erofs -p vtium-demo-gpu-aarch64.erofs
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D vm \
+            -p SHA256SUMS-vm -p vtium-demo-vm-x86_64.ova -p vtium-demo-vm-x86_64-qemu.zip
+          for file in release/SHA256SUMS vm/SHA256SUMS-vm; do
+            digest=$(sha256sum "$file")
+            jq -e --arg name "${file##*/}" --arg digest "sha256:${digest%% *}" '
+              .published_at as $published | any(.assets[];
+                .name == $name and .digest == $digest and
+                .uploader.login == "github-actions[bot]" and .updated_at != null and .updated_at <= $published)
+            ' <<<"$info"
+          done
 
       # make site checks the files against SHA256SUMS and unkernel's files
       # against build/unkernel.tsv, and stops on any that differ. The page

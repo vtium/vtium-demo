@@ -14,8 +14,8 @@
 <div class="top">
 <header>
 <h1>VTium demo</h1>
-<p><a href="https://github.com/vtium/vtium">vtium</a> is a terminal for the Linux console. It runs on a virtual terminal in place of the login prompt, and renders its text, fonts and images straight to the display.</p>
-<p>This page boots a small Linux system that starts vtium, here in your browser. The system runs on <a href="https://github.com/pithings/unkernel">unkernel</a>, an emulator that runs Linux compiled to WebAssembly.</p>
+<p>Try <a href="https://github.com/vtium/vtium">vtium</a> on the Linux console. Explore fonts, switch looks and display photographs at a shell prompt.</p>
+<p>Start Debian 13 here in your browser. Click the screen, type <kbd>demo</kbd> at the login prompt and press <kbd>Enter</kbd>. No password needed.</p>
 </header>
 
 <section id="start">
@@ -26,8 +26,8 @@
 <aside id="info" class="info" aria-label="About this boot">
 <span class="info-icon" aria-hidden="true">i</span>
 <div class="info-body">
+<p id="size">Estimating the download size…</p>
 <p id="cpus"></p>
-<p id="size">Reading the size of the download...</p>
 <p id="disk" hidden></p>
 </div>
 </aside>
@@ -51,40 +51,35 @@
 
 <p id="status" role="status" aria-live="polite"></p>
 <div id="screen" hidden><canvas id="display" tabindex="0" aria-label="vtium's screen"></canvas></div>
-<p id="hint" hidden>Click the screen and type. Log in as <kbd>demo</kbd>, with no password. The login message says what to try.</p>
+<p id="hint" hidden>Click the screen and log in as <kbd>demo</kbd> without a password. Run <code>vtium-demo-help</code> to see the welcome screen again.</p>
 
 <div class="shades">
 <details>
-<summary>How does this demo work?</summary>
-<p>This page runs a real Linux kernel, compiled to WebAssembly, on unkernel. unkernel emulates a 64-bit ARM processor, and the kernel boots Debian 13 with vtium on it.</p>
-<p>vtium runs as the system&rsquo;s console. It renders every pixel of the screen itself, through its whole rendering pipeline, as it does on a real console.</p>
-<p>The page copies each frame onto the canvas, so your browser shows vtium&rsquo;s screen like a video. With the GPU choice, vtium&rsquo;s GPU path runs its drawing commands on your browser&rsquo;s WebGL2.</p>
-</details>
-<details>
-<summary>Why is it slower than a terminal in a browser?</summary>
-<p>Every program in the demo, vtium included, runs on the processor that unkernel emulates in WebAssembly. That processor is many times slower than your computer&rsquo;s, so vtium is slower here than on real hardware.</p>
-<p>Each key you press goes to the emulated processor. vtium renders the change there, and only then does the browser show the new frame.</p>
-<p>A terminal built for the browser hands the characters to the browser, which renders the text with its own engine. unkernel&rsquo;s own terminal page works that way, which is why it looks faster.</p>
-<p>See <a href="https://vtium.github.io/vtium/try-in-browser/#why-it-feels-slower-than-a-terminal-in-your-browser">Why it feels slower than a terminal in your browser</a> on vtium&rsquo;s site for details.</p>
-</details>
-<details>
 <summary>What can I try?</summary>
-<p>Log in as <kbd>demo</kbd> without a password. Try these commands at the shell prompt.</p>
 <ul>
-<li><code>vtium-gallery</code> shows two NASA photographs as images in the terminal.</li>
-<li><code>vtium-demo-boing</code> plays a tribute to the Amiga&rsquo;s Boing Ball demo.</li>
-<li>Run <code>vtium-config tui</code> and press <kbd>Alt+L</kbd> for Looks. Highlight <code>cullet-large</code> and press <kbd>u</kbd>. Follow the prompt to keep the larger text or wait for the previous look to return.</li>
-<li><code>vtium-review</code> starts a guided check of the terminal. You can download extra fonts for the review (81 MB) or continue without them.</li>
-<li><code>vtium-demo-help</code> shows the welcome again.</li>
+<li>Run <code>vtium-gallery /usr/share/vtium-demo/pictures</code> to see two NASA photographs in the terminal.</li>
+<li>Run <code>vtium-config tui</code> and press <kbd>Alt+L</kbd> for Looks. Select <code>cullet-large</code> and press <kbd>u</kbd>. Press <kbd>k</kbd> to keep the larger text for this session, or wait for the old size to return.</li>
+<li>Run <code>vtium-demo-boing</code> to see a bouncing ball. Press <kbd>q</kbd> to quit.</li>
+<li>Run <code>vtium-review</code> for a guided tour. You can download extra fonts (81 MB) or continue without them.</li>
+<li>Run <code>vtium-demo-help</code> to bring back the welcome screen.</li>
 </ul>
-<p>A first visit downloads about 52 MB, or about 94 MB with the GPU choice.</p>
+</details>
+<details>
+<summary>How does this demo work?</summary>
+<p><a href="https://github.com/pithings/unkernel">Unkernel</a> emulates a 64-bit ARM computer in your browser. It runs a Linux kernel compiled to WebAssembly and boots Debian 13. The browser downloads parts of the disk as Linux reads them.</p>
+<p>vtium draws the console, including the letters, images and cursor. The browser displays those pixels on a canvas. With GPU rendering, Mesa sends drawing commands to WebGL2.</p>
+</details>
+<details>
+<summary>Why can typing feel slow?</summary>
+<p>Each keystroke travels through the emulated keyboard, Linux and the program you&rsquo;re using. Then vtium draws the result. Emulating the processor takes time, especially while Linux starts up.</p>
+<p>For a more responsive demo, try the downloadable virtual machine with hardware virtualization. <a href="https://vtium.github.io/vtium/try-in-browser/">Read the demo guide</a> for setup instructions.</p>
 </details>
 </div>
 
 <details id="log-box"><summary>Console</summary><pre id="log"></pre></details>
 
 <footer>
-<p><a href="sources.html">Licences and sources</a> · <a href="image/licences-debian.tsv">The Debian root's licence list</a> · <a href="image/licences-gpu.tsv">The GPU root's licence list</a> · <a href="https://github.com/vtium/vtium-demo">vtium-demo</a> builds this page.</p>
+<p><a href="sources.html">Licences and sources</a> · <a href="image/licences-debian.tsv">CPU image licences</a> · <a href="image/licences-gpu.tsv">GPU image licences</a> · <a href="https://github.com/vtium/vtium-demo">Demo source</a></p>
 <p id="versions"></p>
 </footer>
 </main>
