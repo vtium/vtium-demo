@@ -1206,7 +1206,7 @@ class ReviewTest(unittest.TestCase):
     def test_the_builder_takes_what_vtium_review_runs(self):
         src = os.path.join(self.tmp, "src")
         vt = os.path.join(src, "tools/vt")
-        names = ["accept.sh", "blink.inc", "mode.inc", "common.sh", "feedback.sh", "run-vt.sh",
+        names = ["accept.sh", "blink.inc", "frit.inc", "mode.inc", "common.sh", "feedback.sh", "run-vt.sh",
                  "sections/10-a.sh", "sections/common.inc", "sections/frits/a.vtfrit",
                  "sections/text/udhr.tsv", "checks/guide.sh", "checks/guide-wait",
                  "checks/a.guide", "checks/probe.py", "checks/a.conf", "tests/test_accept.py"]
