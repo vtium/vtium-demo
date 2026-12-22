@@ -135,7 +135,7 @@ GUEST_VM = "guest-vm"
 # guided checks with their guides. The Python probes stay out, because the
 # image has no Python.
 REVIEW_FILES = [
-    "accept.sh", "blink.inc", "mode.inc", "common.sh", "feedback.sh", "card.map",
+    "accept.sh", "blink.inc", "frit.inc", "mode.inc", "common.sh", "feedback.sh", "card.map",
     "sections/*.sh", "sections/common.inc", "sections/frits/*.vtfrit", "sections/text/*",
     "checks/guide.sh", "checks/guide-wait", "checks/*.guide",
 ]
